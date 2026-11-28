@@ -271,8 +271,8 @@ class GoalCreate:
         if _contains_credential_value(self.objective):
             raise GoalValidationError("objective cannot include credential-like values")
         deadline = normalize_datetime(self.deadline_at, "deadline_at")
-        wake = normalize_datetime(self.next_wake_at, "next_wake_at") if self.next_wake_at is not None else utc_now()
-        if wake >= deadline:
+        wake = normalize_datetime(self.next_wake_at, "next_wake_at") if self.next_wake_at is not None else None
+        if wake is not None and wake >= deadline:
             raise GoalValidationError("next_wake_at must be before the goal deadline")
         if not isinstance(self.policy, GoalPolicy):
             raise GoalValidationError("policy must be a GoalPolicy")
@@ -407,6 +407,7 @@ class GoalApprovalBinding:
     action_digest: str
     expires_at: datetime | None
     status: str
+    supervisor_args_digest: str
 
 
 @dataclass(frozen=True)
@@ -465,6 +466,9 @@ class GoalStepContext:
     idempotency_key: str
     timeout_seconds: int
     cancel_event: Any
+    # Internal executor identity for owner-bound supervisor/storage calls. This
+    # field is never part of GoalExecutionView or planner/model context.
+    owner_actor: str
     approved_action: GoalApprovalBinding | None = None
     mark_supervisor_action_dispatched: Callable[[str], bool] | None = None
     reserve_provider_poll: Callable[[str, int], ProviderPollDecision] | None = None
@@ -485,6 +489,7 @@ class GoalStepResult:
     approval_expires_at: datetime | str | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
     supervisor_action_result: str | None = None
+    supervisor_args_digest: str | None = None
 
     def validated(self, plan: GoalStepPlan, *, now: datetime) -> "GoalStepResult":
         try:
@@ -517,9 +522,13 @@ class GoalStepResult:
         if supervisor_task_id is not None and not re.fullmatch(r"[0-9a-f]{32}", supervisor_task_id):
             raise GoalValidationError("supervisor_task_id must be a supervisor task ID")
         if disposition == GoalDisposition.WAITING_APPROVAL:
-            if plan.action_kind != GoalActionKind.SUPERVISOR_ACTION or not approval_id or not supervisor_task_id or not self.approval_expires_at:
-                raise GoalValidationError("waiting_approval requires a bound supervisor task, approval ID, and expiry")
-        elif approval_id is not None or supervisor_task_id is not None or self.approval_expires_at is not None:
+            if (plan.action_kind != GoalActionKind.SUPERVISOR_ACTION or not approval_id
+                    or not supervisor_task_id or not self.approval_expires_at
+                    or not isinstance(self.supervisor_args_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", self.supervisor_args_digest)):
+                raise GoalValidationError("waiting_approval requires bound provider and supervisor digests, task, approval ID, and expiry")
+        elif (approval_id is not None or supervisor_task_id is not None or self.approval_expires_at is not None
+              or self.supervisor_args_digest is not None):
             raise GoalValidationError("supervisor approval identifiers are only valid for waiting_approval")
         action_result = self.supervisor_action_result
         if action_result is not None and action_result not in {"completed", "failed", "unknown"}:
@@ -537,6 +546,7 @@ class GoalStepResult:
             disposition, summary, checkpoint, self.progress, wake,
             bool(self.retryable), self.retry_after_seconds, error_code, approval_id,
             supervisor_task_id, approval_expires_at, evidence, action_result,
+            self.supervisor_args_digest,
         )
 
 

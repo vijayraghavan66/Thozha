@@ -167,6 +167,8 @@ class BrowserSessionManager:
         headless: bool = True,
         timeout_ms: int = 10_000,
     ) -> BrowserSession:
+        if not policy.owner_actor or owner_id != policy.owner_actor:
+            raise BrowserPolicyError("browser profile and provider session are bound to a different owner")
         if not policy.authorization_ready:
             raise BrowserPolicyError("provider session is not explicitly authorized")
         if policy.provider.integration not in {"user_browser", "fixture"}:

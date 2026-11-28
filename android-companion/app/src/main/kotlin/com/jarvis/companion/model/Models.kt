@@ -22,6 +22,8 @@ data class Approval(
     val expiresAt: String,
     val parametersSummary: String = "",
     val status: String = "PENDING",
+    val goalAction: GoalActionDetails? = null,
+    val bookingDetails: BookingApprovalDetails? = null,
 )
 
 data class TaskEvent(

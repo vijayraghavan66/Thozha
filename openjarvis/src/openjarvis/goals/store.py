@@ -48,6 +48,7 @@ _TERMINAL = {GoalStatus.COMPLETED.value, GoalStatus.FAILED.value, GoalStatus.CAN
 _ACTIVE = {GoalStatus.ACTIVE.value, GoalStatus.WAITING_UNTIL.value}
 _WAKE_REASONS = {value.value for value in GoalWakeReason}
 _PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+MAX_GOAL_TOTAL_STEPS = 10_000
 
 
 class _CommitAndRaise(Exception):
@@ -198,6 +199,7 @@ class GoalStore:
                   plan_step_key TEXT NOT NULL,
                   action_kind TEXT NOT NULL,
                   action_digest TEXT,
+                  supervisor_args_digest TEXT,
                   supervisor_task_id TEXT,
                   approval_id TEXT,
                   approval_expires_at TEXT,
@@ -222,6 +224,7 @@ class GoalStore:
                   run_key TEXT NOT NULL REFERENCES goal_step_runs(run_key),
                   supervisor_task_id TEXT NOT NULL,
                   action_digest TEXT NOT NULL,
+                  supervisor_args_digest TEXT NOT NULL,
                   expires_at TEXT NOT NULL,
                   status TEXT NOT NULL,
                   created_at TEXT NOT NULL,
@@ -247,6 +250,7 @@ class GoalStore:
             step_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(goal_step_runs)")}
             step_migrations = {
                 "action_digest": "TEXT",
+                "supervisor_args_digest": "TEXT",
                 "supervisor_task_id": "TEXT",
                 "approval_id": "TEXT",
                 "approval_expires_at": "TEXT",
@@ -256,6 +260,9 @@ class GoalStore:
             for name, definition in step_migrations.items():
                 if name not in step_columns:
                     self._db.execute(f"ALTER TABLE goal_step_runs ADD COLUMN {name} {definition}")
+            binding_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(goal_approval_bindings)")}
+            if "supervisor_args_digest" not in binding_columns:
+                self._db.execute("ALTER TABLE goal_approval_bindings ADD COLUMN supervisor_args_digest TEXT NOT NULL DEFAULT ''")
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(goals)")}
             if "summary" not in columns:
                 self._db.execute("ALTER TABLE goals ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
@@ -332,7 +339,9 @@ class GoalStore:
         digest_payload = {
             "title": request.title, "objective": request.objective,
             "deadline_at": datetime_text(deadline), "preferences": request.preferences,
-            "next_wake_at": datetime_text(next_wake),
+            # Hash the client schedule input, not the server-derived first wake
+            # timestamp. An idempotent retry after time passes must still match.
+            "next_wake_at": datetime_text(request.next_wake_at) if request.next_wake_at else None,
             "checkpoint": request.checkpoint,
             "policy": {
                 "max_attempts": request.policy.max_attempts,
@@ -421,6 +430,40 @@ class GoalStore:
         now_text = datetime_text(now)
         leases: list[GoalLease] = []
         with self._tx() as db:
+            expired_approvals = db.execute(
+                "SELECT b.*,g.status AS goal_status,g.deadline_at,g.checkpoint_version "
+                "FROM goal_approval_bindings b JOIN goals g ON g.goal_id=b.goal_id "
+                "WHERE b.status='pending' AND (b.expires_at<=? OR g.deadline_at<=?)",
+                (now_text, now_text),
+            ).fetchall()
+            for binding in expired_approvals:
+                goal_expired = normalize_datetime(binding["deadline_at"], "deadline_at") <= now
+                status = GoalStatus.EXPIRED if goal_expired else GoalStatus.ACTIVE
+                event_type = GoalEventType.EXPIRED if goal_expired else GoalEventType.APPROVAL_EXPIRED
+                summary = (
+                    "Goal deadline expired while waiting for approval."
+                    if goal_expired
+                    else "Supervisor approval expired; the goal will revalidate before continuing."
+                )
+                db.execute(
+                    "UPDATE goal_approval_bindings SET status='expired',resolved_at=? WHERE approval_id=? AND status='pending'",
+                    (now_text, binding["approval_id"]),
+                )
+                db.execute(
+                    "UPDATE goal_step_runs SET status='expired',finished_at=?,error_code='APPROVAL_EXPIRED' WHERE run_key=? AND status='waiting_approval'",
+                    (now_text, binding["run_key"]),
+                )
+                db.execute(
+                    "UPDATE goals SET status=?,step_index=step_index+1,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,last_error_code='APPROVAL_EXPIRED',updated_at=?,completed_at=? WHERE goal_id=?",
+                    (status.value, None if goal_expired else now_text, now_text, now_text if goal_expired else None, binding["goal_id"]),
+                )
+                self._append_event(
+                    db, goal_id=binding["goal_id"], owner_actor=binding["owner_actor"],
+                    event_type=event_type, at=now, summary=summary,
+                    checkpoint_version=int(binding["checkpoint_version"]),
+                    evidence={"approval_id": binding["approval_id"], "digest": binding["action_digest"]},
+                    dedupe_key=f"approval-expiry:{binding['approval_id']}",
+                )
             # Recover expired leases before the due scan. A possibly-dispatched
             # supervisor action stops for owner review; safe reads reuse their
             # persisted idempotency key on the next claim.
@@ -431,9 +474,11 @@ class GoalStore:
             for stale in stale_rows:
                 run = db.execute("SELECT * FROM goal_step_runs WHERE run_key=?", (stale["current_run_key"],)).fetchone() if stale["current_run_key"] else None
                 token = str(stale["lease_token"])
-                if (run is not None and run["status"] == "running"
+                if (run is not None
+                        and run["status"] in {"running", "action_running"}
                         and run["action_kind"] == GoalActionKind.SUPERVISOR_ACTION.value
-                        and bool(run["dispatch_started"])):
+                        and bool(run["dispatch_started"])
+                        and run["dispatch_result"] not in {"completed", "failed"}):
                     db.execute("UPDATE goal_step_runs SET status='needs_review',finished_at=? WHERE run_key=?", (now_text, run["run_key"]))
                     db.execute(
                         "UPDATE goals SET status=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,last_error_code=?,next_wake_at=NULL,updated_at=? WHERE goal_id=? AND lease_token=?",
@@ -476,6 +521,18 @@ class GoalStore:
                 (now_text, now_text, limit),
             ).fetchall()
             for goal in due:
+                if int(goal["step_index"]) >= MAX_GOAL_TOTAL_STEPS:
+                    db.execute(
+                        "UPDATE goals SET status=?,next_wake_at=NULL,updated_at=?,completed_at=?,last_error_code=? WHERE goal_id=?",
+                        (GoalStatus.FAILED.value, now_text, now_text, "STEP_BUDGET_EXHAUSTED", goal["goal_id"]),
+                    )
+                    self._append_event(
+                        db, goal_id=goal["goal_id"], owner_actor=goal["owner_actor"],
+                        event_type=GoalEventType.FAILED, at=now,
+                        summary="Goal stopped after reaching its bounded step budget.",
+                        checkpoint_version=int(goal["checkpoint_version"]),
+                    )
+                    continue
                 if int(goal["attempts_used"]) >= int(goal["max_attempts"]):
                     db.execute("UPDATE goals SET status=?,next_wake_at=NULL,updated_at=?,completed_at=?,last_error_code=? WHERE goal_id=?",
                         (GoalStatus.FAILED.value, now_text, now_text, "ATTEMPT_BUDGET_EXHAUSTED", goal["goal_id"]))
@@ -515,6 +572,7 @@ class GoalStore:
             goal = self._owned_row(db, lease.goal.goal_id, lease.goal.owner_actor)
             self._assert_lease(db, goal, lease, now)
             existing = db.execute("SELECT * FROM goal_step_runs WHERE run_key=?", (run_key,)).fetchone()
+            approved_resume = False
             if existing is None:
                 attempt = 1
                 db.execute(
@@ -548,8 +606,10 @@ class GoalStore:
                 )
             if int(goal["attempts_used"]) >= int(goal["max_attempts"]):
                 raise GoalConflict("goal retry budget is exhausted")
-            db.execute("UPDATE goals SET attempts_used=attempts_used+1,current_run_key=?,updated_at=? WHERE goal_id=?",
-                (run_key, datetime_text(now), goal["goal_id"]))
+            db.execute(
+                "UPDATE goals SET attempts_used=attempts_used+?,current_run_key=?,updated_at=? WHERE goal_id=?",
+                (0 if approved_resume else 1, run_key, datetime_text(now), goal["goal_id"]),
+            )
             self._append_event(db, goal_id=goal["goal_id"], owner_actor=goal["owner_actor"],
                 event_type=GoalEventType.STEP_STARTED, at=now, summary=plan.description,
                 checkpoint_version=int(goal["checkpoint_version"]),
@@ -618,13 +678,13 @@ class GoalStore:
                 if prior is not None:
                     raise GoalConflict("supervisor approval is already bound to a goal action")
                 db.execute(
-                    "INSERT INTO goal_approval_bindings(approval_id,goal_id,owner_actor,run_key,supervisor_task_id,action_digest,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO goal_approval_bindings(approval_id,goal_id,owner_actor,run_key,supervisor_task_id,action_digest,supervisor_args_digest,expires_at,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (result.approval_id, goal["goal_id"], goal["owner_actor"], run_key, result.supervisor_task_id,
-                     plan.action_digest, datetime_text(result.approval_expires_at), "pending", datetime_text(now)),
+                     plan.action_digest, result.supervisor_args_digest, datetime_text(result.approval_expires_at), "pending", datetime_text(now)),
                 )
                 db.execute(
-                    "UPDATE goal_step_runs SET approval_id=?,supervisor_task_id=?,action_digest=?,approval_expires_at=?,status='waiting_approval' WHERE run_key=?",
-                    (result.approval_id, result.supervisor_task_id, plan.action_digest, datetime_text(result.approval_expires_at), run_key),
+                    "UPDATE goal_step_runs SET approval_id=?,supervisor_task_id=?,action_digest=?,supervisor_args_digest=?,approval_expires_at=?,status='waiting_approval' WHERE run_key=?",
+                    (result.approval_id, result.supervisor_task_id, plan.action_digest, result.supervisor_args_digest, datetime_text(result.approval_expires_at), run_key),
                 )
             checkpoint = result.checkpoint if result.checkpoint is not None else _parse_json(goal["checkpoint_json"], default={})
             checkpoint_changed = _json(checkpoint) != str(goal["checkpoint_json"])
@@ -703,8 +763,10 @@ class GoalStore:
                 (run_status, datetime_text(now), duration_ms, error_code, _json({"disposition": result.disposition.value}), run_key),
             )
             db.execute(
-                "UPDATE goals SET status=?,checkpoint_json=?,checkpoint_version=?,step_index=step_index+?,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,current_run_key=NULL,last_error_code=?,updated_at=?,completed_at=? WHERE goal_id=?",
-                (status.value, _json(checkpoint), checkpoint_version, 0 if run_status in {"retryable", "waiting_approval"} else 1,
+                "UPDATE goals SET status=?,checkpoint_json=?,checkpoint_version=?,attempts_used=CASE WHEN ?=1 THEN 0 ELSE attempts_used END,step_index=step_index+?,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,current_run_key=NULL,last_error_code=?,updated_at=?,completed_at=? WHERE goal_id=?",
+                (status.value, _json(checkpoint), checkpoint_version,
+                 0 if run_status in {"retryable", "waiting_approval"} else 1,
+                 0 if run_status in {"retryable", "waiting_approval"} else 1,
                  datetime_text(next_wake) if next_wake else None, error_code,
                  datetime_text(now), completed_at, goal["goal_id"]),
             )
@@ -735,6 +797,7 @@ class GoalStore:
             run_key=str(row["run_key"]), approval_id=str(row["approval_id"]),
             supervisor_task_id=str(row["supervisor_task_id"]), action_digest=str(row["action_digest"]),
             expires_at=expires_at, status=str(row["status"]),
+            supervisor_args_digest=str(row["supervisor_args_digest"]),
         )
 
     def consumed_approval_binding_for_action(
@@ -755,11 +818,12 @@ class GoalStore:
             run_key=str(row["run_key"]), approval_id=str(row["approval_id"]),
             supervisor_task_id=str(row["supervisor_task_id"]), action_digest=str(row["action_digest"]),
             expires_at=normalize_datetime(row["expires_at"], "approval expiry"), status=str(row["status"]),
+            supervisor_args_digest=str(row["supervisor_args_digest"]),
         )
 
     def resolve_approval_binding(
         self, goal_id: str, owner_actor: str, approval_id: str, *,
-        supervisor_task_id: str, action_digest: str,
+        supervisor_task_id: str, action_digest: str, supervisor_args_digest: str,
         outcome: SupervisorApprovalOutcome | str, event_id: str,
         now: datetime | None = None,
     ) -> tuple[GoalSnapshot, bool]:
@@ -785,12 +849,19 @@ class GoalStore:
                 return self._snapshot(goal), False
             if binding["status"] != "pending":
                 raise GoalConflict("goal approval was already resolved")
-            if binding["supervisor_task_id"] != supervisor_task_id or binding["action_digest"] != action_digest:
+            if (binding["supervisor_task_id"] != supervisor_task_id
+                    or binding["action_digest"] != action_digest
+                    or binding["supervisor_args_digest"] != supervisor_args_digest):
                 raise GoalConflict("supervisor decision does not match the bound goal action")
             if GoalStatus(goal["status"]) != GoalStatus.WAITING_APPROVAL:
                 raise GoalConflict("goal is not waiting for this approval")
             expiry = normalize_datetime(binding["expires_at"], "approval expiry")
-            if now >= expiry or now >= normalize_datetime(goal["deadline_at"], "deadline_at"):
+            # Unknown means the external action might already have run. Never
+            # turn that ambiguity into an automatic retry just because the
+            # approval/deadline clock also elapsed.
+            if (outcome != SupervisorApprovalOutcome.UNKNOWN
+                    and outcome != SupervisorApprovalOutcome.REJECTED
+                    and (now >= expiry or now >= normalize_datetime(goal["deadline_at"], "deadline_at"))):
                 outcome = SupervisorApprovalOutcome.EXPIRED
             if outcome == SupervisorApprovalOutcome.CONSUMED:
                 status, next_wake, error, binding_status, event_type, summary, run_status = (
@@ -821,8 +892,9 @@ class GoalStore:
                 (run_status, datetime_text(now), binding["run_key"], goal_id),
             )
             db.execute(
-                "UPDATE goals SET status=?,next_wake_at=?,last_error_code=?,step_index=step_index+?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE goal_id=?",
+                "UPDATE goals SET status=?,next_wake_at=?,last_error_code=?,attempts_used=CASE WHEN ?=1 THEN 0 ELSE attempts_used END,step_index=step_index+?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE goal_id=?",
                 (status.value, datetime_text(next_wake) if next_wake else None, error,
+                 0 if binding_status == "consumed" else 1,
                  0 if binding_status == "consumed" else 1, datetime_text(now), goal_id),
             )
             self._append_event(
@@ -1016,7 +1088,12 @@ class GoalStore:
                 evidence={"source": reason.value, "action_id": event_id}, dedupe_key=dedupe_key)
             return self._snapshot(db.execute("SELECT * FROM goals WHERE goal_id=?", (goal_id,)).fetchone()), True
 
-    def cancel_goal(self, goal_id: str, owner_actor: str, *, now: datetime | None = None) -> GoalSnapshot:
+    def cancel_goal(
+        self, goal_id: str, owner_actor: str, *, now: datetime | None = None,
+        uncertain_action: bool = False,
+    ) -> GoalSnapshot:
+        if not isinstance(uncertain_action, bool):
+            raise GoalValidationError("uncertain_action must be a boolean")
         now = normalize_datetime(now or utc_now(), "now")
         with self._tx() as db:
             goal = self._owned_row(db, goal_id, owner_actor)
@@ -1037,11 +1114,11 @@ class GoalStore:
                     "WHERE b.goal_id=? AND b.owner_actor=? AND b.status='pending' ORDER BY b.created_at DESC LIMIT 1",
                     (goal_id, owner_actor),
                 ).fetchone()
-            uncertain = bool(
+            uncertain = bool(uncertain_action or (
                 run is not None
                 and bool(run["dispatch_started"])
                 and run["dispatch_result"] not in {"completed", "failed"}
-            )
+            ))
             next_status = GoalStatus.NEEDS_REVIEW if uncertain else GoalStatus.CANCELLED
             if run is not None and run["status"] in {"running", "action_running", "waiting_approval"}:
                 db.execute(
@@ -1090,9 +1167,18 @@ class GoalStore:
                 "SELECT MIN(CASE WHEN lease_token IS NOT NULL THEN lease_expires_at ELSE next_wake_at END) AS next_at "
                 "FROM goals WHERE status IN ('active','waiting_until')"
             ).fetchone()
-        if row is None or not row["next_at"]:
+            approval_row = self._db.execute(
+                "SELECT MIN(CASE WHEN b.expires_at<g.deadline_at THEN b.expires_at ELSE g.deadline_at END) AS next_at "
+                "FROM goal_approval_bindings b JOIN goals g ON g.goal_id=b.goal_id "
+                "WHERE b.status='pending' AND g.status='waiting_approval'"
+            ).fetchone()
+        candidates = [
+            normalize_datetime(item["next_at"], "next_at")
+            for item in (row, approval_row) if item is not None and item["next_at"]
+        ]
+        if not candidates:
             return float(maximum_seconds)
-        next_at = normalize_datetime(row["next_at"], "next_at")
+        next_at = min(candidates)
         return max(0.05, min(float(maximum_seconds), (next_at - current).total_seconds()))
 
     def _validate_lease(self, goal_id: str, owner_actor: str, token: str, worker_id: str, *, now: datetime) -> sqlite3.Row:

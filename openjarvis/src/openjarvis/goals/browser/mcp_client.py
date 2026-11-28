@@ -79,7 +79,8 @@ class ProviderActionProposal:
     idempotency_key: str
 
     def public_payload(self) -> dict[str, Any]:
-        """Return only the exact approved action fields; no session credentials."""
+        """Return approval-display data without provider credentials/session tokens."""
+        safe_arguments = sanitize_provider_value(json.loads(self.canonical_arguments))
         return {
             "provider_id": self.provider_id,
             "goal_id": self.goal_id,
@@ -88,7 +89,7 @@ class ProviderActionProposal:
             "action_kind": self.action_kind.value,
             "action_digest": self.action_digest,
             "idempotency_key": self.idempotency_key,
-            "arguments": json.loads(self.canonical_arguments),
+            "arguments": safe_arguments,
         }
 
 
@@ -108,12 +109,14 @@ class DistrictMcpClient:
     """
 
     provider_id = "district"
+    _READ_META_TOOLS = frozenset({"search", "execute"})
 
     def __init__(
         self,
         client: MCPClient,
         policy: BrowserActionPolicy,
         *,
+        owner_actor: str,
         action_dispatcher: ActionDispatcher | None = None,
         poll_gate: PollIntervalGate | None = None,
         now: Callable[[], datetime] | None = None,
@@ -124,8 +127,15 @@ class DistrictMcpClient:
             raise ValueError("provider policy is bound to a different provider")
         if policy.provider.integration != "official_mcp":
             raise ValueError("District adapter requires an official MCP provider policy")
+        if not re.fullmatch(r"device:[0-9a-f]{32}", owner_actor or ""):
+            raise ValueError("District adapter requires an enrolled owner identity")
+        if policy.owner_actor != owner_actor:
+            raise ValueError("District provider policy is not bound to this goal owner")
+        if any(not _valid_tool_name(name) for name in policy.provider.read_tools):
+            raise ValueError("District read-operation allowlist contains an invalid name")
         self._client = client
         self._policy = policy
+        self._owner_actor = owner_actor
         self._action_dispatcher = action_dispatcher
         self._poll_gate = poll_gate or PollIntervalGate(
             policy.provider.min_poll_interval_seconds or DEFAULT_PROVIDER_POLL_INTERVAL_SECONDS
@@ -244,9 +254,12 @@ class DistrictMcpClient:
         if not self._initialized:
             self.initialize()
         tool = self._tool_catalog.get(tool_name)
-        if tool is None or tool.tool_class != ProviderToolClass.READ:
+        if (tool_name not in self._READ_META_TOOLS or tool is None
+                or tool.tool_class != ProviderToolClass.READ):
             raise ProviderAccessDenied("provider operation is not classified read-only")
-        decision = self._policy.evaluate(ActionKind.READ_TOOL, DISTRICT_MCP_ENDPOINT)
+        decision = self._policy.evaluate(
+            ActionKind.READ_TOOL, DISTRICT_MCP_ENDPOINT, owner_actor=self._owner_actor,
+        )
         if decision.decision != ActionDecision.ALLOW:
             raise ProviderAccessDenied(decision.reason_code)
         try:
@@ -256,7 +269,8 @@ class DistrictMcpClient:
         if tool_name == "execute":
             operation = arguments.get("operation")
             operation_entry = self._operation_catalog.get(operation) if isinstance(operation, str) else None
-            if not operation_entry or operation_entry.get("call_with") != "execute":
+            if (not operation_entry or operation_entry.get("call_with") != "execute"
+                    or operation not in self._policy.provider.read_tools):
                 raise ProviderAccessDenied("District operation was not discovered as read-only")
             operation_schema = operation_entry.get("arguments_schema")
             operation_args = arguments.get("arguments", {})
@@ -305,6 +319,7 @@ class DistrictMcpClient:
                 if (
                     isinstance(operation, str)
                     and _valid_tool_name(operation)
+                    and operation in self._policy.provider.read_tools
                     and node.get("call_with") == "execute"
                     and isinstance(node.get("arguments_schema"), dict)
                 ):
@@ -412,6 +427,8 @@ class DistrictMcpClient:
             raise ProviderAccessDenied("supervised provider actions are unavailable")
         if proposal.provider_id != self.provider_id:
             raise ProviderAccessDenied("action proposal belongs to another provider")
+        if proposal.owner_actor != self._owner_actor:
+            raise ProviderAccessDenied("action proposal belongs to another goal owner")
         if proposal.action_kind == ActionKind.PAYMENT:
             raise ProviderAccessDenied("payment requires direct user handoff")
         try:
@@ -430,6 +447,7 @@ class DistrictMcpClient:
             DISTRICT_MCP_ENDPOINT,
             action_digest=current.action_digest,
             approval_id=approval_id,
+            owner_actor=self._owner_actor,
         )
         if decision.decision != ActionDecision.ALLOW:
             raise ProviderAccessDenied(decision.reason_code)
@@ -579,7 +597,7 @@ def _validate_value(schema: dict[str, Any], value: Any, *, depth: int) -> None:
         if value < schema.get("minimum", float("-inf")) or value > schema.get("maximum", float("inf")):
             raise ProviderAccessDenied("provider numeric argument is out of bounds")
     if isinstance(value, dict):
-        _validate_call_arguments(schema, value, depth=depth)
+        _validate_call_arguments(schema, value, depth=depth + 1)
     elif isinstance(value, list):
         if len(value) > 500:
             raise ProviderAccessDenied("provider array argument is too large")

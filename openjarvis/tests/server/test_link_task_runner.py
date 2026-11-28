@@ -2208,6 +2208,41 @@ def test_cancel_after_mcp_dispatch_claim_stops_continuation_but_reports_possible
     store.close()
 
 
+def test_cancel_after_consumed_tool_approval_without_mcp_dispatch_reports_possible_action(tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"))
+    owner = "device:" + "c" * 32
+    run = store.create_link_task(
+        "Run one approved fixture tool",
+        capability_scope=["assistant"],
+        idempotency_key="cancel-after-tool-consume-0001",
+        owner_actor=owner,
+    )
+    task_id = run["task_id"]
+    store.start_link_task(
+        task_id,
+        objective_digest=run["objective_digest"],
+        objective_text_digest=run["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=run["idempotency_key"],
+    )
+    arguments = {"fixture": "single-action"}
+    operation = "fixture_tool"
+    target = "fixture:one-shot"
+    approval_id, digest = store.create_approval(task_id, operation, target, arguments, "fixture")
+    store.mark_link_task_waiting_approval(task_id, approval_id)
+    assert store.decide_approval(
+        approval_id, decision="approve", expected_digest=digest, task_id=task_id,
+        actor=owner, nonce="cancel-after-tool-approve-01",
+    )
+    assert store.consume_approval(
+        approval_id, task_id=task_id, operation=operation, target=target, arguments=arguments,
+    )
+    cancelled = store.cancel_link_task(task_id, actor=owner)
+    assert cancelled["cancelled"] is True
+    assert cancelled["action_may_have_started"] is True
+    store.close()
+
+
 def test_local_mcp_child_approval_is_exact_and_claimed_once(tmp_path):
     from openjarvis.security.mcp_supervisor_bridge import claim_consumed_mcp_approval, create_mcp_approval
 

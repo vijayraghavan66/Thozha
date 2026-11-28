@@ -374,6 +374,11 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
     val expired = review.expiresAtUnixMs <= store.now
     val decisionStatus = store.approvalDecisionStatus(review.approvalId)
     val decisionBlocksTap = ApprovalDecisionPresentation.blocksAnotherTap(decisionStatus)
+    val goalAction = store.goalActionForApproval(review.approvalId)
+    val bookingDetails = store.bookingDetailsForApproval(review.approvalId)
+    val bookingApprovalAllowed = com.jarvis.companion.presentation.GoalApprovalPresentation.canApprove(
+        goalAction, bookingDetails, review.expiresAtUnixMs, store.now, review.operation,
+    )
     Column(Modifier.fillMaxSize().padding(horizontal = JarvisSpace.Page)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconAction(JarvisIcons.Back, "Back to approvals", onClick = onBack)
@@ -381,6 +386,8 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
         }
         Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth().weight(1f, fill = true).verticalScroll(rememberScrollState())) {
+            if (goalAction != null) GoalActionApprovalDetails(goalAction)
+            if (bookingDetails != null) BookingApprovalCard(bookingDetails)
             DetailField("Operation", review.operation)
             DetailField("Target", review.target)
             val plan = review.developmentPlan
@@ -441,7 +448,14 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
                 }
                 Spacer(Modifier.height(12.dp))
             }
-            TextAction("Approve once", filled = true, enabled = !store.decisionInFlight, modifier = Modifier.fillMaxWidth()) {
+            if (!bookingApprovalAllowed) {
+                BasicText(
+                    "Booking or hold approval is disabled because required seat IDs or complete pricing are missing.",
+                    style = JarvisType.Caption.copy(color = JarvisColor.Waiting),
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            TextAction("Approve once", filled = true, enabled = !store.decisionInFlight && bookingApprovalAllowed, modifier = Modifier.fillMaxWidth()) {
                 store.decide(review, "approve")
             }
             Spacer(Modifier.height(10.dp))
@@ -451,6 +465,61 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+@Composable
+private fun GoalActionApprovalDetails(action: com.jarvis.companion.model.GoalActionDetails) {
+    SurfaceCard {
+        Column {
+            SectionLabel("Goal action")
+            Spacer(Modifier.height(8.dp))
+            DetailField("Goal", action.goalTitle.ifBlank { "Not provided" })
+            DetailField("Provider", action.providerName.ifBlank { action.providerId.ifBlank { "Not provided" } })
+            DetailField("Operation", action.operation.ifBlank { "Not provided" })
+            if (action.stepKey.isNotBlank()) DetailField("Execution step", action.stepKey)
+            DetailField("Exact action", action.actionSummary.ifBlank { "Not provided" })
+            DetailField("Action digest", action.actionDigest)
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+}
+
+@Composable
+private fun BookingApprovalCard(details: com.jarvis.companion.model.BookingApprovalDetails) {
+    val fields = com.jarvis.companion.presentation.GoalApprovalPresentation.fields(details)
+    SurfaceCard {
+        Column {
+            SectionLabel("Booking details")
+            Spacer(Modifier.height(8.dp))
+            fields.filter { it.label !in setOf("Total", "Quote completeness") }.forEach { DetailField(it.label, it.value) }
+            SectionLabel("Itemized charges")
+            Spacer(Modifier.height(6.dp))
+            if (details.charges.isEmpty()) {
+                BasicText("Not provided", style = JarvisType.Caption.copy(color = JarvisColor.TextMuted))
+            } else details.charges.forEach { charge ->
+                val amount = charge.amountMinor?.let { minor ->
+                    if (!details.currency.isNullOrBlank()) "${details.currency} ${com.jarvis.companion.presentation.GoalApprovalPresentation.formatMinor(minor)}"
+                    else com.jarvis.companion.presentation.GoalApprovalPresentation.formatMinor(minor)
+                } ?: "Not provided"
+                BasicText("${charge.label}: $amount", style = JarvisType.Caption.copy(color = JarvisColor.Text))
+            }
+            DetailField(
+                "Total",
+                if (details.totalMinor != null && !details.currency.isNullOrBlank()) {
+                    "${details.currency} ${com.jarvis.companion.presentation.GoalApprovalPresentation.formatMinor(details.totalMinor)}"
+                } else "Not provided",
+            )
+            if (details.conditions.isNotEmpty()) DetailField("Conditions", details.conditions.joinToString("\n"))
+            details.expiresAt?.let { DetailField("Provider quote expiry", it) }
+            if (details.quoteComplete != true) {
+                BasicText(
+                    "Quote incomplete. Missing provider data is shown as not provided; final booking cannot be approved.",
+                    style = JarvisType.Caption.copy(color = JarvisColor.Waiting),
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
 }
 
 @Composable

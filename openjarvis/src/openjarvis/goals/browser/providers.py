@@ -118,6 +118,9 @@ class OfficialMcpProvider:
         self.endpoint = endpoint
         self.read_tools = read_tools
         self.policy = policy
+        if policy.owner_actor is None:
+            raise ValueError("official MCP provider session must be bound to a paired owner")
+        self.owner_actor = policy.owner_actor
         self._transport = transport
 
     async def read(self, tool_name: str, arguments: dict[str, Any]) -> ProviderResult:
@@ -125,7 +128,9 @@ class OfficialMcpProvider:
             raise ProviderAccessDenied("provider tool is not in the read-only allowlist")
         if not isinstance(arguments, dict):
             raise ValueError("provider arguments must be an object")
-        decision = self.policy.evaluate(ActionKind.READ_TOOL, self.endpoint)
+        decision = self.policy.evaluate(
+            ActionKind.READ_TOOL, self.endpoint, owner_actor=self.owner_actor,
+        )
         if decision.decision != ActionDecision.ALLOW:
             raise ProviderAccessDenied(decision.reason_code)
         result = self._transport.call_tool(tool_name, arguments)

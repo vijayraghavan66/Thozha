@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
+import logging
 import random
 import re
 import time
@@ -44,6 +45,7 @@ StepExecutor = Callable[[GoalStepContext], Awaitable[GoalStepResult]]
 AsyncPlanner = Callable[[GoalExecutionView], Awaitable[GoalStepPlan]]
 ApprovalVerifier = Callable[[GoalApprovalBinding], SupervisorApprovalOutcome | str]
 Jitter = Callable[[float], float]
+logger = logging.getLogger(__name__)
 
 
 def retry_delay_seconds(attempt: int, policy: GoalPolicy, *, jitter: Jitter | None = None) -> int:
@@ -87,7 +89,9 @@ class GoalEngine:
         self.jitter = jitter
         self.planner_timeout_seconds = planner_timeout_seconds
         self._cancel_events: dict[str, asyncio.Event] = {}
+        self._cancel_complete_events: dict[str, asyncio.Event] = {}
         self._inflight: dict[str, tuple[GoalLease, str | None]] = {}
+        self._callback_tasks: dict[str, asyncio.Task[GoalStepResult]] = {}
         self._wake = asyncio.Event()
 
     async def run_due_once(self, *, now: datetime | None = None, limit: int = 1) -> list[GoalRunReport]:
@@ -101,7 +105,29 @@ class GoalEngine:
         )
         reports: list[GoalRunReport] = []
         for lease in leases:
-            reports.append(await self._run_one(lease, now=now))
+            try:
+                reports.append(await self._run_one(lease, now=now))
+            except LeaseLost:
+                try:
+                    snapshot = self.store.get_goal(lease.goal.goal_id, lease.goal.owner_actor)
+                    reports.append(GoalRunReport(
+                        snapshot.goal_id, snapshot.status, None,
+                        "The goal step was superseded by a cancellation or lease recovery.",
+                        snapshot.next_wake_at,
+                    ))
+                except GoalError:
+                    continue
+            except Exception as exc:
+                logger.warning("Goal step failed outside its callback boundary (%s)", type(exc).__name__)
+                try:
+                    snapshot = self.store.get_goal(lease.goal.goal_id, lease.goal.owner_actor)
+                    reports.append(GoalRunReport(
+                        snapshot.goal_id, snapshot.status, None,
+                        "The goal step failed safely; recovery will continue within its retry budget.",
+                        snapshot.next_wake_at,
+                    ))
+                except GoalError:
+                    continue
         return reports
 
     async def run_forever(
@@ -141,6 +167,7 @@ class GoalEngine:
     async def _run_one(self, lease: GoalLease, *, now: datetime) -> GoalRunReport:
         goal = lease.goal
         view = goal.to_execution_view()
+        phase = "planner"
         try:
             plan = await asyncio.wait_for(self.planner(view), timeout=self.planner_timeout_seconds)
             plan = plan.validated(GoalPolicy(
@@ -156,11 +183,14 @@ class GoalEngine:
             return GoalRunReport(snapshot.goal_id, snapshot.status, None, snapshot.summary, snapshot.next_wake_at)
 
         try:
+            phase = "prepare_step"
             run_key = self.store.prepare_step(lease, plan, now=now)
         except GoalError:
             raise
         cancel_event = asyncio.Event()
+        cancel_complete_event = asyncio.Event()
         self._cancel_events[goal.goal_id] = cancel_event
+        self._cancel_complete_events[goal.goal_id] = cancel_complete_event
         self._inflight[goal.goal_id] = (lease, run_key)
         current = self.store.get_goal(goal.goal_id, goal.owner_actor)
         deadline_seconds = (current.deadline_at - utc_now()).total_seconds()
@@ -196,6 +226,7 @@ class GoalEngine:
             idempotency_key=run_key,
             timeout_seconds=max(1, int(timeout_seconds)),
             cancel_event=cancel_event,
+            owner_actor=goal.owner_actor,
             approved_action=approved_action,
             mark_supervisor_action_dispatched=mark_dispatched if plan.action_kind == GoalActionKind.SUPERVISOR_ACTION else None,
             reserve_provider_poll=lambda provider, interval=300: self.store.reserve_provider_poll(
@@ -203,23 +234,38 @@ class GoalEngine:
             ),
         )
         step_task = asyncio.create_task(self.executor(context))
+        self._callback_tasks[goal.goal_id] = step_task
         cancel_task = asyncio.create_task(cancel_event.wait())
         started = time.monotonic()
         try:
+            phase = "executor"
             done, _ = await asyncio.wait(
                 {step_task, cancel_task},
                 timeout=timeout_seconds,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if cancel_task in done and cancel_event.is_set():
-                step_task.cancel()
-                await asyncio.wait({step_task}, timeout=0.1)
+                cancel_event.set()
+                if not step_task.cancelling():
+                    step_task.cancel()
+                await asyncio.wait({step_task}, timeout=1.0)
+                try:
+                    await asyncio.wait_for(cancel_complete_event.wait(), timeout=1.5)
+                except asyncio.TimeoutError:
+                    pass
                 snapshot = self.store.get_goal(goal.goal_id, goal.owner_actor)
                 return GoalRunReport(snapshot.goal_id, snapshot.status, plan.step_key, "Goal cancelled.", snapshot.next_wake_at)
             if step_task not in done:
+                cancel_event.set()
                 step_task.cancel()
-                await asyncio.wait({step_task}, timeout=0.1)
-                if plan.action_kind == GoalActionKind.SUPERVISOR_ACTION:
+                await asyncio.wait({step_task}, timeout=1.0)
+                if not step_task.done():
+                    result = GoalStepResult(
+                        GoalDisposition.NEEDS_REVIEW,
+                        "The step did not confirm cancellation cleanup; owner review is required before retrying.",
+                        error_code="CALLBACK_CLEANUP_UNKNOWN",
+                    )
+                elif plan.action_kind == GoalActionKind.SUPERVISOR_ACTION:
                     result = GoalStepResult(
                         GoalDisposition.NEEDS_REVIEW,
                         "Supervisor action timed out with an unknown result; owner review is required before retrying.",
@@ -237,6 +283,7 @@ class GoalEngine:
                 if not isinstance(result, GoalStepResult):
                     raise GoalValidationError("goal executor returned an invalid result")
             if dispatch_state["started"]:
+                phase = "record_action_result"
                 action_result = result.supervisor_action_result
                 if action_result is None:
                     action_result = "completed" if result.disposition == GoalDisposition.COMPLETED else "unknown"
@@ -269,6 +316,7 @@ class GoalEngine:
             delay = (result.retry_after_seconds or retry_delay_seconds(
                 current.attempts_used, policy, jitter=self.jitter,
             )) if result.retryable else None
+            phase = "finish_step"
             snapshot = self.store.finish_step(
                 lease,
                 plan,
@@ -280,12 +328,16 @@ class GoalEngine:
             )
             return GoalRunReport(snapshot.goal_id, snapshot.status, plan.step_key, snapshot.summary, snapshot.next_wake_at)
         except asyncio.CancelledError:
-            step_task.cancel()
+            cancel_event.set()
+            if not step_task.cancelling():
+                step_task.cancel()
+            await asyncio.wait({step_task}, timeout=0.5)
             raise
         except Exception as exc:
             # The callback is injected. Never put exception messages, objective,
             # provider data, or credentials into the durable event stream.
             if plan.action_kind == GoalActionKind.SUPERVISOR_ACTION:
+                logger.warning("Supervisor action goal step failed safely in %s (%s)", phase, type(exc).__name__)
                 if dispatch_state["started"]:
                     try:
                         self.store.record_supervisor_action_result(lease, run_key, result="unknown", now=utc_now())
@@ -318,14 +370,33 @@ class GoalEngine:
         finally:
             cancel_task.cancel()
             self._cancel_events.pop(goal.goal_id, None)
+            self._cancel_complete_events.pop(goal.goal_id, None)
             self._inflight.pop(goal.goal_id, None)
+            self._callback_tasks.pop(goal.goal_id, None)
 
-    async def cancel_goal(self, goal_id: str, owner_actor: str, *, now: datetime | None = None) -> GoalSnapshot:
-        """Cancel storage first, then signal the active cooperative finite callback."""
-        snapshot = self.store.cancel_goal(goal_id, owner_actor, now=now)
+    async def cancel_goal(
+        self, goal_id: str, owner_actor: str, *, now: datetime | None = None,
+        uncertain_action: bool = False,
+    ) -> GoalSnapshot:
+        """Stop a cooperative finite callback, then persist the cancellation boundary."""
         event = self._cancel_events.get(goal_id)
         if event is not None:
             event.set()
+        callback = self._callback_tasks.get(goal_id)
+        callback_cleanup_uncertain = False
+        if callback is not None and not callback.done():
+            callback.cancel()
+            done, _ = await asyncio.wait({callback}, timeout=1.0)
+            callback_cleanup_uncertain = callback not in done
+        try:
+            snapshot = self.store.cancel_goal(
+                goal_id, owner_actor, now=now,
+                uncertain_action=uncertain_action or callback_cleanup_uncertain,
+            )
+        finally:
+            complete = self._cancel_complete_events.get(goal_id)
+            if complete is not None:
+                complete.set()
         self._wake.set()
         return snapshot
 
@@ -343,16 +414,19 @@ class GoalEngine:
             raise GoalValidationError("a SupervisorStore approval verifier is required")
         binding = self.store.pending_approval_binding(goal_id, owner_actor, approval_id)
         outcome = SupervisorApprovalOutcome(self.approval_verifier(binding))
-        return self.store.resolve_approval_binding(
+        result = self.store.resolve_approval_binding(
             goal_id,
             owner_actor,
             approval_id,
             supervisor_task_id=binding.supervisor_task_id,
             action_digest=binding.action_digest,
+            supervisor_args_digest=binding.supervisor_args_digest,
             outcome=outcome,
             event_id=event_id,
             now=now,
         )
+        self._wake.set()
+        return result
 
     def wake_on_event(
         self,

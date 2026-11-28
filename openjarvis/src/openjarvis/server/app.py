@@ -181,6 +181,8 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    goal_planner=None,
+    goal_executor=None,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -323,6 +325,14 @@ def create_app(
     app.state.session_start = time.time()
     app.state.link_task_runner = None
     app.state.link_task_runner_unavailable_reason = "not_started"
+    app.state.goal_planner = goal_planner
+    app.state.goal_executor = goal_executor
+    app.state.goal_store = None
+    app.state.goal_engine = None
+    app.state.goal_scheduler_task = None
+    app.state.goal_approval_reaper_task = None
+    app.state.goal_stop_event = None
+    app.state.goal_runtime_unavailable_reason = "not_started"
     app.state.web_automation_scheduler = None
     app.state.web_automation_scheduler_store = None
 
@@ -391,6 +401,11 @@ def create_app(
 
     @app.on_event("shutdown")
     async def _stop_durable_link_task_runner() -> None:
+        # Goal monitor steps may be polling this durable queue. Stop the goal
+        # scheduler before its child Link runner is torn down.
+        from openjarvis.server.goal_routes import shutdown_goal_runtime
+
+        await shutdown_goal_runtime(app)
         web_scheduler = getattr(app.state, "web_automation_scheduler", None)
         if web_scheduler is not None:
             await asyncio.to_thread(web_scheduler.close)
@@ -571,6 +586,10 @@ def create_app(
     from openjarvis.server.supervisor_routes import router as supervisor_router
 
     app.include_router(supervisor_router)
+    from openjarvis.server.goal_routes import configure_goal_runtime, router as goal_router
+
+    app.include_router(goal_router)
+    configure_goal_runtime(app)
 
     # Browser APIs use their own password/session identity. They never accept
     # paired Android bearer tokens. Login/session routes are always mounted

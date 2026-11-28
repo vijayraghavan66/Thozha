@@ -174,6 +174,52 @@ def test_gateway_allows_only_companion_paths_and_methods(gateway):
     assert upstream[-1].method == "DELETE"
 
 
+def test_gateway_proxies_only_validated_goal_routes(gateway):
+    client, _, token, _, _, upstream = gateway
+    headers = {"Authorization": f"Bearer {token}"}
+
+    listed = client.get("/v1/jarvis/goals?include_terminal=false&limit=25", headers=headers)
+    assert listed.status_code == 200
+    assert upstream[-1].url.path == "/v1/jarvis/goals"
+    assert dict(upstream[-1].url.params) == {"include_terminal": "false", "limit": "25"}
+
+    body = {
+        "idempotency_key": "gateway-goal-submit-0001",
+        "title": "Safe fixture goal",
+        "objective": "Read one deterministic fixture.",
+        "deadline_at": "2026-12-01T00:00:00+00:00",
+        "preferences": {"format": "plain"},
+    }
+    submitted = client.post("/v1/jarvis/goals", headers=headers, json=body)
+    assert submitted.status_code == 200
+    assert json.loads(upstream[-1].content) == body
+
+    goal_id, approval_id = "1" * 32, "2" * 32
+    assert client.get(f"/v1/jarvis/goals/{goal_id}", headers=headers).status_code == 200
+    assert client.get(
+        f"/v1/jarvis/goals/{goal_id}/events?after_seq=3&limit=9", headers=headers,
+    ).status_code == 200
+    assert upstream[-1].url.path == f"/v1/jarvis/goals/{goal_id}/events"
+    assert dict(upstream[-1].url.params) == {"after_seq": "3", "limit": "9"}
+    assert client.post(f"/v1/jarvis/goals/{goal_id}/cancel", headers=headers, json={}).status_code == 200
+    assert client.post(
+        f"/v1/jarvis/goals/{goal_id}/resume", headers=headers,
+        json={"event_id": "gateway-resume-event-0001", "confirmed_state": False},
+    ).status_code == 200
+    resolved = client.post(
+        f"/v1/jarvis/goals/{goal_id}/approvals/{approval_id}/resolve", headers=headers,
+        json={"event_id": "gateway-resolve-event-0001"},
+    )
+    assert resolved.status_code == 200
+    assert upstream[-1].url.path == f"/v1/jarvis/goals/{goal_id}/approvals/{approval_id}/resolve"
+
+    assert client.get("/v1/jarvis/goals/not-a-goal", headers=headers).status_code == 404
+    assert client.get("/v1/jarvis/goals?unexpected=1", headers=headers).status_code == 422
+    assert client.post("/v1/jarvis/goals", headers=headers, json={**body, "checkpoint": {}}).status_code == 422
+    assert client.put(f"/v1/jarvis/goals/{goal_id}", headers=headers, json={}).status_code == 405
+    assert client.get("/v1/jarvis/goals").status_code == 401
+
+
 def _pairing_gateway(tmp_path, monkeypatch):
     store = SupervisorStore(str(tmp_path / "pairing-supervisor.db"))
     monkeypatch.setattr(supervisor_module, "_STORE_INSTANCE", store)

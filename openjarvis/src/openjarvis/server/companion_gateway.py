@@ -738,6 +738,122 @@ def create_gateway_app(
             body=b"{}",
         )
 
+    @app.get("/v1/jarvis/goals")
+    async def list_goals(request: Request):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if set(request.query_params.keys()) - {"include_terminal", "limit"}:
+            raise HTTPException(status_code=422, detail="Unexpected goal query parameter")
+        if any(len(request.query_params.getlist(key)) > 1 for key in ("include_terminal", "limit")):
+            raise HTTPException(status_code=422, detail="Duplicate goal query parameter")
+        include_terminal = request.query_params.get("include_terminal", "true").lower()
+        if include_terminal not in {"true", "false", "1", "0"}:
+            raise HTTPException(status_code=422, detail="include_terminal must be a boolean")
+        raw_limit = request.query_params.get("limit", "100")
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", raw_limit) or not 1 <= int(raw_limit) <= 100:
+            raise HTTPException(status_code=422, detail="Invalid goal limit")
+        return await _proxy(
+            request,
+            backend_path="/v1/jarvis/goals",
+            params={"include_terminal": str(include_terminal in {"true", "1"}).lower(), "limit": raw_limit},
+        )
+
+    @app.post("/v1/jarvis/goals")
+    async def submit_goal(request: Request):
+        authenticated_device_id, _ = _device_id_for_request(request, request.app.state.supervisor_store)
+        body = await _read_json_body(request, max_bytes=24_576)
+        required = {"idempotency_key", "title", "objective", "deadline_at"}
+        if not required.issubset(body) or set(body) - (required | {"preferences"}):
+            raise HTTPException(status_code=422, detail="Unexpected or missing goal field")
+        key = body.get("idempotency_key")
+        if not isinstance(key, str) or not _IDEMPOTENCY_RE.fullmatch(key):
+            raise HTTPException(status_code=422, detail="Invalid goal idempotency key")
+        title, objective, deadline = body.get("title"), body.get("objective"), body.get("deadline_at")
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 96:
+            raise HTTPException(status_code=422, detail="Invalid goal title")
+        if not isinstance(objective, str) or not objective.strip() or len(objective.encode("utf-8")) > 20_000:
+            raise HTTPException(status_code=422, detail="Invalid goal objective")
+        if not isinstance(deadline, str) or len(deadline) > 64:
+            raise HTTPException(status_code=422, detail="Invalid goal deadline")
+        preferences = body.get("preferences", {})
+        if not isinstance(preferences, dict):
+            raise HTTPException(status_code=422, detail="preferences must be an object")
+        forwarded = {
+            "idempotency_key": key,
+            "title": title.strip(),
+            "objective": objective.strip(),
+            "deadline_at": deadline,
+            "preferences": preferences,
+        }
+        if not authenticated_device_id:
+            raise HTTPException(status_code=401, detail="Invalid device identity")
+        raw = json.dumps(forwarded, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return await _proxy(request, backend_path="/v1/jarvis/goals", body=raw)
+
+    @app.get("/v1/jarvis/goals/{goal_id}")
+    async def get_goal(goal_id: str, request: Request):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if not _ID_RE.fullmatch(goal_id):
+            raise HTTPException(status_code=404, detail="Goal not found")
+        return await _proxy(request, backend_path=f"/v1/jarvis/goals/{goal_id}")
+
+    @app.get("/v1/jarvis/goals/{goal_id}/events")
+    async def get_goal_events(goal_id: str, request: Request, after_seq: int = 0, limit: int = 100):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if not _ID_RE.fullmatch(goal_id):
+            raise HTTPException(status_code=404, detail="Goal not found")
+        if set(request.query_params.keys()) - {"after_seq", "limit"}:
+            raise HTTPException(status_code=422, detail="Unexpected event query parameter")
+        if len(request.query_params.getlist("after_seq")) > 1 or len(request.query_params.getlist("limit")) > 1:
+            raise HTTPException(status_code=422, detail="Duplicate event query parameter")
+        if after_seq < 0 or not 1 <= limit <= 200:
+            raise HTTPException(status_code=422, detail="Invalid goal event cursor")
+        return await _proxy(
+            request,
+            backend_path=f"/v1/jarvis/goals/{goal_id}/events",
+            params={"after_seq": str(after_seq), "limit": str(limit)},
+        )
+
+    @app.post("/v1/jarvis/goals/{goal_id}/cancel")
+    async def cancel_goal(goal_id: str, request: Request):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if not _ID_RE.fullmatch(goal_id):
+            raise HTTPException(status_code=404, detail="Goal not found")
+        body = await _read_json_body(request, max_bytes=4096)
+        if body:
+            raise HTTPException(status_code=422, detail="Unexpected cancellation field")
+        return await _proxy(request, backend_path=f"/v1/jarvis/goals/{goal_id}/cancel", body=b"{}")
+
+    @app.post("/v1/jarvis/goals/{goal_id}/resume")
+    async def resume_goal(goal_id: str, request: Request):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if not _ID_RE.fullmatch(goal_id):
+            raise HTTPException(status_code=404, detail="Goal not found")
+        body = await _read_json_body(request, max_bytes=4096)
+        if set(body) - {"event_id", "confirmed_state"}:
+            raise HTTPException(status_code=422, detail="Unexpected resume field")
+        event_id = body.get("event_id")
+        if not isinstance(event_id, str) or not _NONCE_RE.fullmatch(event_id):
+            raise HTTPException(status_code=422, detail="Invalid resume event ID")
+        if "confirmed_state" in body and not isinstance(body["confirmed_state"], bool):
+            raise HTTPException(status_code=422, detail="confirmed_state must be a boolean")
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return await _proxy(request, backend_path=f"/v1/jarvis/goals/{goal_id}/resume", body=raw)
+
+    @app.post("/v1/jarvis/goals/{goal_id}/approvals/{approval_id}/resolve")
+    async def resolve_goal_approval(goal_id: str, approval_id: str, request: Request):
+        _device_id_for_request(request, request.app.state.supervisor_store)
+        if not _ID_RE.fullmatch(goal_id) or not _ID_RE.fullmatch(approval_id):
+            raise HTTPException(status_code=404, detail="Goal approval not found")
+        body = await _read_json_body(request, max_bytes=4096)
+        if set(body) != {"event_id"} or not isinstance(body.get("event_id"), str) or not _NONCE_RE.fullmatch(body["event_id"]):
+            raise HTTPException(status_code=422, detail="Invalid goal approval event ID")
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return await _proxy(
+            request,
+            backend_path=f"/v1/jarvis/goals/{goal_id}/approvals/{approval_id}/resolve",
+            body=raw,
+        )
+
     @app.get("/v1/jarvis/approvals/pending")
     async def list_pending_approvals(request: Request, limit: int = 100):
         _device_id_for_request(request, request.app.state.supervisor_store)

@@ -27,6 +27,7 @@ OWNER = "device:" + "a" * 32
 DIGEST = "b" * 64
 APPROVAL = "c" * 32
 TASK = "d" * 32
+SUPERVISOR_ARGS_DIGEST = "e" * 64
 
 
 def _store(tmp_path) -> GoalStore:
@@ -67,6 +68,7 @@ def _waiting_approval(store: GoalStore):
         "Review the exact seat hold proposal.",
         approval_id=APPROVAL,
         supervisor_task_id=TASK,
+        supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
         approval_expires_at=now + timedelta(minutes=10),
     )
     snapshot = store.finish_step(lease, plan, run_key, result, now=now)
@@ -86,6 +88,7 @@ def test_consumed_approval_resumes_same_bound_action_once(tmp_path):
         resolved, changed = store.resolve_approval_binding(
             waiting.goal_id, OWNER, APPROVAL,
             supervisor_task_id=TASK, action_digest=DIGEST,
+            supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
             outcome=SupervisorApprovalOutcome.CONSUMED,
             event_id="supervisor-event-0000001", now=now + timedelta(seconds=1),
         )
@@ -93,6 +96,7 @@ def test_consumed_approval_resumes_same_bound_action_once(tmp_path):
         assert store.resolve_approval_binding(
             waiting.goal_id, OWNER, APPROVAL,
             supervisor_task_id=TASK, action_digest=DIGEST,
+            supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
             outcome=SupervisorApprovalOutcome.CONSUMED,
             event_id="supervisor-event-0000001", now=now + timedelta(seconds=2),
         )[1] is False
@@ -126,11 +130,31 @@ def test_expired_approval_never_dispatches(tmp_path):
         expired, changed = store.resolve_approval_binding(
             waiting.goal_id, OWNER, APPROVAL,
             supervisor_task_id=TASK, action_digest=DIGEST,
+            supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
             outcome=SupervisorApprovalOutcome.CONSUMED,
             event_id="late-supervisor-event", now=now + timedelta(minutes=11),
         )
         assert changed and expired.status == GoalStatus.ACTIVE
         assert expired.last_error_code == "APPROVAL_EXPIRED"
+        assert store.consumed_approval_binding_for_action(waiting.goal_id, OWNER, DIGEST, now=now + timedelta(minutes=11)) is None
+    finally:
+        store.close()
+
+
+def test_unknown_approval_result_remains_needs_review_after_expiry(tmp_path):
+    store = _store(tmp_path)
+    try:
+        waiting, _, _, now = _waiting_approval(store)
+        resolved, changed = store.resolve_approval_binding(
+            waiting.goal_id, OWNER, APPROVAL,
+            supervisor_task_id=TASK, action_digest=DIGEST,
+            supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
+            outcome=SupervisorApprovalOutcome.UNKNOWN,
+            event_id="unknown-after-expiry", now=now + timedelta(minutes=11),
+        )
+        assert changed
+        assert resolved.status == GoalStatus.NEEDS_REVIEW
+        assert resolved.last_error_code == "SUPERVISOR_ACTION_RESULT_UNKNOWN"
         assert store.consumed_approval_binding_for_action(waiting.goal_id, OWNER, DIGEST, now=now + timedelta(minutes=11)) is None
     finally:
         store.close()
@@ -150,6 +174,7 @@ def test_cancel_pending_approval_closes_goal_binding_and_step_run(tmp_path):
             store.resolve_approval_binding(
                 waiting.goal_id, OWNER, APPROVAL,
                 supervisor_task_id=TASK, action_digest=DIGEST,
+                supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
                 outcome=SupervisorApprovalOutcome.CONSUMED,
                 event_id="approval-after-cancel", now=now + timedelta(seconds=2),
             )
@@ -164,6 +189,7 @@ def test_cancel_after_dispatch_requires_review(tmp_path):
         store.resolve_approval_binding(
             waiting.goal_id, OWNER, APPROVAL, supervisor_task_id=TASK,
             action_digest=DIGEST, outcome=SupervisorApprovalOutcome.CONSUMED,
+            supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
             event_id="approved-for-cancel", now=now + timedelta(seconds=1),
         )
         lease = store.claim_due("worker-2", now=now + timedelta(seconds=2))[0]
@@ -173,6 +199,30 @@ def test_cancel_after_dispatch_requires_review(tmp_path):
         assert cancelled.status == GoalStatus.NEEDS_REVIEW
         assert cancelled.last_error_code == "SUPERVISOR_ACTION_RESULT_UNKNOWN"
         assert store.cancel_goal(waiting.goal_id, OWNER, now=now + timedelta(seconds=4)).status == GoalStatus.NEEDS_REVIEW
+    finally:
+        store.close()
+
+
+def test_expired_action_running_lease_recovers_to_needs_review(tmp_path):
+    store = _store(tmp_path)
+    try:
+        waiting, plan, run_key, now = _waiting_approval(store)
+        store.resolve_approval_binding(
+            waiting.goal_id, OWNER, APPROVAL, supervisor_task_id=TASK,
+            action_digest=DIGEST, supervisor_args_digest=SUPERVISOR_ARGS_DIGEST,
+            outcome=SupervisorApprovalOutcome.CONSUMED,
+            event_id="restart-before-dispatch-result", now=now + timedelta(seconds=1),
+        )
+        lease = store.claim_due("worker-2", now=now + timedelta(seconds=2))[0]
+        store.prepare_step(lease, plan, now=now + timedelta(seconds=2))
+        store.mark_supervisor_action_dispatched(
+            lease, plan, run_key, approval_id=APPROVAL, now=now + timedelta(seconds=2),
+        )
+        recovered = store.claim_due("worker-after-restart", now=lease.lease_expires_at + timedelta(seconds=1))
+        assert recovered == []
+        snapshot = store.get_goal(waiting.goal_id, OWNER)
+        assert snapshot.status == GoalStatus.NEEDS_REVIEW
+        assert snapshot.last_error_code == "UNKNOWN_SUPERVISOR_ACTION_RESULT"
     finally:
         store.close()
 
@@ -247,6 +297,67 @@ def test_scheduler_idle_delay_tracks_durable_due_time(tmp_path):
         store.close()
 
 
+def test_scheduler_idle_delay_wakes_for_approval_expiry(tmp_path):
+    store = _store(tmp_path)
+    try:
+        waiting, _, _, now = _waiting_approval(store)
+        assert waiting.status == GoalStatus.WAITING_APPROVAL
+        delay = store.seconds_until_next_due(now=now, maximum_seconds=3600)
+        assert abs(delay - 600) < 0.002
+        leases = store.claim_due("expiry-worker", now=now + timedelta(minutes=11))
+        assert len(leases) == 1
+        assert leases[0].goal.status == GoalStatus.ACTIVE
+        binding = store._db.execute("SELECT status FROM goal_approval_bindings WHERE approval_id=?", (APPROVAL,)).fetchone()
+        assert binding["status"] == "expired"
+    finally:
+        store.close()
+
+
+def test_successful_wait_polls_do_not_exhaust_per_step_retry_budget(tmp_path):
+    store = _store(tmp_path)
+    try:
+        now = utc_now()
+        goal, _ = store.create_goal(
+            GoalCreate(
+                owner_actor=OWNER,
+                idempotency_key="long-poll-goal-000001",
+                title="Monitor a fixture safely",
+                objective="Check a deterministic local status until it completes.",
+                deadline_at=now + timedelta(hours=1),
+                policy=GoalPolicy(max_attempts=2, retry_base_seconds=5, retry_max_seconds=60),
+                next_wake_at=now,
+            ),
+            now=now,
+        )
+        plan = GoalStepPlan("fixture.poll", GoalActionKind.READ_ONLY, "Check fixture status", 20)
+        for index in range(10):
+            lease = store.claim_due("poll-worker", now=now)[0]
+            run_key = store.prepare_step(lease, plan, now=now)
+            snapshot = store.finish_step(
+                lease, plan, run_key,
+                GoalStepResult(
+                    GoalDisposition.WAITING_UNTIL,
+                    f"Fixture status check {index + 1} completed.",
+                    next_wake_at=now + timedelta(seconds=1),
+                ),
+                now=now,
+            )
+            assert snapshot.status == GoalStatus.WAITING_UNTIL
+            assert snapshot.attempts_used == 0
+            now += timedelta(seconds=1)
+        lease = store.claim_due("poll-worker", now=now)[0]
+        run_key = store.prepare_step(lease, plan, now=now)
+        completed = store.finish_step(
+            lease, plan, run_key,
+            GoalStepResult(GoalDisposition.COMPLETED, "Fixture goal completed."),
+            now=now,
+        )
+        assert completed.status == GoalStatus.COMPLETED
+        assert completed.step_index == 11
+    finally:
+        store.close()
+
+
 def test_objective_checkpoint_and_event_redact_or_reject_credentials(tmp_path):
     store = _store(tmp_path)
     try:
@@ -264,6 +375,27 @@ def test_objective_checkpoint_and_event_redact_or_reject_credentials(tmp_path):
         store.close()
 
 
+def test_create_goal_replay_with_omitted_wake_uses_same_request_digest(tmp_path):
+    store = _store(tmp_path)
+    try:
+        now = utc_now()
+        request = GoalCreate(
+            owner_actor=OWNER,
+            idempotency_key="goal-idempotent-0001",
+            title="Inspect a safe fixture",
+            objective="Read the approved fixture and report its status.",
+            deadline_at=now + timedelta(hours=2),
+            policy=GoalPolicy(),
+        )
+        first, created = store.create_goal(request, now=now)
+        replay, replay_created = store.create_goal(request, now=now + timedelta(seconds=30))
+        assert created is True
+        assert replay_created is False
+        assert replay.goal_id == first.goal_id
+    finally:
+        store.close()
+
+
 def test_engine_runs_one_finite_step_and_persists_retry_after(tmp_path):
     store = _store(tmp_path)
     seen = {}
@@ -274,6 +406,7 @@ def test_engine_runs_one_finite_step_and_persists_retry_after(tmp_path):
 
     async def executor(context):
         seen["timeout"] = context.timeout_seconds
+        seen["executor_owner"] = context.owner_actor
         return GoalStepResult(
             GoalDisposition.FAILED, "District asked us to wait before another read.",
             retryable=True, retry_after_seconds=30, error_code="PROVIDER_RATE_LIMITED",
@@ -287,6 +420,7 @@ def test_engine_runs_one_finite_step_and_persists_retry_after(tmp_path):
         assert len(reports) == 1
         assert reports[0].status == GoalStatus.ACTIVE
         assert seen["has_owner"] is False
+        assert seen["executor_owner"] == OWNER
         assert 1 <= seen["timeout"] <= 20
         assert reports[0].next_wake_at is not None
         assert abs((reports[0].next_wake_at - (before + timedelta(seconds=30))).total_seconds()) < 3
@@ -344,6 +478,39 @@ def test_engine_cancellation_stops_cooperative_finite_callback(tmp_path):
         assert cancelled.status == GoalStatus.CANCELLED
         assert reports[0].status == GoalStatus.CANCELLED
         assert stopped.is_set()  # The executor's cancellation cleanup ran.
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        store.close()
+
+
+def test_noncooperative_callback_cancellation_requires_review(tmp_path):
+    store = _store(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def planner(_view):
+        return _plan()
+
+    async def executor(_context):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    async def scenario():
+        engine = GoalEngine(store, planner=planner, executor=executor, worker_id="stubborn-worker")
+        goal, _ = _create(store)
+        running = asyncio.create_task(engine.run_due_once())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        cancelled = await engine.cancel_goal(goal.goal_id, OWNER)
+        assert cancelled.status == GoalStatus.NEEDS_REVIEW
+        release.set()
+        reports = await asyncio.wait_for(running, timeout=2)
+        assert reports[0].status == GoalStatus.NEEDS_REVIEW
 
     try:
         asyncio.run(scenario())

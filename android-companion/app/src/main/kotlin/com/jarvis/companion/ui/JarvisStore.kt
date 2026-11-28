@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import com.jarvis.companion.presentation.ApprovalDecisionPhase
 import com.jarvis.companion.presentation.ApprovalDecisionPresentation
 import com.jarvis.companion.presentation.ApprovalDecisionStatus
+import com.jarvis.companion.presentation.GoalSubmissionPolicy
+import com.jarvis.companion.presentation.goalFailureMessage
 import com.jarvis.companion.presentation.MacTransportSelection
 import com.jarvis.companion.presentation.shouldReconcileApiTask
 import com.jarvis.companion.link.LinkBackgroundSync
@@ -29,6 +31,10 @@ import com.jarvis.companion.localai.RequestRoutingPolicy
 import com.jarvis.companion.model.ApiException
 import com.jarvis.companion.model.LinkTaskResult
 import com.jarvis.companion.model.TaskArtifact
+import com.jarvis.companion.model.GoalSnapshot
+import com.jarvis.companion.model.GoalProgressEvent
+import com.jarvis.companion.model.GoalActionDetails
+import com.jarvis.companion.model.BookingApprovalDetails
 import com.jarvis.companion.model.JarvisTask
 import com.jarvis.companion.model.Approval
 import com.jarvis.companion.data.JarvisApi
@@ -97,6 +103,7 @@ class JarvisStore(private val app: Context) {
     @Volatile private var localMacDiscoverySession: LocalMacDiscoverySession? = null
     @Volatile private var discoveredPinnedMac: DiscoveredMacGateway? = null
     private val approvalDecisionPrefs = app.getSharedPreferences("jarvis_approval_decisions", Context.MODE_PRIVATE)
+    private val goalApprovalResolutionPrefs = app.getSharedPreferences("jarvis_goal_approval_resolutions", Context.MODE_PRIVATE)
     /** Written only after LinkRuntime has been read on a worker; Compose polling never parses the store. */
     @Volatile private var runtimeActivitySnapshot: RuntimeActivitySnapshot? = null
     private var destroyed = false
@@ -114,6 +121,19 @@ class JarvisStore(private val app: Context) {
     var macSupervisorTasks by mutableStateOf<List<JarvisTask>>(emptyList())
     var approvals by mutableStateOf<List<ApprovalReview>>(emptyList())
     var taskArtifacts by mutableStateOf<Map<String, List<TaskArtifact>>>(emptyMap())
+    var goals by mutableStateOf<List<GoalSnapshot>>(emptyList())
+    var selectedGoal by mutableStateOf<GoalSnapshot?>(null)
+    var goalEvents by mutableStateOf<List<GoalProgressEvent>>(emptyList())
+    var goalsLoading by mutableStateOf(false)
+    var goalsSubmitting by mutableStateOf(false)
+    var goalError by mutableStateOf("")
+    var goalNotice by mutableStateOf("")
+    var goalOperationsInFlight by mutableStateOf<Set<String>>(emptySet())
+    var pendingGoalApprovalResolutions by mutableStateOf(loadPendingGoalApprovalResolutions())
+        private set
+    private var lastGoalEventSequenceById = mutableMapOf<String, Long>()
+    @Volatile private var lastGoalPollAtMs = 0L
+    @Volatile private var lastGoalApprovalResolveAttemptMs = 0L
     var artifactLoadingTasks by mutableStateOf<Set<String>>(emptySet())
     var savedArtifacts by mutableStateOf<Map<String, android.net.Uri>>(emptyMap())
     var cancellingRequests by mutableStateOf<Set<String>>(emptySet())
@@ -388,6 +408,7 @@ class JarvisStore(private val app: Context) {
                         }
                     }
             }
+            if (pairedToMac) retryPendingGoalApprovalResolutions()
             val probeTime = System.currentTimeMillis()
             if (probeTime - lastMacApiProbeAttemptMs >= MAC_API_PROBE_INTERVAL_MS) {
                 lastMacApiProbeAttemptMs = probeTime
@@ -806,6 +827,183 @@ class JarvisStore(private val app: Context) {
             refreshLocal()
         }
     }
+
+    /** Fetches owner-scoped durable goals and, when requested, their monotonic event stream. */
+    fun refreshGoals(goalId: String? = null, force: Boolean = false) = ui {
+        if (!hasMacApiPairing()) {
+            goalError = "Pair this phone with the Mac to use durable goals."
+            return@ui
+        }
+        val nowMs = System.currentTimeMillis()
+        if (goalsLoading || (!force && nowMs - lastGoalPollAtMs < 1_500L)) return@ui
+        goalsLoading = true
+        lastGoalPollAtMs = nowMs
+        background(lanes.sync) {
+            val result = runCatching {
+                val fresh = jarvisApi.getGoals()
+                val selected = goalId?.let { id ->
+                    fresh.firstOrNull { it.goalId == id }?.let { jarvisApi.getGoal(id) }
+                }
+                val events = if (goalId != null && selected != null) {
+                    jarvisApi.getGoalEvents(goalId, lastGoalEventSequenceById[goalId] ?: 0L)
+                } else emptyList()
+                Triple(fresh, selected, events)
+            }
+            ui {
+                goalsLoading = false
+                result.onSuccess { (fresh, selected, events) ->
+                    goals = fresh
+                    if (selected != null) {
+                        selectedGoal = selected
+                        val merged = (goalEvents.filter { it.goalId == selected.goalId } + events)
+                            .distinctBy { it.goalId to it.sequence }
+                            .sortedBy { it.sequence }
+                            .takeLast(200)
+                        goalEvents = merged
+                        events.maxOfOrNull { it.sequence }?.let { lastGoalEventSequenceById[selected.goalId] = it }
+                    } else if (goalId != null) {
+                        selectedGoal = null
+                        goalEvents = emptyList()
+                    }
+                    goalError = ""
+                }.onFailure { failure ->
+                    goalError = goalFailureMessage(failure)
+                }
+            }
+        }
+    }
+
+    fun submitGoal(title: String, objective: String, deadlineAt: String, onCreated: (GoalSnapshot) -> Unit = {}) = ui {
+        if (goalsSubmitting) return@ui
+        if (!hasMacApiPairing()) {
+            goalError = "Pair this phone with the Mac before submitting a goal."
+            return@ui
+        }
+        goalsSubmitting = true
+        goalError = ""
+        goalNotice = "Submitting this goal to the paired Mac…"
+        background(lanes.sync) {
+            val result = runCatching {
+                jarvisApi.createGoal(
+                    idempotencyKey = GoalSubmissionPolicy.idempotencyKey(title, objective, deadlineAt),
+                    title = title,
+                    objective = objective,
+                    deadlineAt = deadlineAt,
+                )
+            }
+            ui {
+                goalsSubmitting = false
+                result.onSuccess { goal ->
+                    goals = (listOf(goal) + goals.filterNot { it.goalId == goal.goalId }).take(100)
+                    selectedGoal = goal
+                    goalEvents = emptyList()
+                    lastGoalEventSequenceById.remove(goal.goalId)
+                    goalNotice = "Goal saved on the Mac."
+                    onCreated(goal)
+                    refreshGoals(goal.goalId, force = true)
+                }.onFailure { failure ->
+                    goalNotice = ""
+                    goalError = goalFailureMessage(failure)
+                }
+            }
+        }
+    }
+
+    fun cancelGoal(goalId: String) = performGoalOperation(goalId, "Cancellation requested on this phone.") {
+        jarvisApi.cancelGoal(goalId)
+    }
+
+    fun resumeGoal(goalId: String, confirmedState: Boolean = false) = performGoalOperation(goalId, "Resume requested on this phone.") {
+        val current = goals.firstOrNull { it.goalId == goalId } ?: selectedGoal?.takeIf { it.goalId == goalId }
+        if (confirmedState && current?.status != "NEEDS_REVIEW") {
+            throw ApiException("Confirm the provider state before resuming this goal.")
+        }
+        val eventId = current?.let {
+            GoalSubmissionPolicy.resumeEventId(it.goalId, it.checkpointVersion, it.status)
+        } ?: GoalSubmissionPolicy.resumeEventId(goalId, 0, "unknown")
+        jarvisApi.resumeGoal(goalId, eventId, confirmedState)
+    }
+
+    private fun rememberGoalApprovalResolution(goalId: String, approvalId: String) {
+        if (!goalId.matches(Regex("[0-9a-f]{32}")) || !approvalId.matches(Regex("[0-9a-f]{32}"))) return
+        pendingGoalApprovalResolutions = pendingGoalApprovalResolutions + (approvalId to goalId)
+        persistPendingGoalApprovalResolutions()
+    }
+
+    private fun forgetGoalApprovalResolution(approvalId: String) {
+        if (approvalId !in pendingGoalApprovalResolutions) return
+        pendingGoalApprovalResolutions = pendingGoalApprovalResolutions - approvalId
+        persistPendingGoalApprovalResolutions()
+    }
+
+    private fun loadPendingGoalApprovalResolutions(): Map<String, String> = runCatching {
+        goalApprovalResolutionPrefs.getStringSet("pending", emptySet()).orEmpty().mapNotNull { item ->
+            val parts = item.split(":", limit = 2)
+            if (parts.size == 2 && parts[0].matches(Regex("[0-9a-f]{32}")) && parts[1].matches(Regex("[0-9a-f]{32}"))) {
+                parts[1] to parts[0] // approval ID to goal ID
+            } else null
+        }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun persistPendingGoalApprovalResolutions() {
+        val packed = pendingGoalApprovalResolutions.map { (approvalId, goalId) -> "$goalId:$approvalId" }.toSet()
+        goalApprovalResolutionPrefs.edit().putStringSet("pending", packed).apply()
+    }
+
+    private fun retryPendingGoalApprovalResolutions() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastGoalApprovalResolveAttemptMs < 5_000L || pendingGoalApprovalResolutions.isEmpty()) return
+        lastGoalApprovalResolveAttemptMs = nowMs
+        pendingGoalApprovalResolutions.toMap().forEach { (approvalId, goalId) ->
+            runCatching { jarvisApi.resolveGoalApproval(goalId, approvalId) }
+                .onSuccess { snapshot ->
+                    ui {
+                        forgetGoalApprovalResolution(approvalId)
+                        if (selectedGoal?.goalId == snapshot.goalId) selectedGoal = snapshot
+                        goals = goals.map { if (it.goalId == snapshot.goalId) snapshot else it }
+                    }
+                }
+                // Pending/expired network outcomes stay durably queued. The supervisor remains
+                // authoritative, and this endpoint consumes the same stable event ID on retry.
+        }
+    }
+
+    private fun performGoalOperation(goalId: String, notice: String, operation: () -> GoalSnapshot) = ui {
+        if (!goalId.matches(Regex("[0-9a-f]{32}")) || goalId in goalOperationsInFlight) return@ui
+        if (!hasMacApiPairing()) {
+            goalError = "The paired Mac is not available. Goal state was not changed."
+            return@ui
+        }
+        goalOperationsInFlight = goalOperationsInFlight + goalId
+        goalNotice = notice
+        goalError = ""
+        background(lanes.sync) {
+            val result = runCatching(operation)
+            ui {
+                goalOperationsInFlight = goalOperationsInFlight - goalId
+                result.onSuccess { updated ->
+                    selectedGoal = updated
+                    goals = goals.map { if (it.goalId == updated.goalId) updated else it }
+                    refreshGoals(goalId, force = true)
+                }.onFailure { failure ->
+                    goalNotice = ""
+                    goalError = goalFailureMessage(failure)
+                }
+            }
+        }
+    }
+
+
+    fun clearGoalSelection() = ui {
+        selectedGoal = null
+        goalEvents = emptyList()
+    }
+
+    fun hasActiveGoals(): Boolean = goals.any { it.status in setOf("ACTIVE", "WAITING_UNTIL", "WAITING_APPROVAL", "NEEDS_USER", "NEEDS_REVIEW") }
+
+    fun goalActionForApproval(approvalId: String): GoalActionDetails? = supervisorApprovals[approvalId]?.goalAction
+
+    fun bookingDetailsForApproval(approvalId: String): BookingApprovalDetails? = supervisorApprovals[approvalId]?.bookingDetails
 
     fun syncNow(forcePermanentTelegramRetry: Boolean = false) = ui {
         // A foreground/resume/manual catch-up that overlaps a slow tunnel exchange is coalesced into
@@ -1321,6 +1519,7 @@ class JarvisStore(private val app: Context) {
         currentDecisionApprovalId = review.approvalId
         decisionNote = ApprovalDecisionPresentation.label(submitting)
         val supervisorApproval = supervisorApprovals[review.approvalId]
+        supervisorApproval?.goalAction?.let { rememberGoalApprovalResolution(it.goalId, supervisorApproval.id) }
         background(lanes.approval) {
             if (supervisorApproval != null) {
                 val runtime = LinkService.runtime(app)
@@ -1337,6 +1536,10 @@ class JarvisStore(private val app: Context) {
                 } else {
                     runCatching { jarvisApi.decide(supervisorApproval, decision, continuationObjective) }
                 }
+                val goalAction = supervisorApproval.goalAction
+                val goalResolution = if (outcome.isSuccess && goalAction != null) {
+                    runCatching { jarvisApi.resolveGoalApproval(goalAction.goalId, supervisorApproval.id) }
+                } else null
                 ui {
                     decisionInFlight = false
                     currentDecisionApprovalId = null
@@ -1382,8 +1585,21 @@ class JarvisStore(private val app: Context) {
                             runtime.recordLocalTaskResult(requestId, taskId, taskState, resultText)
                         }
                     }
+                    if (goalResolution != null) {
+                        goalResolution.onSuccess { updated ->
+                            forgetGoalApprovalResolution(review.approvalId)
+                            selectedGoal = updated
+                            goals = goals.map { if (it.goalId == updated.goalId) updated else it }
+                            goalError = ""
+                        }.onFailure { failure ->
+                            // The supervisor decision already succeeded. Keep it authoritative and
+                            // let the idempotent resolve endpoint be retried with the same approval.
+                            goalError = failure.message ?: "The approval was accepted, but goal status is not confirmed yet."
+                        }
+                    }
                 }
                 refreshLocal()
+                if (goalAction != null) refreshGoals(goalAction.goalId, force = true)
                 return@background
             }
             val outcome = runCatching { LinkService.runtime(app).decideApproval(LinkSettings(app).relayUrl, review.approvalId, decision) }

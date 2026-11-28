@@ -819,9 +819,9 @@ def _canonical_pairing_payload(payload: dict[str, str]) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _approval_payload(item: dict[str, Any]) -> dict[str, Any]:
+def _approval_payload(item: dict[str, Any], goal_store: Any = None, supervisor_store: Any = None) -> dict[str, Any]:
     args = item.get("safe_args", {})
-    return {
+    payload = {
         "id": item["id"],
         "task_id": item["task_id"],
         "operation": item["operation"],
@@ -836,6 +836,135 @@ def _approval_payload(item: dict[str, Any]) -> dict[str, Any]:
         "created_at": item["created_at"],
         "expires_at": item["expires_at"],
     }
+    if goal_store is None or not isinstance(args, dict):
+        return payload
+    with goal_store._lock:
+        binding = goal_store._db.execute(
+            "SELECT goal_id,owner_actor,run_key,supervisor_task_id,action_digest,supervisor_args_digest,expires_at "
+            "FROM goal_approval_bindings WHERE approval_id=?",
+            (item.get("id"),),
+        ).fetchone()
+        run = goal_store._db.execute(
+            "SELECT plan_step_key,description FROM goal_step_runs WHERE run_key=?",
+            (binding["run_key"],),
+        ).fetchone() if binding is not None else None
+    action = args.get("goal_action")
+    if binding is None:
+        if supervisor_store is not None:
+            task = supervisor_store.get_task(str(item.get("task_id") or ""))
+            try:
+                metadata = json.loads(task.get("recovery_json") or "{}") if task else {}
+            except (TypeError, json.JSONDecodeError):
+                metadata = {}
+            goal_id = metadata.get("goal_id")
+            owner_actor = metadata.get("owner_actor")
+            if isinstance(goal_id, str) and re.fullmatch(r"[0-9a-f]{32}", goal_id) and isinstance(owner_actor, str):
+                try:
+                    snapshot = goal_store.get_goal(goal_id, owner_actor)
+                except Exception:
+                    snapshot = None
+                if (snapshot is not None and isinstance(snapshot.checkpoint, dict)
+                        and snapshot.checkpoint.get("link_task_id") == item.get("task_id")):
+                    payload["goal_action"] = {
+                        "goal_id": goal_id,
+                        "goal_title": snapshot.title,
+                        "provider_id": "supervisor",
+                        "provider_name": "Thozha Supervisor",
+                        "operation": str(item.get("operation") or "")[:120],
+                        "action_digest": str(item.get("args_digest") or ""),
+                        "supervisor_args_digest": str(item.get("args_digest") or ""),
+                        "action_summary": str(item.get("reason") or "Review this exact supervisor operation.")[:300],
+                        "expires_at": str(item.get("expires_at") or ""),
+                    }
+        return payload
+    if (
+        not isinstance(action, dict)
+        or item.get("task_id") != binding["supervisor_task_id"]
+        or item.get("args_digest") != binding["supervisor_args_digest"]
+        or action.get("goal_id") != binding["goal_id"]
+        or action.get("owner_actor") != binding["owner_actor"]
+        or action.get("run_key") != binding["run_key"]
+        or action.get("action_digest") != binding["action_digest"]
+    ):
+        return payload
+    snapshot = goal_store.get_goal(binding["goal_id"], binding["owner_actor"])
+    payload["goal_action"] = {
+        "goal_id": binding["goal_id"],
+        "goal_title": snapshot.title,
+        "step_key": str(run["plan_step_key"] if run is not None else "")[:80],
+        "provider_id": str(action.get("provider_id") or "")[:80],
+        "provider_name": str(action.get("provider_name") or action.get("provider_id") or "")[:120],
+        "operation": str(action.get("operation") or item.get("operation") or "")[:120],
+        "action_kind": str(action.get("action_kind") or "supervisor_action")[:40],
+        "action_digest": binding["action_digest"],
+        "supervisor_args_digest": binding["supervisor_args_digest"],
+        "action_summary": str(action.get("action_summary") or (run["description"] if run is not None else "") or "Review this exact goal action.")[:300],
+        "expires_at": str(binding["expires_at"]),
+    }
+    booking = args.get("booking_details")
+    if isinstance(booking, dict):
+        projected = _safe_booking_approval_details(booking)
+        payload["booking_details"] = projected
+        payload["approval_actionable"] = bool(projected["quote_complete"])
+    elif str(action.get("action_kind") or "").lower() in {"hold_seats", "book", "booking", "reservation"}:
+        payload["booking_details"] = {
+            "quote_complete": False,
+            "missing_fields": [
+                "title", "venue", "date", "showtime", "seat identifiers",
+                "ticket_count", "currency", "itemized charges", "total amount", "source",
+            ],
+        }
+        payload["approval_actionable"] = False
+    return payload
+
+
+def _safe_booking_approval_details(value: dict[str, Any]) -> dict[str, Any]:
+    """Project a booking card from stored safe arguments without filling gaps."""
+    def text_field(name: str, maximum: int = 200) -> str | None:
+        item = value.get(name)
+        if not isinstance(item, str) or not item.strip() or len(item) > maximum:
+            return None
+        return item.strip()
+
+    result: dict[str, Any] = {}
+    for key, cap in (("title", 160), ("venue", 160), ("location", 160), ("date", 40),
+                     ("showtime", 80), ("currency", 3), ("source", 120), ("expires_at", 64)):
+        field_value = text_field(key, cap)
+        if field_value is not None:
+            result[key] = field_value
+    seats = value.get("seats")
+    if isinstance(seats, list) and len(seats) <= 12 and all(
+        isinstance(seat, str) and seat.strip() and len(seat) <= 40 for seat in seats
+    ):
+        result["seats"] = [seat.strip() for seat in seats]
+    tickets = value.get("ticket_count")
+    if isinstance(tickets, int) and not isinstance(tickets, bool) and 1 <= tickets <= 12:
+        result["ticket_count"] = tickets
+    charges = value.get("charges")
+    safe_charges = []
+    if isinstance(charges, list) and len(charges) <= 20:
+        for charge in charges:
+            if not isinstance(charge, dict):
+                continue
+            label, amount = charge.get("label"), charge.get("amount_minor")
+            if isinstance(label, str) and 0 < len(label) <= 120 and isinstance(amount, int) and not isinstance(amount, bool) and 0 <= amount <= 100_000_000:
+                safe_charges.append({"label": label, "amount_minor": amount})
+    if safe_charges or charges == []:
+        result["charges"] = safe_charges
+    total = value.get("total_minor")
+    if isinstance(total, int) and not isinstance(total, bool) and 0 <= total <= 1_000_000_000:
+        result["total_minor"] = total
+    conditions = value.get("conditions")
+    if isinstance(conditions, list) and len(conditions) <= 20 and all(isinstance(item, str) and len(item) <= 240 for item in conditions):
+        result["conditions"] = conditions
+    required = ("title", "venue", "date", "showtime", "seats", "ticket_count", "currency", "charges", "total_minor", "source")
+    quote_complete = value.get("quote_complete") is True and all(key in result for key in required)
+    if quote_complete:
+        subtotal = sum(item["amount_minor"] for item in result["charges"])
+        quote_complete = subtotal == result["total_minor"]
+    result["quote_complete"] = quote_complete
+    result["missing_fields"] = [key for key in required if key not in result]
+    return result
 
 
 @router.post("/pair/invitations")
@@ -2449,7 +2578,11 @@ async def list_pending(request: Request, limit: int = 100) -> dict[str, Any]:
     approvals = store.pending_approvals(limit)
     for approval in approvals:
         store.schedule_approval_notification(approval["id"])
-    payloads = [_approval_payload(item) for item in approvals]
+    payloads = [_approval_payload(
+        item,
+        getattr(request.app.state, "goal_store", None),
+        get_supervisor_store(),
+    ) for item in approvals]
     return {"approvals": payloads, "items": payloads, "count": len(payloads)}
 
 
@@ -2459,7 +2592,11 @@ async def get_approval(approval_id: str, request: Request) -> dict[str, Any]:
     item = get_supervisor_store().approval(approval_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Approval not found")
-    return _approval_payload(item)
+    return _approval_payload(
+        item,
+        getattr(request.app.state, "goal_store", None),
+        get_supervisor_store(),
+    )
 
 
 @router.post("/approvals/{approval_id}/decision")
@@ -2525,6 +2662,85 @@ async def _decide_approval_for_actor(
         task_id = existing["task_id"]
     if existing["task_id"] != task_id or existing["args_digest"] != digest:
         raise HTTPException(status_code=409, detail="Approval task or operation digest does not match")
+    goal_store = getattr(request.app.state, "goal_store", None)
+    if goal_store is not None:
+        with goal_store._lock:
+            goal_binding = goal_store._db.execute(
+                "SELECT goal_id,owner_actor,supervisor_task_id,action_digest,supervisor_args_digest,status "
+                "FROM goal_approval_bindings WHERE approval_id=?",
+                (approval_id,),
+            ).fetchone()
+        if goal_binding is not None:
+            owner_actor = str(goal_binding["owner_actor"])
+            owner_device_id = owner_actor.removeprefix("device:")
+            if (
+                not actor.startswith("device:")
+                or actor != owner_actor
+                or requester_device_id != owner_device_id
+                or existing["task_id"] != goal_binding["supervisor_task_id"]
+                or existing["args_digest"] != goal_binding["supervisor_args_digest"]
+            ):
+                raise HTTPException(status_code=403, detail="Goal approval is bound to a different paired device or action")
+            if decision == "approve":
+                try:
+                    stored_arguments = json.loads(existing.get("arguments_json") or "null")
+                except (TypeError, json.JSONDecodeError):
+                    stored_arguments = None
+                from openjarvis.server.goal_routes import _booking_approval_incomplete
+
+                if _booking_approval_incomplete(stored_arguments):
+                    raise HTTPException(status_code=409, detail="Booking approval requires current seat identifiers and a complete, unexpired quote")
+            expected_goal_status = "APPROVED" if decision == "approve" else "REJECTED"
+            if existing["status"] == "PENDING":
+                accepted = store.decide_approval(
+                    approval_id,
+                    decision=decision,
+                    expected_digest=digest,
+                    task_id=task_id,
+                    actor=actor,
+                    nonce=nonce,
+                )
+                refreshed = store.approval(approval_id) or {}
+                if not accepted and refreshed.get("status") == "EXPIRED":
+                    return {
+                        "status": "EXPIRED", "decision": decision,
+                        "execution_state": "EXPIRED", "executed": False,
+                        "success": False, "continued": False,
+                        "approval_id": approval_id, "task_id": task_id,
+                        "goal_id": str(goal_binding["goal_id"]),
+                    }
+                if not accepted:
+                    raise HTTPException(status_code=409, detail="Goal approval is stale, expired, or already decided")
+                existing = refreshed
+            elif existing["status"] != expected_goal_status and not (
+                decision == "approve" and existing["status"] == "CONSUMED"
+            ):
+                raise HTTPException(status_code=409, detail="Goal approval already has a different decision")
+            # Goal-bound decisions are deliberately not dispatched here. The
+            # authenticated goal resolver consumes the stored exact action and
+            # wakes the durable step runner; only that runner may dispatch it.
+            return {
+                "status": existing["status"],
+                "decision": decision,
+                "execution_state": (
+                    "AWAITING_GOAL_RESOLUTION"
+                    if existing["status"] == "APPROVED"
+                    else existing["status"]
+                ),
+                "executed": False,
+                "success": False,
+                "continued": False,
+                "approval_id": approval_id,
+                "task_id": task_id,
+                "goal_id": str(goal_binding["goal_id"]),
+                "result_summary": (
+                    "Approval recorded; the goal will resume through its exact-action boundary."
+                    if existing["status"] == "APPROVED"
+                    else "The action was rejected and was not executed."
+                    if existing["status"] == "REJECTED"
+                    else "The action was already consumed by the goal runner."
+                ),
+            }
     if (
         decision == "approve"
         and existing["operation"] == "mcp:jarvis_mac:open_app"

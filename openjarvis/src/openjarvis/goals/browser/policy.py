@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import ipaddress
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -101,6 +102,7 @@ class ProviderAuthorization:
     grant_type: str = ""
     scopes: frozenset[str] = field(default_factory=frozenset)
     principal: str = ""
+    owner_actor: str = ""
 
     def valid_at(self, now: datetime) -> bool:
         return (
@@ -144,12 +146,16 @@ class BrowserActionPolicy:
         approval_verifier: ApprovalVerifier | None = None,
         authorization_verifier: ProviderAuthorizationVerifier | None = None,
         now: Callable[[], datetime] | None = None,
+        owner_actor: str | None = None,
     ) -> None:
         self.provider = provider
         self.authorization = authorization
         self._approval_verifier = approval_verifier
         self._authorization_verifier = authorization_verifier
         self._now = now or (lambda: datetime.now(timezone.utc))
+        if owner_actor is not None and not re.fullmatch(r"device:[0-9a-f]{32}", owner_actor):
+            raise ValueError("provider authorization owner is invalid")
+        self.owner_actor = owner_actor
         self._allowed_origins = frozenset(
             _canonical_origin(value, allow_http=provider.integration == "fixture")
             for value in provider.origins
@@ -166,6 +172,10 @@ class BrowserActionPolicy:
             return False
         if auth.provider_id != self.provider.provider_id or auth.integration != self.provider.integration:
             return False
+        if auth.owner_actor and not re.fullmatch(r"device:[0-9a-f]{32}", auth.owner_actor):
+            return False
+        if self.owner_actor and auth.owner_actor and auth.owner_actor != self.owner_actor:
+            return False
         if not auth.valid_at(self._now()):
             return False
         if self.provider.integration == "fixture":
@@ -178,9 +188,16 @@ class BrowserActionPolicy:
         except Exception:
             return False
         if self.provider.integration == "official_mcp":
-            return self.provider.partner_enabled and self.provider.read_scope in auth.scopes
+            if not self.provider.partner_enabled or self.provider.read_scope not in auth.scopes:
+                return False
+            return auth.read_only or bool(self.owner_actor and auth.owner_actor == self.owner_actor)
         if self.provider.integration == "user_browser":
-            return self.provider.owner_authorized and self.provider.read_scope in auth.scopes
+            return bool(
+                self.provider.owner_authorized
+                and self.provider.read_scope in auth.scopes
+                and self.owner_actor
+                and auth.owner_actor == self.owner_actor
+            )
         return False
 
     def allows_origin(self, url: str, *, resource: bool = False) -> bool:
@@ -211,12 +228,15 @@ class BrowserActionPolicy:
         action_digest: str | None = None,
         approval_id: str | None = None,
         resource: bool = False,
+        owner_actor: str | None = None,
     ) -> PolicyDecision:
         """Evaluate an explicit action without logging URL or supplied data."""
         if action in self._FORBIDDEN:
             return PolicyDecision(ActionDecision.DENY, "challenge_bypass_forbidden")
         if not self.authorization_ready:
             return PolicyDecision(ActionDecision.DENY, "provider_not_authorized")
+        if owner_actor is not None and self.owner_actor != owner_actor:
+            return PolicyDecision(ActionDecision.DENY, "provider_owner_mismatch")
         if not self.allows_origin(url, resource=resource):
             return PolicyDecision(ActionDecision.DENY, "origin_not_allowed")
         if action in self._HANDOFF:
@@ -394,11 +414,15 @@ def _request_origin(value: str, *, allow_http: bool) -> str:
 
 def sanitize_provider_value(value: object, *, key: str = "") -> object:
     """Remove credential-shaped values before a provider result reaches an LLM/log."""
-    if key.lower() in {
-        "authorization", "cookie", "set-cookie", "password", "passcode",
-        "token", "access_token", "refresh_token", "session", "session_id",
-        "temptransid", "confirmation_id", "authorization_code", "code_verifier",
-        "otp", "verification_code", "upi_pin", "pin",
+    import re
+
+    normalized_key = re.sub(r"[^a-z0-9]", "", key.lower())
+    if normalized_key in {
+        "authorization", "cookie", "setcookie", "password", "passwd", "passcode",
+        "token", "accesstoken", "refreshtoken", "idtoken", "session", "sessionid",
+        "temptransid", "confirmationid", "authorizationcode", "codeverifier",
+        "otp", "verificationcode", "upipin", "pin", "code", "cvv", "cvc",
+        "cardnumber", "paymenttoken",
     }:
         return "[REDACTED]"
     if isinstance(value, dict):
@@ -411,7 +435,9 @@ def sanitize_provider_value(value: object, *, key: str = "") -> object:
         import re
 
         text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", value)
-        text = re.sub(r"(?i)\b(?:otp|one[- ]time (?:password|code)|verification code)\s*[:=]?\s*\d{4,8}\b", "[REDACTED]", text)
+        text = re.sub(r"(?i)\b(?:otp|one[- ]time (?:password|code)|verification code|authorization code)\s*[:=]?\s*[^\s,;]{4,}", "[REDACTED]", text)
+        text = re.sub(r"(?i)\b(?:access|refresh|id)[_-]?token\s*[:=]\s*[^\s,;]{8,}", "[REDACTED]", text)
+        text = re.sub(r"(?i)\b(?:cvv|cvc|card number)\s*[:=]\s*\d{3,19}\b", "[REDACTED]", text)
         text = re.sub(r"(?i)\bUPI\s*PIN\s*[:=]?\s*\d{4,6}\b", "UPI PIN [REDACTED]", text)
         return text
     return value

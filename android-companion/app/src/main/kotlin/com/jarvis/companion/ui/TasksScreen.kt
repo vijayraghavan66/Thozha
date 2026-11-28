@@ -22,7 +22,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-private enum class TaskPanel(val label: String) { ACTIVITY("Activity"), APPROVALS("Approvals") }
+private enum class TaskPanel(val label: String) { ACTIVITY("Activity"), GOALS("Goals"), APPROVALS("Approvals") }
 
 @Composable
 fun TasksScreen(store: JarvisStore) {
@@ -63,6 +63,7 @@ fun TasksScreen(store: JarvisStore) {
         ) { selected ->
             when (selected) {
                 TaskPanel.ACTIVITY -> ActivityScreen(store, showHeader = false)
+                TaskPanel.GOALS -> GoalsScreen(store, onReviewApprovals = { panel = TaskPanel.APPROVALS })
                 TaskPanel.APPROVALS -> ApprovalsScreen(store, showHeader = false)
             }
         }

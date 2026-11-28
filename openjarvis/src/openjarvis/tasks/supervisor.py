@@ -552,6 +552,7 @@ class SupervisorStore:
         idempotency_key: str,
         owner_actor: str | None = None,
         conversation_id: str | None = None,
+        goal_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a one-shot Link task or return the prior run for a retry."""
         objective = objective.strip()
@@ -567,6 +568,8 @@ class SupervisorStore:
             raise ValueError("conversation_id must be a string")
         if conversation_id and not re.fullmatch(r"[0-9a-f]{32}", conversation_id):
             raise ValueError("conversation_id must be a 32-character lowercase conversation ID")
+        if goal_id is not None and not re.fullmatch(r"[0-9a-f]{32}", goal_id):
+            raise ValueError("goal_id must be a 32-character lowercase goal ID")
         scope = capability_scope[0]
         scope_json = canonical_json(capability_scope)
         scope_digest = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
@@ -588,6 +591,8 @@ class SupervisorStore:
                 prior_owner = prior_metadata.get("owner_actor")
                 if prior_owner and owner_actor and prior_owner != owner_actor:
                     raise PermissionError("idempotency key belongs to another paired device")
+                if prior_metadata.get("goal_id") != goal_id:
+                    raise ValueError("idempotency key belongs to a different goal")
                 existing_title = str(existing["title"] or "") if "title" in existing.keys() else ""
                 if not existing_title:
                     existing_title = title
@@ -645,6 +650,8 @@ class SupervisorStore:
             }
             if owner_actor:
                 metadata["owner_actor"] = owner_actor
+            if goal_id is not None:
+                metadata["goal_id"] = goal_id
             db.execute(
                 "INSERT INTO tasks(id,request_digest,state,capabilities_json,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
                 (task_id, objective_digest, "CREATED", canonical_json(sorted(LINK_SCOPE_CAPABILITIES[scope])), canonical_json(metadata), now, now),
@@ -1016,6 +1023,15 @@ class SupervisorStore:
             claimed = db.execute(
                 "SELECT 1 FROM mcp_approval_dispatches WHERE task_id=? LIMIT 1", (task_id,)
             ).fetchone() is not None
+            if not claimed:
+                # Exact SupervisorStore tool approvals are marked CONSUMED
+                # before ToolExecutor dispatch. Their arguments are cleared
+                # atomically, so cancellation cannot assume the action never
+                # started merely because no MCP dispatch row exists.
+                claimed = db.execute(
+                    "SELECT 1 FROM operation_approvals WHERE task_id=? AND status='CONSUMED' LIMIT 1",
+                    (task_id,),
+                ).fetchone() is not None
             if state not in {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED"}:
                 raise RuntimeError(f"Task cannot be cancelled from {state}")
             db.execute(

@@ -28,6 +28,11 @@ import com.jarvis.companion.model.PairedDevice
 import com.jarvis.companion.model.TaskDetail
 import com.jarvis.companion.model.TaskEvent
 import com.jarvis.companion.model.TaskArtifact
+import com.jarvis.companion.model.GoalSnapshot
+import com.jarvis.companion.model.GoalProgressEvent
+import com.jarvis.companion.model.GoalActionDetails
+import com.jarvis.companion.model.BookingApprovalDetails
+import com.jarvis.companion.model.BookingCharge
 import com.jarvis.companion.ui.PerformanceTrace
 import com.jarvis.companion.link.LinkMode
 import com.jarvis.companion.link.LinkSettings
@@ -435,6 +440,94 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         return tasks
     }
 
+    fun getGoals(): List<GoalSnapshot> {
+        val json = request(requireBaseUrl(), "/v1/jarvis/goals", "GET", null, pairedToken(), allowLocalWifi = true)
+        return GoalApiParser.parseGoalList(json)
+    }
+
+    fun createGoal(
+        idempotencyKey: String,
+        title: String,
+        objective: String,
+        deadlineAt: String,
+    ): GoalSnapshot {
+        if (!idempotencyKey.matches(Regex("[A-Za-z0-9._~-]{16,128}"))) throw ApiException("This goal could not be identified safely.")
+        val cleanTitle = title.trim().takeIf { it.isNotBlank() && it.length <= 96 }
+            ?: throw ApiException("Add a short title for this goal.")
+        val cleanObjective = objective.trim().takeIf { it.isNotBlank() && it.length <= 20_000 }
+            ?: throw ApiException("Describe what you want completed.")
+        runCatching { OffsetDateTime.parse(deadlineAt) }.getOrElse { throw ApiException("Choose a valid goal deadline.") }
+        val body = JSONObject()
+            .put("idempotency_key", idempotencyKey)
+            .put("title", cleanTitle)
+            .put("objective", cleanObjective)
+            .put("deadline_at", deadlineAt)
+        val json = request(requireBaseUrl(), "/v1/jarvis/goals", "POST", body, pairedToken(), allowLocalWifi = true)
+        return GoalApiParser.parseGoalResponse(json)
+    }
+
+    fun getGoal(goalId: String): GoalSnapshot {
+        validateGoalId(goalId)
+        val json = request(
+            requireBaseUrl(), "/v1/jarvis/goals/${pathSegment(goalId)}", "GET", null,
+            pairedToken(), allowLocalWifi = true,
+        )
+        return GoalApiParser.parseGoalResponse(json)
+    }
+
+    fun getGoalEvents(goalId: String, afterSequence: Long = 0L, limit: Int = 100): List<GoalProgressEvent> {
+        validateGoalId(goalId)
+        if (afterSequence < 0 || limit !in 1..200) throw ApiException("The goal progress cursor is invalid.")
+        val query = "?after_seq=$afterSequence&limit=$limit"
+        val json = request(
+            requireBaseUrl(), "/v1/jarvis/goals/${pathSegment(goalId)}/events$query", "GET", null,
+            pairedToken(), allowLocalWifi = true,
+        )
+        return GoalApiParser.parseEventList(json)
+    }
+
+    fun cancelGoal(goalId: String): GoalSnapshot {
+        validateGoalId(goalId)
+        val json = request(
+            requireBaseUrl(), "/v1/jarvis/goals/${pathSegment(goalId)}/cancel", "POST", JSONObject(),
+            pairedToken(), allowLocalWifi = true,
+        )
+        return GoalApiParser.parseGoalResponse(json)
+    }
+
+    fun resumeGoal(goalId: String, eventId: String, confirmedState: Boolean = false): GoalSnapshot {
+        validateGoalId(goalId)
+        if (!eventId.matches(Regex("[A-Za-z0-9_.:-]{1,120}"))) throw ApiException("The goal resume request is invalid.")
+        val json = request(
+            requireBaseUrl(), "/v1/jarvis/goals/${pathSegment(goalId)}/resume", "POST",
+            goalResumeRequestBody(eventId, confirmedState), pairedToken(), allowLocalWifi = true,
+        )
+        return GoalApiParser.parseGoalResponse(json)
+    }
+
+    /** Resolves a goal's bound approval only after the supervisor decision was submitted separately. */
+    fun resolveGoalApproval(goalId: String, approvalId: String): GoalSnapshot {
+        validateGoalId(goalId)
+        if (!approvalId.matches(Regex("[0-9a-f]{32}"))) throw ApiException("The approval identity is invalid.")
+        val eventId = "goal-approval-$approvalId"
+        val json = request(
+            requireBaseUrl(),
+            "/v1/jarvis/goals/${pathSegment(goalId)}/approvals/${pathSegment(approvalId)}/resolve",
+            "POST",
+            JSONObject().put("event_id", eventId),
+            pairedToken(),
+            allowLocalWifi = true,
+        )
+        return GoalApiParser.parseGoalResponse(json)
+    }
+
+    private fun validateGoalId(value: String) {
+        if (!value.matches(Regex("[0-9a-f]{32}"))) throw ApiException("The goal identity is invalid.")
+    }
+
+    private fun pairedToken(): String = secureStore.token()?.takeIf { it.isNotBlank() }
+        ?: throw ApiException("This phone is not paired with the Mac. Open Settings and check the connection.", 401)
+
     fun getApprovals(): List<Approval> {
         val base = requireBaseUrl()
         val json = request(base, "/v1/jarvis/approvals/pending", "GET", null, secureStore.token(), allowLocalWifi = true)
@@ -483,6 +576,8 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             expiresAt = item.optString("expires_at", ""),
             parametersSummary = if (arguments is String) arguments else arguments.toString(),
             status = item.optString("status", "PENDING").uppercase(),
+            goalAction = GoalApiParser.parseGoalAction(item.optJSONObject("goal_action")),
+            bookingDetails = GoalApiParser.parseBookingDetails(item.optJSONObject("booking_details")),
         )
     }
 
@@ -1041,4 +1136,11 @@ private fun JSONObject.requiredArrayOf(key: String): List<JSONObject> {
 private fun JSONObject.optionalArrayOf(key: String): List<JSONObject> {
     val array = optJSONArray(key) ?: JSONArray()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+
+private fun JSONArray?.stringValues(limit: Int, maxLength: Int): List<String> {
+    val array = this ?: return emptyList()
+    return (0 until minOf(array.length(), limit)).mapNotNull { index ->
+        array.optString(index).takeIf { it.isNotBlank() && it != "null" }?.take(maxLength)
+    }
 }
