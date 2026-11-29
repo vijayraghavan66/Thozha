@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from openjarvis import mac_desktop_mcp
+from openjarvis.security.mcp_supervisor_bridge import (
+    CONTROL_MCP_TOOLS,
+    claim_consumed_mcp_approval,
+    create_mcp_approval,
+)
+from openjarvis.tasks.supervisor import SupervisorStore
+
+
+def test_exact_mac_app_allowlist_rejects_wildcards_and_malformed_values(monkeypatch):
+    monkeypatch.setenv(
+        "THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.example.fixture, com.example.notes"
+    )
+    assert mac_desktop_mcp._mac_control_allowed_apps() == {
+        "com.example.fixture",
+        "com.example.notes",
+    }
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "*")
+    assert mac_desktop_mcp._mac_control_allowed_apps() == frozenset()
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.example.fixture,../tmp")
+    assert mac_desktop_mcp._mac_control_allowed_apps() == frozenset()
+
+
+def test_native_control_fails_closed_for_non_macos_and_unapproved_app(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "linux")
+    with pytest.raises(RuntimeError, match="NATIVE_MACOS_REQUIRED"):
+        mac_desktop_mcp._run_opencomputer("status")
+
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.example.fixture")
+    with pytest.raises(PermissionError, match="APP_NOT_AUTHORIZED"):
+        mac_desktop_mcp._run_opencomputer("observe", {"app": "com.apple.finder"})
+
+
+def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    base = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
+    }
+    assert mac_desktop_mcp._desktop_action_validation_error(base) is None
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {**base, "path": "/tmp/host"}
+    )
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {**base, "app": "com.apple.finder"}
+    )
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {key: value for key, value in base.items() if key != "expected"}
+    )
+    assert mac_desktop_mcp._desktop_action_validation_error({**base, "action": "shell"})
+
+
+def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.example.fixture")
+    helper = tmp_path / "native-helper"
+    helper.touch()
+    node = tmp_path / "node"
+    invocation = tmp_path / "invocation.json"
+    node.write_text(
+        '#!/bin/sh\ncat > "$THOZHA_TEST_INVOCATION"\nprintf \'%s\\n\' \'{"ok":true,"result":{"platform":"macOS","accessibility":false}}\'\n'
+    )
+    node.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    monkeypatch.setenv("THOZHA_TEST_INVOCATION", str(invocation))
+    monkeypatch.setenv("THOZHA_OPENCOMPUTER_NATIVE", str(helper))
+
+    result = mac_desktop_mcp._run_opencomputer("status")
+
+    assert result["accessibility"] is False
+    request = json.loads(invocation.read_text())
+    assert request["nativePath"] == str(helper)
+    assert request["operation"] == "status"
+    assert request["args"] == {}
+
+
+def test_native_helper_timeout_is_reported_without_retry(monkeypatch, tmp_path):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.example.fixture")
+    helper = tmp_path / "native-helper"
+    helper.touch()
+    node = tmp_path / "node"
+    node.write_text("#!/bin/sh\nexit 0\n")
+    node.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    monkeypatch.setenv("THOZHA_OPENCOMPUTER_NATIVE", str(helper))
+    calls = 0
+
+    def timeout(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise mac_desktop_mcp.subprocess.TimeoutExpired("node", 22)
+
+    monkeypatch.setattr(mac_desktop_mcp.subprocess, "run", timeout)
+    with pytest.raises(TimeoutError, match="no retry"):
+        mac_desktop_mcp._run_opencomputer("status")
+    assert calls == 1
+
+
+def test_desktop_mutation_uses_existing_mcp_supervisor_approval_set():
+    assert "desktop_action" in CONTROL_MCP_TOOLS
+
+
+def test_vendored_native_helper_contains_no_second_approval_policy():
+    vendor = mac_desktop_mcp.MAC_CONTROL_VENDOR
+    assert not (vendor / "native" / "ApprovalPolicy.swift").exists()
+    for relative in (
+        "native/main.swift",
+        "native/ActivityOverlay.swift",
+        "native/ActivityViews.swift",
+    ):
+        source = (vendor / relative).read_text(encoding="utf-8")
+        assert "ApprovalPolicy" not in source
+        assert "ApprovalDesk" not in source
+        assert "ApprovalRequest" not in source
+
+
+def test_desktop_action_approval_is_exact_and_one_use(tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"))
+    task = store.create_link_task(
+        "Click the fixture counter",
+        capability_scope=["assistant"],
+        idempotency_key="desktop-action-approval-20261129-1",
+        owner_actor="device:" + "d" * 32,
+    )
+    store.start_link_task(
+        task["task_id"],
+        objective_digest=task["objective_digest"],
+        objective_text_digest=task["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task["idempotency_key"],
+    )
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
+    }
+    approval, operation, target, digest = create_mcp_approval(
+        store,
+        task_id=task["task_id"],
+        source="jarvis_link",
+        scope="assistant",
+        tool="desktop_action",
+        arguments=args,
+    )
+    assert operation == "mcp:jarvis_mac:desktop_action"
+    assert target == "com.thozha.fixture"
+    assert store.decide_approval(
+        approval,
+        decision="approve",
+        expected_digest=digest,
+        task_id=task["task_id"],
+        actor="test-phone",
+        nonce="desktop-action-approval-nonce1",
+    )
+    assert store.consume_approval(
+        approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments=args,
+    )
+    assert claim_consumed_mcp_approval(
+        store,
+        approval_id=approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments=args,
+        expected_digest=digest,
+    )
+    assert not claim_consumed_mcp_approval(
+        store,
+        approval_id=approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments={**args, "app": "com.apple.finder"},
+        expected_digest=digest,
+    )
+    store.close()
+
+
+def test_desktop_action_requires_persisted_audit_start_before_native_dispatch(
+    monkeypatch,
+):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", True)
+    monkeypatch.setattr(
+        mac_desktop_mcp, "_authorize_consumed_supervisor_operation", lambda *_: True
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp, "_record_desktop_event", lambda *_args, **_kwargs: False
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: pytest.fail(
+            "native dispatch must not happen without a durable audit start"
+        ),
+    )
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
+    }
+    result = mac_desktop_mcp.call_tool("desktop_action", args)
+    assert result["isError"] is True
+    assert "audit trail" in result["content"][0]["text"]
+
+
+def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispatch(
+    monkeypatch, tmp_path
+):
+    db_path = tmp_path / "isolated-supervisor.db"
+    owner = "device:" + "e" * 32
+    store = SupervisorStore(str(db_path))
+    task = store.create_link_task(
+        "Increment the disposable native fixture counter",
+        capability_scope=["assistant"],
+        idempotency_key="native-fixture-supervisor-approval-1",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        task["task_id"],
+        objective_digest=task["objective_digest"],
+        objective_text_digest=task["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task["idempotency_key"],
+    )
+    store.close()
+
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_STORE", None)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", task["task_id"])
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SOURCE", "jarvis_link")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SCOPE", "assistant")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", False)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_DB", str(db_path))
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: pytest.fail(
+            "pending approval must not dispatch native input"
+        ),
+    )
+    args = {
+        "app": "com.thozha.fixture",
+        "pid": 29013,
+        "action": "click",
+        "selector": {"field": "identifier", "value": "increment"},
+        "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
+        "windowTitle": "Thozha Native Control Fixture",
+    }
+    result = mac_desktop_mcp.call_tool("desktop_action", args)
+    text = result["content"][0]["text"]
+    approval_id = text.split("approval_id=", 1)[1].split(")", 1)[0]
+
+    check = SupervisorStore(str(db_path), run_recovery=False)
+    approval = check.approval(approval_id)
+    assert approval["status"] == "PENDING"
+    assert approval["operation"] == "mcp:jarvis_mac:desktop_action"
+    assert approval["target"] == "com.thozha.fixture"
+    assert approval["safe_args"] == args
+    assert any(
+        event["event_type"] == "mac_control.authorization_required"
+        for event in check.events(task["task_id"])
+    )
+    check.close()

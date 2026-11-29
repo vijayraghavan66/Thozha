@@ -888,8 +888,11 @@ def _approval_handler(mode: str):
         "get_system_info",
         "get_active_app",
         "capture_screen",
+        "desktop_status",
+        "desktop_apps",
+        "desktop_observe",
     }
-    control_tools = {"click", "type_text", "press_key", "scroll", "open_browser_workspace"}
+    control_tools = {"click", "type_text", "press_key", "scroll", "open_browser_workspace", "desktop_action"}
     if open_app_mcp_enabled():
         control_tools.add("open_app")
     try:
@@ -947,6 +950,11 @@ def _approval_handler(mode: str):
                     result="open_app_mcp_disabled",
                 )
                 return refusal("Approval-gated MCP app launching is temporarily disabled; no application was opened.")
+            if tool == "desktop_action":
+                from openjarvis.mac_desktop_mcp import _desktop_action_validation_error
+                validation_error = _desktop_action_validation_error(arguments)
+                if validation_error:
+                    return refusal(validation_error)
             if tool in read_only_tools:
                 if arguments:
                     return refusal("Read-only Mac tools do not accept arguments.")

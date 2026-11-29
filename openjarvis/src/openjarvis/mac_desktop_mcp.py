@@ -17,7 +17,10 @@ from typing import Any
 
 import psutil
 
-from openjarvis.security.mac_mcp_policy import open_app_mcp_enabled, record_open_app_event
+from openjarvis.security.mac_mcp_policy import (
+    open_app_mcp_enabled,
+    record_open_app_event,
+)
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
 CLICLICK = shutil.which("cliclick") or "/opt/homebrew/bin/cliclick"
@@ -33,6 +36,135 @@ _SUPERVISOR_OPERATION = os.environ.get("JARVIS_SUPERVISOR_OPERATION", "")
 _SUPERVISOR_TARGET = os.environ.get("JARVIS_SUPERVISOR_TARGET", "")
 _SUPERVISOR_DIGEST = os.environ.get("JARVIS_SUPERVISOR_OPERATION_DIGEST", "")
 _STORE = None
+MAC_CONTROL_VENDOR = Path(__file__).resolve().parent / "mac_control_vendor" / "opencomputer"
+MAC_CONTROL_BRIDGE = MAC_CONTROL_VENDOR / "thozha-bridge.mjs"
+
+def _mac_control_allowed_apps() -> frozenset[str]:
+    """Return the administrator-configured exact bundle IDs; wildcard is never accepted."""
+    raw = os.environ.get("THOZHA_MAC_CONTROL_ALLOWED_APPS", "")
+    values = [item.strip() for item in raw.split(",") if item.strip()]
+    if any(not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", item) for item in values):
+        return frozenset()
+    return frozenset(values)
+
+def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
+    allowed_keys = {"app", "pid", "action", "selector", "text", "key", "context", "windowTitle", "expected"}
+    if set(args) - allowed_keys:
+        return "Unexpected desktop action fields are not accepted."
+    app = args.get("app")
+    if not isinstance(app, str) or app not in _mac_control_allowed_apps():
+        return "This exact application is not in the administrator's native Mac allowlist."
+    action = args.get("action")
+    if action not in {"launch", "click", "type_text", "press_key"}:
+        return "Unsupported native desktop action."
+    if action == "launch":
+        if set(args) - {"app", "action"}:
+            return "Launch accepts only the allowlisted app and launch action."
+        return None
+    if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
+        return "Process ID must be a positive integer from the allowlisted app list."
+    if not isinstance(args.get("windowTitle"), str) or not args["windowTitle"].strip() or len(args["windowTitle"]) > 200:
+        return "A target window title is required; application-root controls are never acted on."
+    for key in ("selector",):
+        selector = args.get(key)
+        if not isinstance(selector, dict) or set(selector) != {"field", "value"}:
+            return "A unique accessible role, label, or identifier is required."
+        if selector.get("field") not in {"role", "label", "identifier"} or not isinstance(selector.get("value"), str) or not selector["value"].strip() or len(selector["value"]) > 200:
+            return "Invalid exact accessibility selector."
+    expected = args.get("expected")
+    if not isinstance(expected, dict) or set(expected) - {"selector", "exists", "valueContains"} or "selector" not in expected:
+        return "A bounded accessibility postcondition is required before dispatch."
+    selector = expected["selector"]
+    if not isinstance(selector, dict) or set(selector) != {"field", "value"} or selector.get("field") not in {"role", "label", "identifier"} or not isinstance(selector.get("value"), str) or not selector["value"].strip() or len(selector["value"]) > 200:
+        return "Invalid expected accessibility selector."
+    if "exists" in expected and not isinstance(expected["exists"], bool):
+        return "Expected existence must be a boolean."
+    if "valueContains" in expected and (not isinstance(expected["valueContains"], str) or len(expected["valueContains"]) > 200):
+        return "Invalid expected accessible value."
+    if action == "click" and set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle"}:
+        return "Click accepts no text, key, or context fields."
+    if action == "type_text":
+        if set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle", "text", "context"}:
+            return "Text entry accepts only a text value and bounded context."
+        if not isinstance(args.get("text"), str) or not args["text"] or len(args["text"]) > 1000:
+            return "Text must contain 1 to 1000 characters."
+        if not isinstance(args.get("context", ""), str) or len(args.get("context", "")) > 100:
+            return "Invalid text-entry context."
+        if re.search(r"password|passcode|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment", args.get("context", ""), re.I):
+            return "Credential and payment fields are not eligible for computer control."
+    if action == "press_key":
+        if set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle", "key"}:
+            return "Key press accepts only a bounded key and selector."
+        if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"}:
+            return "Key is outside the supported bounded key set."
+    return None
+
+def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
+    if sys.platform != "darwin":
+        raise RuntimeError("NATIVE_MACOS_REQUIRED")
+    if operation not in {"status", "apps", "observe", "action"}:
+        raise ValueError("Unsupported native computer operation")
+    values = args or {}
+    allowed = _mac_control_allowed_apps()
+    bundle = values.get("app")
+    if operation != "status" and operation != "apps":
+        if not isinstance(bundle, str) or bundle not in allowed:
+            raise PermissionError("APP_NOT_AUTHORIZED: configure this exact app bundle ID in THOZHA_MAC_CONTROL_ALLOWED_APPS")
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("NODE_RUNTIME_MISSING: install Node.js 22 or newer")
+    helper = Path(os.environ.get("THOZHA_OPENCOMPUTER_NATIVE", str(MAC_CONTROL_VENDOR / "build" / "opencomputer-native")))
+    if not helper.is_absolute() or not helper.is_file():
+        raise RuntimeError("NATIVE_HELPER_MISSING: build the pinned OpenComputer helper using its scripts/build.sh")
+    child_env = os.environ.copy()
+    child_env.update({
+        "OPENCOMPUTER_NATIVE": str(helper),
+        "OPENCOMPUTER_APPS": (
+            bundle if isinstance(bundle, str) else ",".join(sorted(allowed))
+        ),
+        "OPENCOMPUTER_OVERLAY": "0",
+        "OPENCOMPUTER_LOG": "0",
+    })
+    request = {"operation": operation, "args": values, "nativePath": str(helper)}
+    try:
+        completed = subprocess.run(
+            [node, str(MAC_CONTROL_BRIDGE)], input=json.dumps(request),
+            capture_output=True, text=True, timeout=22, check=False, env=child_env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Native computer request timed out; no retry was attempted") from exc
+    if completed.returncode:
+        raise RuntimeError("OpenComputer adapter exited without a result")
+    try:
+        response = json.loads(completed.stdout)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("OpenComputer adapter returned an invalid response") from exc
+    if not response.get("ok"):
+        error = response.get("error") or {}
+        code = str(error.get("code") or "NATIVE_CONTROL_FAILED")
+        message = str(error.get("message") or "Native computer request failed")
+        if code == "ACCESSIBILITY_REQUIRED":
+            message = "macOS Accessibility permission is required for the Thozha host process. Grant it in System Settings → Privacy & Security → Accessibility, then restart the Thozha host."
+        elif code == "SCREEN_RECORDING_REQUIRED":
+            message = "macOS Screen Recording permission is required for this operation. Grant it in System Settings → Privacy & Security → Screen Recording, then restart the Thozha host."
+        raise RuntimeError(f"{code}: {message}")
+    return response["result"]
+
+def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool | None = None, error_code: str = "", details: dict[str, Any] | None = None) -> bool:
+    task_id = _SUPERVISOR_TASK_ID
+    if not task_id:
+        return False
+    store = _supervisor_store()
+    payload: dict[str, Any] = {"operation": tool, "app": app[:255]}
+    if success is not None:
+        payload["success"] = bool(success)
+    if error_code:
+        payload["error_code"] = error_code[:80]
+    if details:
+        payload.update(details)
+    store.record_event(task_id, f"mac.desktop.{stage}", payload)
+    return True
 
 def _safe_application(args: dict[str, Any]) -> str:
     value = args.get("name")
@@ -116,7 +248,9 @@ def _authorize_consumed_supervisor_operation(name: str, args: dict[str, Any]) ->
         )
         return False
     try:
-        from openjarvis.security.mcp_supervisor_bridge import claim_consumed_mcp_approval
+        from openjarvis.security.mcp_supervisor_bridge import (
+            claim_consumed_mcp_approval,
+        )
 
         accepted = claim_consumed_mcp_approval(
             _supervisor_store(),
@@ -309,11 +443,15 @@ def tool_list():
         common.append({"name":"get_system_info","description":"Read the macOS product version and uptime seconds. This is read-only and accepts no arguments.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}})
     if MODE in {"read","control","workspace"}:
         common += [
+          {"name":"desktop_status","description":"Read macOS Accessibility/Screen Recording permission status and the foreground app only when it is in the administrator allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"desktop_apps","description":"List only running applications explicitly allowed by the administrator's exact bundle-ID allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"desktop_observe","description":"Read accessible windows and structured controls of one explicitly allowed app. Selectors can use exact role, label, or identifier.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","maxLength":200}},"required":["app"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"get_active_app","description":"Read the frontmost Mac app and window title.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"capture_screen","description":"Capture the current screen for visual analysis; screenshot is sent to GPT-6 Luna.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
     if MODE in {"control","workspace"}:
         common += [
+          {"name":"desktop_action","description":"Launch an allowlisted app or perform one bounded accessibility click, text entry, or safe key press. For control actions, include an exact windowTitle, unique selector, and expected postcondition. Every action requires a one-use exact Thozha Supervisor approval.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"action":{"type":"string","enum":["launch","click","type_text","press_key"]},"selector":{"type":"object","properties":{"field":{"type":"string","enum":["role","label","identifier"]},"value":{"type":"string","maxLength":200}},"required":["field","value"],"additionalProperties":False},"text":{"type":"string","maxLength":1000},"key":{"type":"string","enum":["Return","Tab","Escape","Space","Delete","Up","Down","Left","Right"]},"context":{"type":"string","maxLength":100},"windowTitle":{"type":"string","maxLength":200},"expected":{"type":"object","properties":{"selector":{"type":"object","properties":{"field":{"type":"string","enum":["role","label","identifier"]},"value":{"type":"string","maxLength":200}},"required":["field","value"],"additionalProperties":False},"exists":{"type":"boolean"},"valueContains":{"type":"string","maxLength":200}},"required":["selector"],"additionalProperties":False}},"required":["app","action"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":True,"idempotentHint":False,"openWorldHint":False}},
           {"name":"click","description":"Click a visible coordinate. Include target label and reason; high-impact actions require phone approval.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","double"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["x","y","target","reason"],"additionalProperties":False}},
           {"name":"type_text","description":"Type into the focused field. Never type passwords, one-time codes, API keys, or payment details.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"target":{"type":"string"},"reason":{"type":"string"}},"required":["text","target","reason"],"additionalProperties":False}},
           {"name":"press_key","description":"Press one supported key. Enter always requires phone approval.","inputSchema":{"type":"object","properties":{"key":{"type":"string","enum":["enter","tab","esc","space","delete","arrow-up","arrow-down","arrow-left","arrow-right"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["key","target","reason"],"additionalProperties":False}},
@@ -328,6 +466,31 @@ def tool_list():
 
 def call_tool(name,args):
     if not isinstance(args, dict): return text_result("Mac tool arguments must be an object.", True)
+    desktop_read_tools = {"desktop_status", "desktop_apps", "desktop_observe"}
+    if name in desktop_read_tools:
+        if MODE not in {"read", "control"}:
+            return text_result("This task has no native desktop observation capability.", True)
+        if name != "desktop_observe" and args:
+            return text_result("This read-only desktop tool does not accept arguments.", True)
+        if name == "desktop_observe":
+            if not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", str(args.get("app") or "")) or set(args) - {"app", "pid", "windowTitle"}:
+                return text_result("Invalid app bundle identifier or observe arguments.", True)
+            if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
+                return text_result("Process ID must be a positive integer.", True)
+            if "windowTitle" in args and (not isinstance(args["windowTitle"], str) or len(args["windowTitle"]) > 200):
+                return text_result("Invalid window title.", True)
+        app = str(args.get("app") or "")
+        _record_desktop_event("started", tool=name, app=app)
+        try:
+            result = _run_opencomputer({"desktop_status":"status", "desktop_apps":"apps", "desktop_observe":"observe"}[name], args)
+            if name == "desktop_status":
+                result = {key: result.get(key) for key in ("platform", "accessibility", "screenRecording", "frontmostApp", "allowedApps", "focusProtectionBlocked")}
+            _record_desktop_event("completed", tool=name, app=app, success=True, details={"elapsed_ms": int(result.get("elapsedMs", 0)) if isinstance(result, dict) else 0})
+            return text_result(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            _record_desktop_event("failed", tool=name, app=app, success=False, error_code=code)
+            return text_result(f"Native desktop observation failed ({code}). {exc}", True)
     read_only_tools = {"get_disk_usage", "get_system_info", "get_active_app", "capture_screen"}
     if name in read_only_tools:
         if MODE not in {"basic", "mac_read", "read", "control", "workspace"}:
@@ -373,6 +536,29 @@ def call_tool(name,args):
         )
         return text_result("Approval-gated MCP app launching is temporarily disabled; no application was opened.", True)
     if MODE not in {"control","workspace"}: return text_result("This task has read-only screen access.",True)
+    if name == "desktop_action":
+        validation_error = _desktop_action_validation_error(args)
+        if validation_error:
+            return text_result(validation_error, True)
+        if not _SUPERVISOR_APPROVAL_CONSUMED:
+            return _request_supervisor_approval(name, args)
+        if not _authorize_consumed_supervisor_operation(name, args):
+            return text_result("The consumed Supervisor approval did not match this exact desktop operation; nothing was dispatched.", True)
+        app = args.get("app")
+        action = args.get("action")
+        if not _record_desktop_event("dispatch_started", tool=name, app=app, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action}):
+            return text_result("A supervisor task context is required for the native desktop audit trail.", True)
+        try:
+            result = _run_opencomputer("action", args)
+            verified = bool(result.get("verified"))
+            _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action, "verified": verified, "control": result.get("control"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
+            if not verified:
+                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
+            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action})
+            return text_result(f"Native desktop action failed ({code}); no success is claimed. {exc}", True)
     target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
     if _SUPERVISOR_APPROVAL_CONSUMED:
         if not _authorize_consumed_supervisor_operation(name,args):

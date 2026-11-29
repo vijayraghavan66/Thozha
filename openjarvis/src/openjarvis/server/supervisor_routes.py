@@ -2901,7 +2901,7 @@ async def _decide_approval_for_actor(
             allowed_mcp_tools = {"approve_plan", "write_project_file", "run_project_tests", "import_project_patch"}
             source_ok = is_link_task and metadata.get("source") == "jarvis_link" and metadata.get("scope") == "development"
         else:
-            allowed_mcp_tools = {"click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace"}
+            allowed_mcp_tools = {"click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace", "desktop_action"}
             source_ok = metadata.get("source") in {"agent_chat", "jarvis_link"}
         if mcp_tool not in allowed_mcp_tools or not source_ok:
             return _consume_approved_operation_without_dispatch(

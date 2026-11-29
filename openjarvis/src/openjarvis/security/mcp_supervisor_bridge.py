@@ -8,6 +8,7 @@ from typing import Any
 
 CONTROL_MCP_TOOLS = frozenset({
     "click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace",
+    "desktop_action",
 })
 _TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 

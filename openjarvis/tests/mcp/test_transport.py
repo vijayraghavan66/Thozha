@@ -106,6 +106,30 @@ class TestStdioTransport:
         finally:
             transport.close()
 
+    def test_explicit_child_environment_isolated_from_parent(self, tmp_path):
+        """A provider can pass a minimal, explicit environment to its stdio child."""
+        import json
+
+        script = tmp_path / "env_server.py"
+        script.write_text(
+            textwrap.dedent("""\
+            import json
+            import os
+            import sys
+            for line in sys.stdin:
+                request = json.loads(line)
+                response = {"jsonrpc":"2.0","id":request.get("id"),"result":{"value":os.environ.get("MAC_PROVIDER_TEST")}}
+                sys.stdout.write(json.dumps(response) + "\\n")
+                sys.stdout.flush()
+            """)
+        )
+        transport = StdioTransport([sys.executable, str(script)], env={"MAC_PROVIDER_TEST": "fixture-only"})
+        try:
+            response = transport.send(MCPRequest(method="test/env", id=1))
+            assert response.result["value"] == "fixture-only"
+        finally:
+            transport.close()
+
     def test_multiple_requests(self, tmp_path):
         """Send multiple requests to the subprocess."""
         script = tmp_path / "echo_server.py"
