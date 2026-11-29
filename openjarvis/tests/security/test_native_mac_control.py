@@ -45,6 +45,10 @@ def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
         "action": "click",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
         "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
     }
     assert mac_desktop_mcp._desktop_action_validation_error(base) is None
@@ -147,6 +151,10 @@ def test_desktop_action_approval_is_exact_and_one_use(tmp_path):
         "action": "click",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
         "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
     }
     approval, operation, target, digest = create_mcp_approval(
@@ -219,6 +227,10 @@ def test_desktop_action_requires_persisted_audit_start_before_native_dispatch(
         "action": "click",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
         "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
     }
     result = mac_desktop_mcp.call_tool("desktop_action", args)
@@ -267,6 +279,10 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
         "pid": 29013,
         "action": "click",
         "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
         "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
         "windowTitle": "Thozha Native Control Fixture",
     }
@@ -279,9 +295,33 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
     assert approval["status"] == "PENDING"
     assert approval["operation"] == "mcp:jarvis_mac:desktop_action"
     assert approval["target"] == "com.thozha.fixture"
+    assert "Click identifier increment" in approval["reason"]
+    assert "contains Counter: 0" in approval["reason"]
+    assert "Counter: 1" in approval["reason"]
     assert approval["safe_args"] == args
     assert any(
         event["event_type"] == "mac_control.authorization_required"
         for event in check.events(task["task_id"])
     )
     check.close()
+
+
+def test_type_text_approval_summary_hides_the_entered_contents(monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "type_text",
+        "windowTitle": "Fixture",
+        "selector": {"field": "identifier", "value": "sample-input"},
+        "precondition": {"selector": {"field": "identifier", "value": "sample-input"}},
+        "text": "private sample text",
+        "context": "enter a non-sensitive fixture value",
+        "expected": {
+            "selector": {"field": "identifier", "value": "sample-input"},
+            "valueContains": "private sample text",
+        },
+    }
+    summary = mac_desktop_mcp._desktop_action_approval_reason(args)
+    assert f"Type {len('private sample text')} characters" in summary
+    assert "private sample text" not in summary
+    assert "sample-input" in summary

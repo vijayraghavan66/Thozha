@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,6 +74,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jarvis.link.ApprovalReview
 import kotlinx.coroutines.delay
 
 internal enum class ThozhaDestination(val label: String) {
@@ -88,6 +94,17 @@ fun JarvisApp(store: JarvisStore) {
     JarvisColor.useLightMode(lightTheme)
     var destination by remember { mutableStateOf(ThozhaDestination.HOME) }
     var callActive by remember { mutableStateOf(false) }
+    var dismissedApprovalId by remember { mutableStateOf<String?>(null) }
+    var promptApprovalId by remember { mutableStateOf<String?>(null) }
+    val promptableApprovalIds = store.approvals
+        .asSequence()
+        .filter { it.expiresAtUnixMs > store.now && store.approvalDecisionStatus(it.approvalId) == null }
+        .map { it.approvalId }
+        .toList()
+    LaunchedEffect(promptableApprovalIds, dismissedApprovalId) {
+        promptApprovalId = promptableApprovalIds.firstOrNull { it != dismissedApprovalId }
+    }
+    val approvalPrompt = promptApprovalId?.let { id -> store.approvals.firstOrNull { it.approvalId == id } }
     val imeVisible = WindowInsets.isImeVisible
     SideEffect {
         context.findActivity()?.window?.let { window ->
@@ -216,7 +233,82 @@ fun JarvisApp(store: JarvisStore) {
                     JarvisColor.useLightMode(enabled)
                 },
             )
+            approvalPrompt?.let { review ->
+                SupervisorApprovalPopup(
+                    review = review,
+                    store = store,
+                    onDismiss = {
+                        dismissedApprovalId = review.approvalId
+                        promptApprovalId = null
+                    },
+                )
+            }
         }
+    }
+}
+
+/** A foreground prompt points at the exact persisted Supervisor approval; it never approves by opening. */
+@Composable
+private fun SupervisorApprovalPopup(
+    review: ApprovalReview,
+    store: JarvisStore,
+    onDismiss: () -> Unit,
+) {
+    val expired = review.expiresAtUnixMs <= store.now
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
+    ) {
+        SurfaceCard(
+            modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 480.dp).heightIn(max = 720.dp),
+            raised = true,
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+            ) {
+                BasicText("Approval needed", style = JarvisType.Title.copy(color = JarvisColor.Text))
+                BasicText(
+                    "Thozha wants to perform this exact action on your Mac.",
+                    style = JarvisType.Body.copy(color = JarvisColor.TextMuted),
+                )
+                ApprovalPromptField("Operation", review.operation)
+                ApprovalPromptField("Target", review.target)
+                ApprovalPromptField("Reason", review.redactedSummary.ifBlank { "No additional details were provided." })
+                BasicText(
+                    if (expired) "This request has expired. The Mac will not run it."
+                    else "Approve once to allow only this operation. You can reject it instead.",
+                    style = JarvisType.Caption.copy(color = if (expired) JarvisColor.Failed else JarvisColor.TextMuted),
+                )
+                TextAction(
+                    label = "Approve once",
+                    filled = true,
+                    enabled = !expired && !store.decisionInFlight,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    store.decide(review, "approve")
+                    onDismiss()
+                }
+                TextAction(
+                    label = "Reject",
+                    filled = false,
+                    enabled = !expired && !store.decisionInFlight,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    store.decide(review, "reject")
+                    onDismiss()
+                }
+                TextAction("Not now", filled = false, modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalPromptField(label: String, value: String) {
+    Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+        BasicText(label, style = JarvisType.Label.copy(color = JarvisColor.TextMuted))
+        BasicText(value, style = JarvisType.Body.copy(color = JarvisColor.Text))
     }
 }
 

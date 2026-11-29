@@ -17,7 +17,7 @@ The adapter launches a local Node process with a fixed app allowlist, `OPENCOMPU
 
 - Read permission status and allowed running apps (`desktop_status`, `desktop_apps`).
 - Read window titles and accessible role, label, identifier and value data for one allowlisted app (`desktop_observe`).
-- Request one approved launch, click, bounded text entry or bounded key press (`desktop_action`). Actions select one exact accessibility role/label/identifier, reject ambiguous selectors and require an accessible postcondition. Secure fields and unsupported keys are refused by OpenComputer.
+- Request one approved launch, click, bounded text entry or bounded key press (`desktop_action`). Control actions select one exact accessibility role/label/identifier, require a matching precondition before dispatch, reject ambiguous selectors, and require a verifiable postcondition. Safe before/after evidence is written to the Supervisor event. Secure fields and unsupported keys are refused by OpenComputer.
 - Windowless application roots are refused. Control operations must name a window title, which keeps app-level/system menus out of the target scope.
 - App/window targeting uses exact bundle IDs and optional exact/contained window title. It never accepts an arbitrary host path or shell command.
 - OpenComputer avoids raising windows and stealing foreground focus. A control may be focused through its Accessibility action. Thozha does not force an app/window to the foreground; the user may bring the test app forward.

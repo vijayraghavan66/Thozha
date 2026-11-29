@@ -48,7 +48,7 @@ def _mac_control_allowed_apps() -> frozenset[str]:
     return frozenset(values)
 
 def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
-    allowed_keys = {"app", "pid", "action", "selector", "text", "key", "context", "windowTitle", "expected"}
+    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected"}
     if set(args) - allowed_keys:
         return "Unexpected desktop action fields are not accepted."
     app = args.get("app")
@@ -71,20 +71,21 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
             return "A unique accessible role, label, or identifier is required."
         if selector.get("field") not in {"role", "label", "identifier"} or not isinstance(selector.get("value"), str) or not selector["value"].strip() or len(selector["value"]) > 200:
             return "Invalid exact accessibility selector."
-    expected = args.get("expected")
-    if not isinstance(expected, dict) or set(expected) - {"selector", "exists", "valueContains"} or "selector" not in expected:
-        return "A bounded accessibility postcondition is required before dispatch."
-    selector = expected["selector"]
-    if not isinstance(selector, dict) or set(selector) != {"field", "value"} or selector.get("field") not in {"role", "label", "identifier"} or not isinstance(selector.get("value"), str) or not selector["value"].strip() or len(selector["value"]) > 200:
-        return "Invalid expected accessibility selector."
-    if "exists" in expected and not isinstance(expected["exists"], bool):
-        return "Expected existence must be a boolean."
-    if "valueContains" in expected and (not isinstance(expected["valueContains"], str) or len(expected["valueContains"]) > 200):
-        return "Invalid expected accessible value."
-    if action == "click" and set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle"}:
+    for name in ("precondition", "expected"):
+        assertion = args.get(name)
+        if not isinstance(assertion, dict) or set(assertion) - {"selector", "exists", "valueContains"} or "selector" not in assertion:
+            return f"A bounded accessibility {name} is required before dispatch."
+        selector = assertion["selector"]
+        if not isinstance(selector, dict) or set(selector) != {"field", "value"} or selector.get("field") not in {"role", "label", "identifier"} or not isinstance(selector.get("value"), str) or not selector["value"].strip() or len(selector["value"]) > 200:
+            return f"Invalid {name} accessibility selector."
+        if "exists" in assertion and not isinstance(assertion["exists"], bool):
+            return f"{name}.exists must be a boolean."
+        if "valueContains" in assertion and (not isinstance(assertion["valueContains"], str) or len(assertion["valueContains"]) > 200):
+            return f"Invalid {name} accessible value."
+    if action == "click" and set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle"}:
         return "Click accepts no text, key, or context fields."
     if action == "type_text":
-        if set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle", "text", "context"}:
+        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "text", "context"}:
             return "Text entry accepts only a text value and bounded context."
         if not isinstance(args.get("text"), str) or not args["text"] or len(args["text"]) > 1000:
             return "Text must contain 1 to 1000 characters."
@@ -93,11 +94,49 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
         if re.search(r"password|passcode|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment", args.get("context", ""), re.I):
             return "Credential and payment fields are not eligible for computer control."
     if action == "press_key":
-        if set(args) - {"app", "pid", "action", "selector", "expected", "windowTitle", "key"}:
+        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "key"}:
             return "Key press accepts only a bounded key and selector."
         if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"}:
             return "Key is outside the supported bounded key set."
     return None
+
+def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
+    """Give the owner a concise, safe rendering of the exact operation and postcondition."""
+    def visible(value: Any, limit: int = 180) -> str:
+        if not isinstance(value, str):
+            return ""
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:limit]
+
+    action = str(args.get("action") or "")
+    app = visible(args.get("app"), 255)
+    if action == "launch":
+        return f"Launch the allowlisted Mac app {app}."
+    selector = args.get("selector") if isinstance(args.get("selector"), dict) else {}
+    precondition = args.get("precondition") if isinstance(args.get("precondition"), dict) else {}
+    expected = args.get("expected") if isinstance(args.get("expected"), dict) else {}
+    expected_selector = expected.get("selector") if isinstance(expected.get("selector"), dict) else {}
+    control = f"{visible(selector.get('field'), 24)} {visible(selector.get('value'))}"
+    window = visible(args.get("windowTitle"))
+    if action == "click":
+        verb = f"Click {control}"
+    elif action == "type_text":
+        verb = f"Type {len(str(args.get('text') or ''))} characters into {control}"
+    else:
+        verb = f"Press {visible(args.get('key'), 24)} on {control}"
+    expected_name = f"{visible(expected_selector.get('field'), 24)} {visible(expected_selector.get('value'))}"
+    precondition_selector = precondition.get("selector") if isinstance(precondition.get("selector"), dict) else {}
+    precondition_name = f"{visible(precondition_selector.get('field'), 24)} {visible(precondition_selector.get('value'))}"
+    if isinstance(precondition.get("valueContains"), str):
+        before = f"Proceed only if {precondition_name} contains {visible(precondition['valueContains'])}"
+    else:
+        before = f"Proceed only if {precondition_name} is accessible"
+    if expected.get("exists") is False:
+        verification = f"Verify {expected_name} is absent afterward"
+    elif isinstance(expected.get("valueContains"), str):
+        verification = f"Verify {expected_name} contains the approved expected value"
+    else:
+        verification = f"Verify {expected_name} is accessible afterward"
+    return f"{before}. {verb} in {app}, window {window}. {verification}."
 
 def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
@@ -451,7 +490,28 @@ def tool_list():
         ]
     if MODE in {"control","workspace"}:
         common += [
-          {"name":"desktop_action","description":"Launch an allowlisted app or perform one bounded accessibility click, text entry, or safe key press. For control actions, include an exact windowTitle, unique selector, and expected postcondition. Every action requires a one-use exact Thozha Supervisor approval.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"action":{"type":"string","enum":["launch","click","type_text","press_key"]},"selector":{"type":"object","properties":{"field":{"type":"string","enum":["role","label","identifier"]},"value":{"type":"string","maxLength":200}},"required":["field","value"],"additionalProperties":False},"text":{"type":"string","maxLength":1000},"key":{"type":"string","enum":["Return","Tab","Escape","Space","Delete","Up","Down","Left","Right"]},"context":{"type":"string","maxLength":100},"windowTitle":{"type":"string","maxLength":200},"expected":{"type":"object","properties":{"selector":{"type":"object","properties":{"field":{"type":"string","enum":["role","label","identifier"]},"value":{"type":"string","maxLength":200}},"required":["field","value"],"additionalProperties":False},"exists":{"type":"boolean"},"valueContains":{"type":"string","maxLength":200}},"required":["selector"],"additionalProperties":False}},"required":["app","action"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":True,"idempotentHint":False,"openWorldHint":False}},
+          {
+            "name": "desktop_action",
+            "description": "Launch an allowlisted app or perform one bounded accessibility click, text entry, or safe key press. Control actions require an exact window, unique selector, matching precondition, and verifiable postcondition. Every action requires one exact Thozha Supervisor approval.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "app": {"type": "string", "maxLength": 255},
+                "pid": {"type": "integer", "minimum": 1},
+                "action": {"type": "string", "enum": ["launch", "click", "type_text", "press_key"]},
+                "selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
+                "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
+                "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
+                "text": {"type": "string", "maxLength": 1000},
+                "key": {"type": "string", "enum": ["Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"]},
+                "context": {"type": "string", "maxLength": 100},
+                "windowTitle": {"type": "string", "maxLength": 200},
+              },
+              "required": ["app", "action"],
+              "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+          },
           {"name":"click","description":"Click a visible coordinate. Include target label and reason; high-impact actions require phone approval.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","double"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["x","y","target","reason"],"additionalProperties":False}},
           {"name":"type_text","description":"Type into the focused field. Never type passwords, one-time codes, API keys, or payment details.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"target":{"type":"string"},"reason":{"type":"string"}},"required":["text","target","reason"],"additionalProperties":False}},
           {"name":"press_key","description":"Press one supported key. Enter always requires phone approval.","inputSchema":{"type":"object","properties":{"key":{"type":"string","enum":["enter","tab","esc","space","delete","arrow-up","arrow-down","arrow-left","arrow-right"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["key","target","reason"],"additionalProperties":False}},
@@ -551,10 +611,10 @@ def call_tool(name,args):
         try:
             result = _run_opencomputer("action", args)
             verified = bool(result.get("verified"))
-            _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action, "verified": verified, "control": result.get("control"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
+            _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action, "verified": verified, "control": result.get("control"), "precondition_evidence": result.get("preconditionEvidence"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
             if not verified:
-                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
-            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
+                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
+            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
             _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action})

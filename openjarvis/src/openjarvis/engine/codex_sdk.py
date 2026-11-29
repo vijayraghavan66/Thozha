@@ -1018,12 +1018,17 @@ def _approval_handler(mode: str):
                     return refusal("The supervised task is not running; Mac control was blocked.")
                 operation = f"mcp:jarvis_mac:{tool}"
                 target = operation_target(operation, arguments)
+                approval_reason = "Mac control changes the current computer and needs one exact user approval."
+                if tool == "desktop_action":
+                    from openjarvis.mac_desktop_mcp import _desktop_action_approval_reason
+
+                    approval_reason = _desktop_action_approval_reason(arguments)
                 approval_id, digest = store.create_approval(
                     context.task_id,
                     operation,
                     target,
                     arguments,
-                    "Mac control changes the current computer and needs one exact user approval.",
+                    approval_reason,
                 )
                 store.record_event(context.task_id, "mac_control.authorization_required", {
                     "approval_id": approval_id,

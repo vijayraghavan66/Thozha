@@ -57,12 +57,17 @@ def create_mcp_approval(
 
     operation = f"mcp:jarvis_mac:{tool}"
     target = operation_target(operation, arguments)
+    reason = "Mac control changes the current computer and needs one exact user approval."
+    if tool == "desktop_action":
+        from openjarvis.mac_desktop_mcp import _desktop_action_approval_reason
+
+        reason = _desktop_action_approval_reason(arguments)
     approval_id, digest = store.create_approval(
         task_id,
         operation,
         target,
         arguments,
-        "Mac control changes the current computer and needs one exact user approval.",
+        reason,
     )
     store.record_event(task_id, "mac_control.authorization_required", {
         "approval_id": approval_id,
