@@ -632,6 +632,49 @@ def test_read_only_mac_tool_records_content_free_supervisor_events(tmp_path, mon
     store.close()
 
 
+def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    seen = {}
+    monkeypatch.setattr(
+        codex_sdk,
+        "_call_local_mcp",
+        lambda tool, arguments, mode, **_kwargs: seen.update(
+            {"tool": tool, "arguments": arguments, "mode": mode}
+        ) or {"content": [{"type": "text", "text": "observed"}]},
+    )
+    handler = codex_sdk._approval_handler("control")
+    result = handler(
+        "mcpServer/tool/call",
+        {
+            "server": "jarvis_mac",
+            "tool": "desktop_observe",
+            "arguments": {
+                "app": "com.thozha.fixture",
+                "windowTitle": "Thozha Native Control Fixture",
+            },
+        },
+    )
+    assert result["content"][0]["text"] == "observed"
+    assert seen == {
+        "tool": "desktop_observe",
+        "arguments": {
+            "app": "com.thozha.fixture",
+            "windowTitle": "Thozha Native Control Fixture",
+        },
+        "mode": "control",
+    }
+
+    refused = handler(
+        "mcpServer/tool/call",
+        {
+            "server": "jarvis_mac",
+            "tool": "desktop_observe",
+            "arguments": {"app": "com.thozha.fixture", "path": "/tmp/outside"},
+        },
+    )
+    assert refused["isError"] is True
+
+
 def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
     tmp_path, monkeypatch
 ):

@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jarvis.companion.BuildConfig
 import com.jarvis.companion.presentation.ApprovalDecisionPhase
 import com.jarvis.companion.presentation.ApprovalDecisionPresentation
 import com.jarvis.companion.presentation.ApprovalDecisionStatus
@@ -418,8 +419,13 @@ class JarvisStore(private val app: Context) {
                     .onSuccess {
                         apiApprovalPairs = it
                         cachedSupervisorApprovalPairs = it
+                        if (BuildConfig.DEBUG) android.util.Log.i("JarvisApprovals", "event=supervisor_approvals_received count=${it.size}")
                     }
                     .onFailure { failure ->
+                        if (BuildConfig.DEBUG) android.util.Log.w(
+                            "JarvisApprovals",
+                            "event=supervisor_approvals_failed type=${failure.javaClass.simpleName} status=${(failure as? ApiException)?.statusCode}",
+                        )
                         if (failure !is ApiException || failure.statusCode != null) {
                             apiError = failure.message ?: "Pending Mac approvals could not be checked."
                         }
@@ -1593,6 +1599,12 @@ class JarvisStore(private val app: Context) {
             decisionNote = ApprovalDecisionPresentation.label(approvalDecisions.getValue(review.approvalId))
             return@ui
         }
+        val supervisorApproval = supervisorApprovals[review.approvalId]
+        if (current.operation.startsWith("mcp:jarvis_mac:") && supervisorApproval == null) {
+            decisionNote = "Mac approval details are still syncing. No decision was sent; refresh before retrying."
+            syncNow()
+            return@ui
+        }
         val submitting = ApprovalDecisionPresentation.submitting(
             approvalId = current.approvalId,
             taskId = current.taskId,
@@ -1605,7 +1617,6 @@ class JarvisStore(private val app: Context) {
         decisionInFlight = true
         currentDecisionApprovalId = review.approvalId
         decisionNote = ApprovalDecisionPresentation.label(submitting)
-        val supervisorApproval = supervisorApprovals[review.approvalId]
         supervisorApproval?.goalAction?.let { rememberGoalApprovalResolution(it.goalId, supervisorApproval.id) }
         background(lanes.approval) {
             if (supervisorApproval != null) {
@@ -1689,6 +1700,15 @@ class JarvisStore(private val app: Context) {
                 if (goalAction != null) refreshGoals(goalAction.goalId, force = true)
                 return@background
             }
+            if (current.operation.startsWith("mcp:jarvis_mac:")) {
+                ui {
+                    decisionInFlight = false
+                    currentDecisionApprovalId = null
+                    decisionNote = "Mac approval details are unavailable. No decision was sent; refresh before retrying."
+                }
+                syncNow()
+                return@background
+            }
             val outcome = runCatching { LinkService.runtime(app).decideApproval(LinkSettings(app).relayUrl, review.approvalId, decision) }
             ui {
                 decisionInFlight = false
@@ -1723,6 +1743,8 @@ class JarvisStore(private val app: Context) {
     }
 
     fun approvalDecisionStatus(approvalId: String): ApprovalDecisionStatus? = approvalDecisions[approvalId]
+
+    fun hasSupervisorApproval(approvalId: String): Boolean = supervisorApprovals.containsKey(approvalId)
 
     fun refreshApprovalDecisionStatus() = syncNow()
 

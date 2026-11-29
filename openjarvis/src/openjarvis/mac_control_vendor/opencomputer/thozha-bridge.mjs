@@ -52,16 +52,34 @@ try {
   } else if (operation === 'apps') {
     result = await computer.request('apps');
     result.apps = (result.apps ?? []).filter(item => item.allowed === true);
+  } else if (operation === 'browser') {
+    if (typeof args.url !== 'string' || !/^https?:\/\//i.test(args.url) || /[\r\n]/.test(args.url)) throw new Error('a credential-free http(s) URL is required');
+    const opened = await computer.request('open', {app: 'agent-browser', url: args.url});
+    result = {
+      opened: opened.opened === true,
+      frontmostUnchanged: opened.frontmostBefore === opened.frontmostAfter && opened.focusRestored !== true,
+      focusChanged: opened.focusChanged === true,
+      focusRestored: opened.focusRestored === true,
+      elapsedMs: Date.now() - startedAt,
+    };
   } else if (operation === 'observe') {
     if (typeof app !== 'string') throw new Error('app bundle identifier is required');
     result = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500}));
+    if (result.frontmostApp && !configuredApps.includes(result.frontmostApp)) result.frontmostApp = 'not in authorized app list';
   } else if (operation === 'action') {
     if (typeof app !== 'string' || !['launch', 'click', 'type_text', 'press_key'].includes(args.action)) throw new Error('invalid action or app');
     if (args.action === 'launch') {
-      await computer.request('open', {app});
-      const after = await computer.request('apps');
-      const running = (after.apps ?? []).find(item => item.bundleId === app && item.allowed === true);
-      result = {dispatched: true, app, verified: Boolean(running), elapsedMs: Date.now() - startedAt, verification: running ? 'allowlisted application is running in the background' : 'application was not found in the running app list'};
+      const opened = await computer.request('open', {
+        app,
+        ...(args.interactionMode === 'non_interrupting' ? {nonInterrupting: true} : {}),
+      });
+      const frontmostUnchanged = opened.frontmostBefore === opened.frontmostAfter && opened.focusChanged !== true && opened.focusRestored !== true;
+      const keyboardFocusUnchanged = opened.keyboardFocusUnchanged === true;
+      const nonInterruptingVerified = args.interactionMode !== 'non_interrupting' || (
+        opened.backgroundOnly === true && frontmostUnchanged && keyboardFocusUnchanged
+      );
+      const running = args.interactionMode === 'non_interrupting' ? opened.opened === true : (await computer.request('apps')).apps?.some(item => item.bundleId === app && item.allowed === true) === true;
+      result = {dispatched: true, app, verified: running && nonInterruptingVerified, elapsedMs: Date.now() - startedAt, verification: running ? 'allowlisted application launch returned a running process' : 'application was not found in the running app list', interactionMode: args.interactionMode ?? 'foreground', frontmostUnchanged, keyboardFocusUnchanged, spaceStateVerified: false, nonInterruptingVerified};
     } else {
       if (!validSelector(args.selector) || !validSelector(args.precondition?.selector) || !validSelector(args.expected?.selector)) throw new Error('target, precondition, and expected selectors must be valid before dispatch');
       for (const assertion of [args.precondition, args.expected]) {
@@ -76,7 +94,13 @@ try {
       if (!precondition.matched) throw new Error('precondition did not match the observed UI; nothing was dispatched');
       const beforeExpectedMatches = (before.nodes ?? []).filter(node => matchesSelector(node, args.expected.selector)).length;
       if (args.action === 'click') {
-        await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 0, changes: false});
+        var actionResult;
+        if (args.interactionMode === 'non_interrupting') {
+          if (target.role !== 'AXButton' || !process.env.OPENCOMPUTER_BACKGROUND_APPS?.split(',').includes(app)) throw new Error('background mode only allows an administrator-approved AXButton');
+          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 2000, changes: false, nonInterrupting: true});
+        } else {
+          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 0, changes: false});
+        }
       } else if (args.action === 'type_text') {
         await computer.request('typeText', {app, snapshot: before.snapshot, element: target.id, text: args.text, waitMs: 0, changes: false});
       } else {
@@ -105,7 +129,18 @@ try {
       }
       const postcondition = assertionMatches(after.nodes, args.expected);
       verified = postcondition.matched;
-      result = {dispatched: true, app, action: args.action, control: {role: target.role, label: target.label, identifier: target.identifier}, beforeSnapshot: before.snapshot, afterSnapshot: after.snapshot, preconditionEvidence: precondition.evidence, verificationEvidence: {...postcondition.evidence, matchesBefore: beforeExpectedMatches}, verified, verification: evidence, elapsedMs: Date.now() - startedAt};
+      const interactionMode = args.interactionMode ?? 'foreground';
+      const frontmostUnchanged = actionResult
+        ? actionResult.frontmostBefore === actionResult.frontmostAfter && actionResult.focusChanged !== true && actionResult.focusRestored !== true
+        : null;
+      const keyboardFocusUnchanged = actionResult?.keyboardFocusUnchanged ?? null;
+      const nonInterruptingVerified = interactionMode !== 'non_interrupting' || (
+        actionResult?.inputChannel === 'accessibility_action' &&
+        actionResult?.focusChanged !== true && actionResult?.focusRestored !== true &&
+        frontmostUnchanged === true && keyboardFocusUnchanged === true
+      );
+      verified = verified && nonInterruptingVerified;
+      result = {dispatched: true, app, action: args.action, control: {role: target.role, label: target.label, identifier: target.identifier}, beforeSnapshot: before.snapshot, afterSnapshot: after.snapshot, preconditionEvidence: precondition.evidence, verificationEvidence: {...postcondition.evidence, matchesBefore: beforeExpectedMatches}, verified, verification: evidence, interactionMode, inputChannel: actionResult?.inputChannel, frontmostUnchanged, keyboardFocusUnchanged, spaceStateVerified: false, nonInterruptingVerified, elapsedMs: Date.now() - startedAt};
       if (args.action === 'type_text') result.textLength = args.text.length;
     }
   } else {

@@ -15,9 +15,10 @@ struct InteractionGuard {
         }
         return nil
     }
-    func assess(_ app: NSRunningApplication, element: AXUIElement?, intrusive: Bool = false, foreground: FocusState = .capture()) -> InteractionDecision {
+    func assess(_ app: NSRunningApplication, element: AXUIElement?, intrusive: Bool = false, nonInterrupting: Bool = false, foreground: FocusState = .capture()) -> InteractionDecision {
         var s = InteractionSignals()
         s.intrusive = intrusive
+        s.nonInterrupting = nonInterrupting
         s.foregroundKnown = foreground.pid != nil
         s.sameApp = foreground.pid == app.processIdentifier
         let window = element.flatMap { owningWindow($0) }

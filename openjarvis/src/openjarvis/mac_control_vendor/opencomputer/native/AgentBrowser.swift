@@ -63,10 +63,14 @@ enum AgentBrowser {
     /// First launch only: a named profile, so the person can tell this window from their own.
     static func prepareProfile() {
         let manager = FileManager.default
-        guard !manager.fileExists(atPath: profile) else { return }
-        try? manager.createDirectory(atPath: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if !manager.fileExists(atPath: profile) {
+            try? manager.createDirectory(atPath: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
         let state: [String: Any] = ["profile": ["info_cache": ["Default": ["name": "Agent", "is_using_default_name": false]]]]
-        if let data = try? JSONSerialization.data(withJSONObject: state) { manager.createFile(atPath: (profile as NSString).appendingPathComponent("Local State"), contents: data) }
+        let localState = (profile as NSString).appendingPathComponent("Local State")
+        if !manager.fileExists(atPath: localState), let data = try? JSONSerialization.data(withJSONObject: state) {
+            manager.createFile(atPath: localState, contents: data, attributes: [.posixPermissions: 0o600])
+        }
     }
     static func launch(_ url: URL?) async throws -> NSRunningApplication {
         guard let location = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { try fail("APP_NOT_FOUND", "The agent browser needs Google Chrome installed.") }

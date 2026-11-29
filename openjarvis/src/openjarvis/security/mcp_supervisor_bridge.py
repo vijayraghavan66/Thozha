@@ -6,6 +6,8 @@ import hashlib
 import re
 from typing import Any
 
+from openjarvis.tasks.task_workspace import TaskWorkspace
+
 CONTROL_MCP_TOOLS = frozenset({
     "click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace",
     "desktop_action",
@@ -69,12 +71,23 @@ def create_mcp_approval(
         arguments,
         reason,
     )
-    store.record_event(task_id, "mac_control.authorization_required", {
+    event = {
         "approval_id": approval_id,
         "operation": operation,
         "target": target,
         "operation_digest": digest,
-    })
+    }
+    workspace = TaskWorkspace(task_id)
+    event["task_workspace_id"] = workspace.workspace_id
+    if tool == "desktop_action":
+        event["desktop_session_id"] = workspace.native_session_id(
+            str(arguments.get("app") or ""),
+            arguments.get("windowTitle") if isinstance(arguments.get("windowTitle"), str) else None,
+        )
+        event["interaction_mode"] = arguments.get("interactionMode", "foreground")
+    elif tool == "open_browser_workspace":
+        event["browser_session_id"] = workspace.browser_session_id
+    store.record_event(task_id, "mac_control.authorization_required", event)
     return approval_id, operation, target, digest
 
 

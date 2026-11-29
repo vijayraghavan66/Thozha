@@ -28,6 +28,7 @@ object CompanionProtocolTest {
         check(companionCertificate.verify(hostRoot, "tenant_sim", now))
         enrollmentProofBindsAllKeys(root, host, hostEnc, companion, companionEnc, now)
         assistantTextJsonRoundTrip()
+        boundedPersistedStateCanExceedWireFrame()
         typedFastCommandEnvelopeIsAllowed(companion, hostCertificate, hostRoot, now)
         trustedAppAndBatteryFastCommandsAreNarrowlyTyped()
         fastCommandExpiryCoversObservedTelegramRetryWindow(now)
@@ -66,6 +67,37 @@ object CompanionProtocolTest {
             val decoded = LinkJson.parseObject(encoded)["text"]
             check(decoded == sample) { "JSON changed assistant text or newline boundaries" }
         }
+    }
+
+    private fun boundedPersistedStateCanExceedWireFrame() {
+        val directory = java.nio.file.Files.createTempDirectory("jarvis-large-local-state").toFile()
+        val stateFile = File(directory, "state.json")
+        val event = linkedMapOf<String, Any>("event_id" to "old-event", "summary" to "x".repeat(270 * 1024))
+        val existingState = LinkJson.encode(mapOf("task_event_history" to listOf(event)))
+        check(existingState.toByteArray(UTF_8).size in (256 * 1024 + 1)..(1024 * 1024))
+        check(runCatching { LinkJson.parseObject(existingState) }.isFailure) {
+            "untrusted wire JSON must retain the smaller 256 KiB limit"
+        }
+        stateFile.writeText(existingState, UTF_8)
+        val runtime = LinkRuntime(
+            keys = SoftwareTestKeyProvider(File(directory, "keys.json")),
+            state = FileLinkStateStore(stateFile),
+            storeDir = directory,
+        )
+        check(runtime.taskEventHistory().single()["event_id"] == "old-event") {
+            "bounded persisted event history should load above the single-frame limit"
+        }
+        runtime.recordLocalTaskRequest("local-state-recovery", "preserve existing history")
+        val recovered = LinkRuntime(
+            keys = SoftwareTestKeyProvider(File(directory, "keys.json")),
+            state = FileLinkStateStore(stateFile),
+            storeDir = directory,
+        )
+        check(recovered.taskEventHistory().first { it["event_id"] == "old-event" }["summary"] == event["summary"])
+        check(recovered.conversation().single()["text"] == "preserve existing history") {
+            "writing recovered state must preserve the conversation and event history"
+        }
+        directory.deleteRecursively()
     }
 
     private fun typedFastCommandEnvelopeIsAllowed(

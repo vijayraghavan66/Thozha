@@ -96,13 +96,15 @@ class LinkRuntime(
     private fun isStaleAfterTerminal(entry: Map<String, Any>, newState: String): Boolean =
         (entry["state"] as? String)?.uppercase() in terminalStates && newState.uppercase() !in terminalStates
 
-    private fun load(): Map<String, Any> = synchronized(stateLock) { state.read()?.let { LinkJson.parseObject(it) } ?: emptyMap() }
+    private fun load(): Map<String, Any> = synchronized(stateLock) { state.read()?.let { LinkJson.parsePersistedState(it) } ?: emptyMap() }
 
     private fun save(values: Map<String, Any?>) = synchronized(stateLock) {
         val merged = linkedMapOf<String, Any?>()
         merged.putAll(load())
         merged.putAll(values)
-        state.write(LinkJson.encode(merged))
+        val encoded = LinkJson.encode(merged)
+        require(encoded.toByteArray(Charsets.UTF_8).size <= 1024 * 1024) { "Persisted companion state exceeds 1 MiB" }
+        state.write(encoded)
     }
 
     private fun relay(relayUrl: String, tenant: String) =

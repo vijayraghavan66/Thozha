@@ -37,6 +37,8 @@ final class Computer {
     let allowed: Set<String>
     let readable: Set<String>
     let clickable: Set<String>
+    let backgroundApps: Set<String>
+    let backgroundAppPaths: [String:URL]
     // Apps this helper was started from: the agent's own terminal, editor, or chat app.
     let hosts: Set<String>
     // Requests that touched an app since the session began or was last released.
@@ -66,6 +68,20 @@ final class Computer {
         allowed = Set(entries.filter { !$0.hasSuffix(":read") && !$0.hasSuffix(":click") })
         readable = level(":read")
         clickable = level(":click")
+        let backgroundEntries = Set((env["OPENCOMPUTER_BACKGROUND_APPS"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        backgroundApps = backgroundEntries.intersection(allowed)
+        var configuredPaths: [String:URL] = [:]
+        if let data = env["OPENCOMPUTER_BACKGROUND_APP_PATHS"]?.data(using: .utf8),
+           let rawPaths = try? JSONSerialization.jsonObject(with:data) as? [String:String] {
+            for (bundle,path) in rawPaths where backgroundApps.contains(bundle) {
+                let url = URL(fileURLWithPath:path).standardizedFileURL
+                guard url.isFileURL,
+                      Bundle(url:url)?.bundleIdentifier == bundle,
+                      Bundle(url:url)?.infoDictionary?["ThozhaBackgroundAXSafe"] as? Bool == true else { continue }
+                configuredPaths[bundle] = url
+            }
+        }
+        backgroundAppPaths = configuredPaths
         hosts = Set(ancestry(getppid(), levels: 10).compactMap { ($0["pid"] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier } })
         defaultWait = min(10000,max(0,Int(env["OPENCOMPUTER_WAIT_MS"] ?? "") ?? 2000))
         log.write(["event":"session","version":Computer.version,"helperPid":getpid(),"clients":ancestry(getppid()),"apps":Computer.listed(allowed,readable,clickable),"hosts":hosts.sorted(),"agent":cleanLabel(env["OPENCOMPUTER_AGENT"] ?? "Agent",limit:100)])
@@ -702,15 +718,31 @@ final class Computer {
     }
     func open(_ request: [String:Any]) async throws -> [String:Any] {
         let bundle = try permit(request, method: "open")
+        let nonInterrupting = request["nonInterrupting"] as? Bool == true
         if bundle == AgentBrowser.name {
             try overlay.ensureNotPaused(AgentBrowser.running())
             return try await openAgentBrowser(request)
         }
         try overlay.ensureNotPaused(NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first)
-        guard let location = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { try fail("APP_NOT_FOUND","No installed app has bundle ID \(bundle).") }
+        let location: URL
+        if nonInterrupting {
+            guard backgroundApps.contains(bundle), let configured = backgroundAppPaths[bundle] else {
+                try fail("BACKGROUND_LAUNCH_UNSUPPORTED", "No administrator-configured LSUIElement bundle path exists for this app.")
+            }
+            location = configured
+        } else if let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) {
+            location = installed
+        } else {
+            try fail("APP_NOT_FOUND", "No installed app has bundle ID \(bundle).")
+        }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
+        if nonInterrupting {
+            guard Bundle(url:location)?.infoDictionary?["ThozhaBackgroundAXSafe"] as? Bool == true else {
+                try fail("BACKGROUND_LAUNCH_UNSUPPORTED", "Non-interrupting launch requires an explicitly allowlisted background-safe test bundle.")
+            }
+        }
         var urls: [URL] = []
         if let raw = request["url"] as? String {
             guard let url = URL(string:raw), ["http","https","file"].contains(url.scheme?.lowercased() ?? "") else { try fail("INVALID_ARGUMENT","url must be an http, https, or file URL.") }
@@ -722,8 +754,11 @@ final class Computer {
                                    : try await NSWorkspace.shared.open(urls,withApplicationAt:location,configuration:config)
             focus.expect(app.processIdentifier)
             let outcome = await focus.finish(settleMs:250)
+            let finalFocus = FocusState.capture()
+            let frontmostUnchanged = before.pid == finalFocus.pid && !outcome.changed && !outcome.restored
+            let keyboardFocusUnchanged = before.sameFocus(as:finalFocus)
             overlay.track(app,action:urls.isEmpty ? "Opening app" : "Opening link")
-            return ["opened":true,"app":bundle,"pid":app.processIdentifier,"frontmostBefore":before.bundle,"frontmostAfter":outcome.after,"focusChanged":outcome.changed,"focusRestored":outcome.restored]
+            return ["opened":true,"app":bundle,"pid":app.processIdentifier,"frontmostBefore":before.bundle,"frontmostAfter":outcome.after,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusUnchanged,"backgroundOnly":nonInterrupting]
         } catch let error as Failure { focus.cancel(); throw error }
         catch { focus.cancel(); try fail("OPEN_FAILED","Could not open \(bundle): \(error.localizedDescription)") }
     }
@@ -787,6 +822,11 @@ final class Computer {
         guard ["observe", "screenshot", "readText", "settle", "checkInteraction", "click", "clickPoint", "setValue", "performAction", "pressKey", "typeText", "scroll"].contains(method) else { try fail("UNKNOWN_METHOD", method) }
         let app = try target(request)
         let pid = app.processIdentifier
+        let nonInterrupting = request["nonInterrupting"] as? Bool == true
+        if nonInterrupting {
+            guard method == "click" else { try fail("FOREGROUND_REQUIRED", "Non-interrupting mode permits only an accessibility button press; keyboard, text, pointer, and focus operations are unsupported.") }
+            guard let bundle = app.bundleIdentifier, backgroundApps.contains(bundle) else { try fail("BACKGROUND_APP_NOT_AUTHORIZED", "This app is not in the administrator's background AX allowlist.") }
+        }
         if method == "screenshot" { return try await screenshot(app, request) }
         try trusted()
         if method == "observe" { return try await observe(app,request) }
@@ -823,6 +863,9 @@ final class Computer {
             let hit = item!
             guard let plan = pressPlan(hit) else {
                 throw Failure(code:method == "click" ? "UNSUPPORTED_ACTION" : "UNSUPPORTED_TARGET",message:"Nothing pressable here: this element and its container expose no press, select, or focus action. Try a nearby control from observe.",details:describe(hit))
+            }
+            if nonInterrupting && (roleOf(hit) != kAXButtonRole || plan.1 != kAXPressAction) {
+                try fail("FOREGROUND_REQUIRED", "Non-interrupting mode only supports a direct AXPress on a button. This control would require focus or another accessibility action.")
             }
             if method == "clickPoint" { info["target"] = describe(hit) }
             if !CFEqual(plan.0,hit) { info["pressed"] = describe(plan.0) }
@@ -907,7 +950,12 @@ final class Computer {
         try overlay.ensureNotPaused(app)
         overlay.track(app,element:item,action:"\(verb) \(item.map { label($0) } ?? (app.localizedName ?? "app"))")
         var before = focus.begin(target:pid)
-        var decision = interaction.assess(app,element:item,intrusive:intrusive,foreground:before)
+        let originalFocus = before
+        if nonInterrupting && before.pid == pid {
+            focus.cancel()
+            try fail("TARGET_IS_FOREGROUND", "This app is in the foreground. Nothing was dispatched in non-interrupting mode.")
+        }
+        var decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foreground:before)
         let wait = min(10000,max(0,request["waitMs"] as? Int ?? defaultWait))
         let deadline = Date().addingTimeInterval(Double(wait)/1000)
         // A brief pause in the person's activity is usually all an action needs.
@@ -915,7 +963,11 @@ final class Computer {
             overlay.markWaiting(decision.message)
             try? await Task.sleep(nanoseconds:150_000_000)
             before = focus.begin(target:pid)
-            decision = interaction.assess(app,element:item,intrusive:intrusive,foreground:before)
+            if nonInterrupting && before.pid == pid {
+                focus.cancel()
+                try fail("TARGET_IS_FOREGROUND", "This app moved to the foreground while waiting. Nothing was dispatched.")
+            }
+            decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foreground:before)
         }
         if !decision.canProceed {
             focus.cancel()
@@ -940,6 +992,9 @@ final class Computer {
         do { info.merge(try await run()) { _, new in new } } catch { dispatchError = error }
         let outcome = await focus.finish(settleMs:settle)
         if let error = dispatchError { throw error }
+        let finalFocus = FocusState.capture()
+        let frontmostUnchanged = originalFocus.pid == finalFocus.pid
+        let keyboardFocusUnchanged = originalFocus.sameFocus(as:finalFocus)
         // Changes this action caused keep the snapshot valid; changes the person made do not.
         if !userActed(since:dispatched) {
             if let resolved { resolved.snapshot.refresh(resolved.index) }
@@ -950,7 +1005,11 @@ final class Computer {
                 captures[pid] = capture
             }
         }
-        var result: [String:Any] = ["dispatched":true,"method":method,"frontmostBefore":before.bundle,"frontmostAfter":outcome.after,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"verificationRequired":true,"activity":overlay.state()]
+        var result: [String:Any] = ["dispatched":true,"method":method,"frontmostBefore":originalFocus.bundle,"frontmostAfter":outcome.after,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusUnchanged,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"verificationRequired":true,"activity":overlay.state()]
+        if nonInterrupting {
+            result["inputChannel"] = info["delivery"] as? String == kAXPressAction ? "accessibility_action" : "unsupported"
+            result["spaceStateVerified"] = false
+        }
         result.merge(info) { _, new in new }
         return result
     }

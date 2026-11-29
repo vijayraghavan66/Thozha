@@ -16,6 +16,8 @@ val jarvisLabRoot = generateSequence(rootProject.projectDir) { it.parentFile }
     .firstOrNull { it.resolve("jarvis-link/companion/src/main/kotlin").isDirectory }
     ?: error("Could not locate Jarvis-Lab/jarvis-link companion sources.")
 val jarvisLinkRoot = jarvisLabRoot.resolve("jarvis-link")
+val debugKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")
+val debugUnitTestKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes")
 
 // The official TDLib Java bindings load libtdjni at runtime. This local, ignored
 // ARM64 build input is not safe to omit: packaging a seemingly successful APK
@@ -306,7 +308,7 @@ val linkCompanionCliJar by tasks.registering(Jar::class) {
     archiveFileName.set("jarvis-link-cli.jar")
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
     manifest { attributes("Main-Class" to "com.jarvis.link.CompanionCli") }
-    from(layout.buildDirectory.dir("tmp/kotlin-classes/debug"))
+    from(debugKotlinClasses)
     from({
         configurations.getByName("debugRuntimeClasspath")
             .filter { it.name.startsWith("kotlin-stdlib") }
@@ -321,8 +323,8 @@ tasks.register<JavaExec>("verifyLinkProtocol") {
     description = "Runs the Jarvis Link protocol checks (crypto, fixture interop, offline delivery) on the JVM."
     dependsOn("compileDebugUnitTestKotlin", "linkCompanionCliJar")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugRuntimeClasspath")
     mainClass.set("com.jarvis.link.CompanionProtocolTest")
     args(jarvisLinkRoot.resolve("fixtures/envelope-v1.test.json").absolutePath)

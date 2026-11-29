@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import plistlib
 
 import pytest
 
@@ -11,6 +12,7 @@ from openjarvis.security.mcp_supervisor_bridge import (
     create_mcp_approval,
 )
 from openjarvis.tasks.supervisor import SupervisorStore
+from openjarvis.tasks.task_workspace import TaskWorkspace
 
 
 def test_exact_mac_app_allowlist_rejects_wildcards_and_malformed_values(monkeypatch):
@@ -64,6 +66,49 @@ def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
     assert mac_desktop_mcp._desktop_action_validation_error({**base, "action": "shell"})
 
 
+def test_non_interrupting_mode_allows_only_bounded_accessibility_click(monkeypatch, tmp_path):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APPS", "com.thozha.fixture")
+    bundle_path = tmp_path / "ThozhaFixture.app"
+    (bundle_path / "Contents").mkdir(parents=True)
+    (bundle_path / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "com.thozha.fixture", "ThozhaBackgroundAXSafe": True})
+    )
+    monkeypatch.setenv(
+        "THOZHA_MAC_BACKGROUND_AX_APP_PATHS",
+        json.dumps({"com.thozha.fixture": str(bundle_path)}),
+    )
+    base = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "non_interrupting",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {"selector": {"field": "identifier", "value": "counter-value"}, "valueContains": "Counter: 0"},
+        "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
+    }
+    assert mac_desktop_mcp._desktop_action_validation_error(base) is None
+    assert "without pointer or keyboard events" in mac_desktop_mcp._desktop_action_approval_reason(base)
+    monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APPS", "com.example.unreviewed")
+    assert "background AX allowlist" in mac_desktop_mcp._desktop_action_validation_error(base)
+    monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APPS", "com.thozha.fixture")
+    launch = {
+        "app": "com.thozha.fixture",
+        "action": "launch",
+        "interactionMode": "non_interrupting",
+    }
+    assert mac_desktop_mcp._desktop_action_validation_error(launch) is None
+    monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APP_PATHS", "{}")
+    assert "LSUIElement test bundle path" in mac_desktop_mcp._desktop_action_validation_error(launch)
+    monkeypatch.setenv(
+        "THOZHA_MAC_BACKGROUND_AX_APP_PATHS",
+        json.dumps({"com.thozha.fixture": str(bundle_path)}),
+    )
+    for action in ("type_text", "press_key"):
+        candidate = {**base, "action": action}
+        assert "Non-interrupting mode supports only" in mac_desktop_mcp._desktop_action_validation_error(candidate)
+
+
 def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs(
     monkeypatch, tmp_path
 ):
@@ -88,6 +133,51 @@ def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs
     assert request["nativePath"] == str(helper)
     assert request["operation"] == "status"
     assert request["args"] == {}
+
+
+def test_browser_native_child_uses_task_profile_and_internal_browser_only(monkeypatch, tmp_path):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    helper = tmp_path / "native-helper"
+    helper.touch()
+    profile = tmp_path / "task" / "BrowserProfile"
+    monkeypatch.setattr(
+        TaskWorkspace,
+        "ensure_browser_profile",
+        lambda _self: profile,
+    )
+    node = tmp_path / "node"
+    profile_capture = tmp_path / "profile.txt"
+    node.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$OPENCOMPUTER_AGENT_PROFILE" > "$PROFILE_CAPTURE"\n'
+        "printf '%s\\n' '{\"ok\":true,\"result\":{\"opened\":true}}'\n"
+    )
+    node.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    monkeypatch.setenv("PROFILE_CAPTURE", str(profile_capture))
+    monkeypatch.setenv("THOZHA_OPENCOMPUTER_NATIVE", str(helper))
+
+    result = mac_desktop_mcp._run_opencomputer(
+        "browser", {"url": "https://example.test/research"}
+    )
+
+    assert result["opened"] is True
+    assert profile_capture.read_text().strip() == str(profile)
+
+
+def test_browser_native_child_rejects_credential_bearing_urls(monkeypatch, tmp_path):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)
+    monkeypatch.setattr(
+        TaskWorkspace,
+        "ensure_browser_profile",
+        lambda _self: tmp_path / "profile",
+    )
+    with pytest.raises(ValueError, match="BROWSER_URL_UNSUPPORTED"):
+        mac_desktop_mcp._run_opencomputer(
+            "browser", {"url": "https://user:pass@example.test/"}
+        )
 
 
 def test_native_helper_timeout_is_reported_without_retry(monkeypatch, tmp_path):
@@ -303,6 +393,12 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
         event["event_type"] == "mac_control.authorization_required"
         for event in check.events(task["task_id"])
     )
+    authorization = next(
+        event for event in check.events(task["task_id"])
+        if event["event_type"] == "mac_control.authorization_required"
+    )
+    assert authorization["payload"]["task_workspace_id"].startswith("tw_")
+    assert authorization["payload"]["desktop_session_id"].startswith("mac_")
     check.close()
 
 

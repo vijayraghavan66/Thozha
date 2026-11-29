@@ -1,20 +1,23 @@
 import AppKit
 
 final class FixtureController: NSObject, NSApplicationDelegate {
-    private var window: NSWindow!
+    private var window: NSPanel!
     private var counter = 0
     private let valueLabel = NSTextField(labelWithString: "Counter: 0")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        window = NSWindow(
+        window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         window.title = "Thozha Native Control Fixture"
+        // Ask WindowServer to include the harmless fixture across Spaces, without
+        // changing the selected Space or injecting global input.
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         window.center()
 
         let title = NSTextField(labelWithString: "Disposable Thozha accessibility fixture")
@@ -39,8 +42,12 @@ final class FixtureController: NSObject, NSApplicationDelegate {
             stack.centerXAnchor.constraint(equalTo: window.contentView!.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: window.contentView!.centerYAnchor),
         ])
-        window.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
+        // Keep the non-activating panel behind other windows. OpenComputer launches
+        // this exact test bundle with NSWorkspace.OpenConfiguration.activates=false.
+        window.orderBack(nil)
+        // LaunchServices keeps an activate=false app hidden on this macOS build;
+        // restore the panel without activating the app so AX can expose its tree.
+        app.unhideWithoutActivation()
     }
 
     @objc private func increment() {

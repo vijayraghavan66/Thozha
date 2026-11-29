@@ -956,8 +956,26 @@ def _approval_handler(mode: str):
                 if validation_error:
                     return refusal(validation_error)
             if tool in read_only_tools:
-                if arguments:
+                if tool != "desktop_observe" and arguments:
                     return refusal("Read-only Mac tools do not accept arguments.")
+                if tool == "desktop_observe":
+                    from openjarvis.mac_desktop_mcp import _mac_control_allowed_apps
+
+                    if (
+                        set(arguments) - {"app", "pid", "windowTitle"}
+                        or not isinstance(arguments.get("app"), str)
+                        or arguments.get("app") not in _mac_control_allowed_apps()
+                        or ("pid" in arguments and (
+                            not isinstance(arguments["pid"], int)
+                            or isinstance(arguments["pid"], bool)
+                            or arguments["pid"] < 1
+                        ))
+                        or ("windowTitle" in arguments and (
+                            not isinstance(arguments["windowTitle"], str)
+                            or len(arguments["windowTitle"]) > 200
+                        ))
+                    ):
+                        return refusal("Desktop observation requires an allowlisted app and bounded window scope.")
                 if mode == "basic" and tool != "get_disk_usage":
                     return refusal("This task scope does not allow that Mac observation.")
                 if mode == "mac_read" and tool not in {"get_disk_usage", "get_system_info"}:

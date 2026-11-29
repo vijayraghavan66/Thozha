@@ -6,6 +6,20 @@ struct FocusState {
     let bundle: String
     let window: AXUIElement?
     let element: AXUIElement?
+    func sameFocus(as other: FocusState) -> Bool {
+        guard pid == other.pid else { return false }
+        let sameWindow = switch (window, other.window) {
+        case (nil, nil): true
+        case let (left?, right?): CFEqual(left, right)
+        default: false
+        }
+        let sameElement = switch (element, other.element) {
+        case (nil, nil): true
+        case let (left?, right?): CFEqual(left, right)
+        default: false
+        }
+        return sameWindow && sameElement
+    }
     static func capture() -> FocusState {
         let app = NSWorkspace.shared.frontmostApplication
         let root = app.map { AXUIElementCreateApplication($0.processIdentifier) }

@@ -9,10 +9,16 @@ package com.jarvis.link
  */
 internal object LinkJson {
     private const val MAX_BYTES = 256 * 1024
+    private const val MAX_PERSISTED_STATE_BYTES = 1024 * 1024
 
     /** Parses one JSON object. JSON null members are omitted from the result. */
-    fun parseObject(text: String): Map<String, Any> {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "JSON document too large" }
+    fun parseObject(text: String): Map<String, Any> = parseObject(text, MAX_BYTES)
+
+    /** Parses the bounded local companion state, whose retained event history can exceed one wire frame. */
+    fun parsePersistedState(text: String): Map<String, Any> = parseObject(text, MAX_PERSISTED_STATE_BYTES)
+
+    private fun parseObject(text: String, maxBytes: Int): Map<String, Any> {
+        require(text.toByteArray(Charsets.UTF_8).size <= maxBytes) { "JSON document too large" }
         val parser = Parser(text)
         val value = parser.value(depth = 0)
         parser.skipWhitespace()

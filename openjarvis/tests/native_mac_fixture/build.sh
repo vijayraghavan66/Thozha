@@ -11,6 +11,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>com.thozha.fixture</string>
 <key>CFBundleName</key><string>Thozha Native Control Fixture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>ThozhaBackgroundAXSafe</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

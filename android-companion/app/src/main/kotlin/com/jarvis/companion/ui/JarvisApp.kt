@@ -255,6 +255,10 @@ private fun SupervisorApprovalPopup(
     onDismiss: () -> Unit,
 ) {
     val expired = review.expiresAtUnixMs <= store.now
+    val approvalReady = store.hasSupervisorApproval(review.approvalId)
+    LaunchedEffect(review.approvalId, approvalReady) {
+        if (!approvalReady) store.syncNow()
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
@@ -277,26 +281,25 @@ private fun SupervisorApprovalPopup(
                 ApprovalPromptField("Reason", review.redactedSummary.ifBlank { "No additional details were provided." })
                 BasicText(
                     if (expired) "This request has expired. The Mac will not run it."
+                    else if (!approvalReady) "Verifying the exact Supervisor request before enabling a decision."
                     else "Approve once to allow only this operation. You can reject it instead.",
                     style = JarvisType.Caption.copy(color = if (expired) JarvisColor.Failed else JarvisColor.TextMuted),
                 )
                 TextAction(
                     label = "Approve once",
                     filled = true,
-                    enabled = !expired && !store.decisionInFlight,
+                    enabled = !expired && approvalReady && !store.decisionInFlight,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     store.decide(review, "approve")
-                    onDismiss()
                 }
                 TextAction(
                     label = "Reject",
                     filled = false,
-                    enabled = !expired && !store.decisionInFlight,
+                    enabled = !expired && approvalReady && !store.decisionInFlight,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     store.decide(review, "reject")
-                    onDismiss()
                 }
                 TextAction("Not now", filled = false, modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
             }

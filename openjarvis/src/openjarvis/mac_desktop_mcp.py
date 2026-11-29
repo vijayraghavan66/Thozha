@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import struct
@@ -21,6 +22,7 @@ from openjarvis.security.mac_mcp_policy import (
     open_app_mcp_enabled,
     record_open_app_event,
 )
+from openjarvis.tasks.task_workspace import TaskWorkspace
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
 CLICLICK = shutil.which("cliclick") or "/opt/homebrew/bin/cliclick"
@@ -47,8 +49,45 @@ def _mac_control_allowed_apps() -> frozenset[str]:
         return frozenset()
     return frozenset(values)
 
+def _mac_control_background_apps() -> frozenset[str]:
+    """Apps explicitly reviewed for background AXPress-only actions."""
+    raw = os.environ.get("THOZHA_MAC_BACKGROUND_AX_APPS", "")
+    values = [item.strip() for item in raw.split(",") if item.strip()]
+    if any(not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", item) for item in values):
+        return frozenset()
+    return frozenset(values)
+
+def _mac_control_background_app_paths() -> dict[str, str]:
+    """Validate exact admin-provided LSUIElement bundles for quiet test launches."""
+    try:
+        raw = json.loads(os.environ.get("THOZHA_MAC_BACKGROUND_AX_APP_PATHS", "{}"))
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    allowed = _mac_control_background_apps()
+    result: dict[str, str] = {}
+    for bundle, candidate in raw.items():
+        if not isinstance(bundle, str) or bundle not in allowed or not isinstance(candidate, str):
+            continue
+        path = Path(candidate).expanduser()
+        if not path.is_absolute() or path.suffix != ".app":
+            continue
+        try:
+            resolved = path.resolve(strict=True)
+            info = plistlib.loads((resolved / "Contents" / "Info.plist").read_bytes())
+        except (OSError, plistlib.InvalidFileException):
+            continue
+        if (
+            resolved.is_dir()
+            and info.get("CFBundleIdentifier") == bundle
+            and info.get("ThozhaBackgroundAXSafe") is True
+        ):
+            result[bundle] = str(resolved)
+    return result
+
 def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
-    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected"}
+    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected", "interactionMode"}
     if set(args) - allowed_keys:
         return "Unexpected desktop action fields are not accepted."
     app = args.get("app")
@@ -57,8 +96,17 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     action = args.get("action")
     if action not in {"launch", "click", "type_text", "press_key"}:
         return "Unsupported native desktop action."
+    interaction_mode = args.get("interactionMode", "foreground")
+    if interaction_mode not in {"foreground", "non_interrupting"}:
+        return "Unsupported desktop interaction mode."
+    if interaction_mode == "non_interrupting" and action not in {"click", "launch"}:
+        return "Non-interrupting mode supports only an exact accessibility button press or an explicitly allowlisted LSUIElement app launch; keyboard and text actions are unsupported."
+    if interaction_mode == "non_interrupting" and app not in _mac_control_background_apps():
+        return "This app is not in the administrator's background AX allowlist."
+    if interaction_mode == "non_interrupting" and action == "launch" and app not in _mac_control_background_app_paths():
+        return "This background app has no valid administrator-configured LSUIElement test bundle path."
     if action == "launch":
-        if set(args) - {"app", "action"}:
+        if set(args) - {"app", "action", "interactionMode"}:
             return "Launch accepts only the allowlisted app and launch action."
         return None
     if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
@@ -82,10 +130,10 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
             return f"{name}.exists must be a boolean."
         if "valueContains" in assertion and (not isinstance(assertion["valueContains"], str) or len(assertion["valueContains"]) > 200):
             return f"Invalid {name} accessible value."
-    if action == "click" and set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle"}:
+    if action == "click" and set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "interactionMode"}:
         return "Click accepts no text, key, or context fields."
     if action == "type_text":
-        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "text", "context"}:
+        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "text", "context", "interactionMode"}:
             return "Text entry accepts only a text value and bounded context."
         if not isinstance(args.get("text"), str) or not args["text"] or len(args["text"]) > 1000:
             return "Text must contain 1 to 1000 characters."
@@ -94,7 +142,7 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
         if re.search(r"password|passcode|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment", args.get("context", ""), re.I):
             return "Credential and payment fields are not eligible for computer control."
     if action == "press_key":
-        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "key"}:
+        if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "key", "interactionMode"}:
             return "Key press accepts only a bounded key and selector."
         if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"}:
             return "Key is outside the supported bounded key set."
@@ -110,6 +158,8 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     action = str(args.get("action") or "")
     app = visible(args.get("app"), 255)
     if action == "launch":
+        if args.get("interactionMode") == "non_interrupting":
+            return f"Launch the approved background-only Mac app {app}; preserve foreground and keyboard focus."
         return f"Launch the allowlisted Mac app {app}."
     selector = args.get("selector") if isinstance(args.get("selector"), dict) else {}
     precondition = args.get("precondition") if isinstance(args.get("precondition"), dict) else {}
@@ -136,20 +186,43 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
         verification = f"Verify {expected_name} contains the approved expected value"
     else:
         verification = f"Verify {expected_name} is accessible afterward"
-    return f"{before}. {verb} in {app}, window {window}. {verification}."
+    mode = " using accessibility only without pointer or keyboard events" if args.get("interactionMode") == "non_interrupting" else ""
+    return f"{before}. {verb} in {app}, window {window}{mode}. {verification}."
 
 def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
     if sys.platform != "darwin":
         raise RuntimeError("NATIVE_MACOS_REQUIRED")
-    if operation not in {"status", "apps", "observe", "action"}:
+    if operation not in {"status", "apps", "observe", "action", "browser"}:
         raise ValueError("Unsupported native computer operation")
     values = args or {}
     allowed = _mac_control_allowed_apps()
     bundle = values.get("app")
-    if operation != "status" and operation != "apps":
+    if operation == "browser":
+        from urllib.parse import urlsplit
+
+        if set(values) - {"url"} or not _SUPERVISOR_TASK_ID:
+            raise PermissionError("TASK_WORKSPACE_REQUIRED")
+        url = values.get("url", "about:blank")
+        parsed_url = urlsplit(url) if isinstance(url, str) else None
+        if (
+            parsed_url is None
+            or parsed_url.scheme not in {"http", "https"}
+            or not parsed_url.hostname
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+        ):
+            raise ValueError("BROWSER_URL_UNSUPPORTED")
+        workspace = TaskWorkspace(_SUPERVISOR_TASK_ID)
+        profile = workspace.ensure_browser_profile()
+    elif operation not in {"status", "apps"}:
         if not isinstance(bundle, str) or bundle not in allowed:
             raise PermissionError("APP_NOT_AUTHORIZED: configure this exact app bundle ID in THOZHA_MAC_CONTROL_ALLOWED_APPS")
+    if operation == "action" and values.get("interactionMode") == "non_interrupting":
+        if values.get("action") not in {"click", "launch"} or bundle not in _mac_control_background_apps():
+            raise PermissionError("BACKGROUND_AX_APP_NOT_AUTHORIZED")
+        if values.get("action") == "launch" and bundle not in _mac_control_background_app_paths():
+            raise PermissionError("BACKGROUND_APP_PATH_NOT_AUTHORIZED")
     node = shutil.which("node")
     if not node:
         raise RuntimeError("NODE_RUNTIME_MISSING: install Node.js 22 or newer")
@@ -160,11 +233,15 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
     child_env.update({
         "OPENCOMPUTER_NATIVE": str(helper),
         "OPENCOMPUTER_APPS": (
-            bundle if isinstance(bundle, str) else ",".join(sorted(allowed))
+            "agent-browser" if operation == "browser" else bundle if isinstance(bundle, str) else ",".join(sorted(allowed))
         ),
+        "OPENCOMPUTER_BACKGROUND_APPS": ",".join(sorted(_mac_control_background_apps())),
+        "OPENCOMPUTER_BACKGROUND_APP_PATHS": json.dumps(_mac_control_background_app_paths(), separators=(",", ":")),
         "OPENCOMPUTER_OVERLAY": "0",
         "OPENCOMPUTER_LOG": "0",
     })
+    if operation == "browser":
+        child_env["OPENCOMPUTER_AGENT_PROFILE"] = str(profile)
     request = {"operation": operation, "args": values, "nativePath": str(helper)}
     try:
         completed = subprocess.run(
@@ -196,6 +273,16 @@ def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool
         return False
     store = _supervisor_store()
     payload: dict[str, Any] = {"operation": tool, "app": app[:255]}
+    if task_id:
+        workspace = TaskWorkspace(task_id)
+        payload["task_workspace_id"] = workspace.workspace_id
+        window_title = (details or {}).get("window_title") or (details or {}).get("windowTitle")
+        if app == "agent-browser":
+            payload["browser_session_id"] = workspace.browser_session_id
+        elif app and tool == "desktop_action":
+            payload["desktop_session_id"] = workspace.native_session_id(
+                app, window_title if isinstance(window_title, str) else None
+            )
     if success is not None:
         payload["success"] = bool(success)
     if error_code:
@@ -492,13 +579,14 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an allowlisted app or perform one bounded accessibility click, text entry, or safe key press. Control actions require an exact window, unique selector, matching precondition, and verifiable postcondition. Every action requires one exact Thozha Supervisor approval.",
+            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires one exact Thozha Supervisor approval. interactionMode=non_interrupting supports only a direct accessibility button press in a separately allowlisted background app; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
                 "app": {"type": "string", "maxLength": 255},
                 "pid": {"type": "integer", "minimum": 1},
                 "action": {"type": "string", "enum": ["launch", "click", "type_text", "press_key"]},
+                "interactionMode": {"type": "string", "enum": ["foreground", "non_interrupting"]},
                 "selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
                 "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
@@ -519,7 +607,7 @@ def tool_list():
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
     if MODE in {"control", "workspace"}:
-        common.append({"name":"open_browser_workspace","description":"Open a separate Chrome profile only after the exact URL receives supervisor approval.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"additionalProperties":False}})
+        common.append({"name":"open_browser_workspace","description":"Open the task-scoped OpenComputer Chrome profile only after the exact credential-free http(s) URL receives Supervisor approval; this does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
     if not open_app_mcp_enabled():
         common = [tool for tool in common if tool.get("name") != "open_app"]
     return common
@@ -606,18 +694,28 @@ def call_tool(name,args):
             return text_result("The consumed Supervisor approval did not match this exact desktop operation; nothing was dispatched.", True)
         app = args.get("app")
         action = args.get("action")
-        if not _record_desktop_event("dispatch_started", tool=name, app=app, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action}):
+        interaction_mode = args.get("interactionMode", "foreground")
+        event_scope = {
+            "approval_id": _SUPERVISOR_APPROVAL_ID,
+            "action": action,
+            "interaction_mode": interaction_mode,
+            "window_title": args.get("windowTitle", ""),
+        }
+        if not _record_desktop_event("dispatch_started", tool=name, app=app, details=event_scope):
             return text_result("A supervisor task context is required for the native desktop audit trail.", True)
         try:
             result = _run_opencomputer("action", args)
             verified = bool(result.get("verified"))
-            _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action, "verified": verified, "control": result.get("control"), "precondition_evidence": result.get("preconditionEvidence"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
+            if interaction_mode == "non_interrupting":
+                verified = verified and bool(result.get("nonInterruptingVerified"))
+            event_scope.update({"verified": verified, "frontmost_unchanged": result.get("frontmostUnchanged"), "keyboard_focus_unchanged": result.get("keyboardFocusUnchanged"), "space_state_verified": result.get("spaceStateVerified", False), "input_channel": result.get("inputChannel")})
+            _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={**event_scope, "control": result.get("control"), "precondition_evidence": result.get("preconditionEvidence"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
             if not verified:
-                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
-            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
+                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
+            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
-            _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details={"approval_id": _SUPERVISOR_APPROVAL_ID, "action": action})
+            _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details=event_scope)
             return text_result(f"Native desktop action failed ({code}); no success is claimed. {exc}", True)
     target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
     if _SUPERVISOR_APPROVAL_CONSUMED:
@@ -682,13 +780,37 @@ def call_tool(name,args):
             error_code="" if r.returncode == 0 else "OPEN_COMMAND_FAILED",
         )
     elif name=="open_browser_workspace":
-        chrome=Path("/Applications/Google Chrome.app")
-        if not chrome.exists(): return text_result("Google Chrome was not found.",True)
-        url=str(args.get("url") or "about:blank")
-        if not (url.startswith("https://") or url.startswith("http://") or url=="about:blank"): return text_result("Only http(s) URLs or about:blank are allowed.",True)
-        profile=Path.home()/".openjarvis"/"browser-profile"; profile.mkdir(parents=True,exist_ok=True)
-        subprocess.Popen(["/usr/bin/open","-na",str(chrome),"--args",f"--user-data-dir={profile}","--new-window",url],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-        return text_result(f"Opened a separate Chrome profile for {url}.")
+        from urllib.parse import urlsplit
+
+        url = str(args.get("url") or "about:blank")
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return text_result("Only credential-free http(s) URLs or about:blank are allowed.", True)
+        if not _SUPERVISOR_TASK_ID:
+            return text_result("A Supervisor task is required for a task-scoped browser profile.", True)
+        workspace = TaskWorkspace(_SUPERVISOR_TASK_ID)
+        details = {
+            "browser_session_id": workspace.browser_session_id,
+            "task_workspace_id": workspace.workspace_id,
+        }
+        if not _record_desktop_event("browser_started", tool=name, app="agent-browser", details=details):
+            return text_result("A Supervisor task context is required for the browser audit trail.", True)
+        try:
+            result = _run_opencomputer("browser", {"url": url})
+        except Exception as exc:
+            _record_desktop_event("browser_failed", tool=name, app="agent-browser", success=False, error_code=str(exc).split(":", 1)[0], details=details)
+            return text_result(f"Task browser launch failed ({type(exc).__name__}); no success is claimed.", True)
+        frontmost_unchanged = result.get("frontmostBefore") == result.get("frontmostAfter") and not result.get("focusRestored")
+        details.update({"frontmost_unchanged": frontmost_unchanged, "focus_changed": bool(result.get("focusChanged")), "profile_is_task_scoped": True})
+        _record_desktop_event("browser_completed", tool=name, app="agent-browser", success=frontmost_unchanged, details=details)
+        if not frontmost_unchanged:
+            return text_result("Browser opened, but focus was not preserved; the action is recorded as non-interrupting failure.", True)
+        return text_result(json.dumps({"opened": True, **details}, ensure_ascii=False))
     else: return text_result(f"Unknown tool: {name}",True)
     warning=(r.stderr or "").strip()
     if r.returncode or "Accessibility privileges not enabled" in warning:
