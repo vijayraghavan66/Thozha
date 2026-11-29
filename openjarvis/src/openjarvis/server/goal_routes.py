@@ -103,51 +103,61 @@ def configure_goal_runtime(app: Any) -> None:
             else:
                 app.state.goal_engine = None
                 app.state.goal_scheduler_task = None
-                app.state.goal_stop_event = None
                 app.state.goal_runtime_unavailable_reason = (
                     getattr(app.state, "link_task_runner_unavailable_reason", None)
                     or "durable_link_runner_unavailable"
                 )
-                return
+                planner = None
+                executor = None
 
-        def verify_supervisor_approval(binding):
-            item = supervisor.approval(binding.approval_id)
-            if (
-                item is None
-                or item.get("task_id") != binding.supervisor_task_id
-                or item.get("args_digest") != binding.supervisor_args_digest
-            ):
-                return SupervisorApprovalOutcome.UNKNOWN
-            safe_args = item.get("safe_args")
-            if not _goal_action_args_match(safe_args, binding):
-                return SupervisorApprovalOutcome.UNKNOWN
-            return {
-                "CONSUMED": SupervisorApprovalOutcome.CONSUMED,
-                "REJECTED": SupervisorApprovalOutcome.REJECTED,
-                "EXPIRED": SupervisorApprovalOutcome.EXPIRED,
-                "PENDING": SupervisorApprovalOutcome.PENDING,
-                "APPROVED": SupervisorApprovalOutcome.PENDING,
-            }.get(str(item.get("status", "")), SupervisorApprovalOutcome.UNKNOWN)
+        engine = None
+        if planner is not None and executor is not None:
+            def verify_supervisor_approval(binding):
+                item = supervisor.approval(binding.approval_id)
+                if (
+                    item is None
+                    or item.get("task_id") != binding.supervisor_task_id
+                    or item.get("args_digest") != binding.supervisor_args_digest
+                ):
+                    return SupervisorApprovalOutcome.UNKNOWN
+                safe_args = item.get("safe_args")
+                if not _goal_action_args_match(safe_args, binding):
+                    return SupervisorApprovalOutcome.UNKNOWN
+                return {
+                    "CONSUMED": SupervisorApprovalOutcome.CONSUMED,
+                    "REJECTED": SupervisorApprovalOutcome.REJECTED,
+                    "EXPIRED": SupervisorApprovalOutcome.EXPIRED,
+                    "PENDING": SupervisorApprovalOutcome.PENDING,
+                    "APPROVED": SupervisorApprovalOutcome.PENDING,
+                }.get(str(item.get("status", "")), SupervisorApprovalOutcome.UNKNOWN)
 
-        engine = GoalEngine(
-            store,
-            planner=planner,
-            executor=executor,
-            worker_id="goal-scheduler",
-            approval_verifier=verify_supervisor_approval,
-        )
+            engine = GoalEngine(
+                store,
+                planner=planner,
+                executor=executor,
+                worker_id="goal-scheduler",
+                approval_verifier=verify_supervisor_approval,
+            )
         stop_event = asyncio.Event()
         app.state.goal_engine = engine
         app.state.goal_stop_event = stop_event
-        _reconcile_consumed_approvals(app, store, engine, supervisor)
-        app.state.goal_scheduler_task = asyncio.create_task(
-            engine.run_forever(stop_event), name="thozha-goal-scheduler",
+        app.state.goal_scheduler_task = (
+            asyncio.create_task(engine.run_forever(stop_event), name="thozha-goal-scheduler")
+            if engine is not None else None
         )
+        if engine is not None:
+            _reconcile_consumed_approvals(app, store, engine, supervisor)
 
         async def reap_goal_approvals() -> None:
             while not stop_event.is_set():
                 try:
-                    await asyncio.to_thread(_reconcile_consumed_approvals, app, store, engine, supervisor)
+                    expired_ids = await asyncio.to_thread(store.expire_pending_approvals, limit=1000)
+                    for approval_id in expired_ids:
+                        item = supervisor.approval(approval_id)
+                        if item is not None and item.get("status") in {"PENDING", "APPROVED"}:
+                            supervisor.expire_approval(approval_id, reason="goal approval expired")
+                    if engine is not None:
+                        await asyncio.to_thread(_reconcile_consumed_approvals, app, store, engine, supervisor)
                 except Exception as exc:
                     logger.warning("Goal approval reconciliation failed (%s)", type(exc).__name__)
                 try:
@@ -158,7 +168,8 @@ def configure_goal_runtime(app: Any) -> None:
         app.state.goal_approval_reaper_task = asyncio.create_task(
             reap_goal_approvals(), name="thozha-goal-approval-recovery",
         )
-        app.state.goal_runtime_unavailable_reason = None
+        if engine is not None:
+            app.state.goal_runtime_unavailable_reason = None
 
     @app.on_event("shutdown")
     async def _stop_goal_runtime() -> None:

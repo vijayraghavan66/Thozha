@@ -18,4 +18,12 @@ class GoalFailurePresentationTest {
     fun preservesSafeServerRejection() {
         assertEquals("Approval expired.", goalFailureMessage(ApiException("Approval expired.", 409)))
     }
+
+    @Test
+    fun explainsWhenThePairedServerDoesNotExposeGoalRoutes() {
+        assertEquals(
+            "Goals are unavailable on this Mac server version. Update the Mac server, then retry.",
+            goalFailureMessage(ApiException("Not Found", 404)),
+        )
+    }
 }

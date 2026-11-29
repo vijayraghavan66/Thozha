@@ -421,23 +421,23 @@ class GoalStore:
             evidence=_parse_json(row["evidence_json"], default={}),
         ) for row in rows]
 
-    def claim_due(self, worker_id: str, *, now: datetime | None = None, lease_seconds: int | None = None, limit: int = 1) -> list[GoalLease]:
-        if not isinstance(worker_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", worker_id):
-            raise GoalValidationError("worker_id is invalid")
-        if (lease_seconds is not None and not 1 <= lease_seconds <= 600) or not 1 <= limit <= 50:
-            raise GoalValidationError("lease_seconds or claim limit is out of range")
+    def expire_pending_approvals(self, *, now: datetime | None = None, limit: int = 100) -> list[str]:
+        """Persist approval/deadline expiry even if no client polls the goal API."""
+        if not 1 <= limit <= 1000:
+            raise GoalValidationError("approval expiry sweep limit is invalid")
         now = normalize_datetime(now or utc_now(), "now")
         now_text = datetime_text(now)
-        leases: list[GoalLease] = []
         with self._tx() as db:
-            expired_approvals = db.execute(
-                "SELECT b.*,g.status AS goal_status,g.deadline_at,g.checkpoint_version "
-                "FROM goal_approval_bindings b JOIN goals g ON g.goal_id=b.goal_id "
-                "WHERE b.status='pending' AND (b.expires_at<=? OR g.deadline_at<=?)",
-                (now_text, now_text),
+            rows = db.execute(
+                "SELECT b.*,g.deadline_at,g.checkpoint_version FROM goal_approval_bindings b "
+                "JOIN goals g ON g.goal_id=b.goal_id WHERE b.status='pending' "
+                "AND (b.expires_at<=? OR g.deadline_at<=?) ORDER BY b.expires_at LIMIT ?",
+                (now_text, now_text, limit),
             ).fetchall()
-            for binding in expired_approvals:
-                goal_expired = normalize_datetime(binding["deadline_at"], "deadline_at") <= now
+            expired: list[str] = []
+            for binding in rows:
+                goal_deadline = normalize_datetime(binding["deadline_at"], "deadline_at")
+                goal_expired = goal_deadline <= now
                 status = GoalStatus.EXPIRED if goal_expired else GoalStatus.ACTIVE
                 event_type = GoalEventType.EXPIRED if goal_expired else GoalEventType.APPROVAL_EXPIRED
                 summary = (
@@ -454,7 +454,7 @@ class GoalStore:
                     (now_text, binding["run_key"]),
                 )
                 db.execute(
-                    "UPDATE goals SET status=?,step_index=step_index+1,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,last_error_code='APPROVAL_EXPIRED',updated_at=?,completed_at=? WHERE goal_id=?",
+                    "UPDATE goals SET status=?,attempts_used=0,step_index=step_index+1,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,last_error_code='APPROVAL_EXPIRED',updated_at=?,completed_at=? WHERE goal_id=?",
                     (status.value, None if goal_expired else now_text, now_text, now_text if goal_expired else None, binding["goal_id"]),
                 )
                 self._append_event(
@@ -464,6 +464,63 @@ class GoalStore:
                     evidence={"approval_id": binding["approval_id"], "digest": binding["action_digest"]},
                     dedupe_key=f"approval-expiry:{binding['approval_id']}",
                 )
+                expired.append(str(binding["approval_id"]))
+            return expired
+
+    @staticmethod
+    def _expire_pending_approvals_tx(
+        db: sqlite3.Connection, *, now: datetime, limit: int,
+    ) -> list[str]:
+        """Transaction-local expiry used by the scheduler due scan."""
+        now_text = datetime_text(now)
+        rows = db.execute(
+            "SELECT b.*,g.deadline_at,g.checkpoint_version FROM goal_approval_bindings b "
+            "JOIN goals g ON g.goal_id=b.goal_id WHERE b.status='pending' "
+            "AND (b.expires_at<=? OR g.deadline_at<=?) ORDER BY b.expires_at LIMIT ?",
+            (now_text, now_text, limit),
+        ).fetchall()
+        expired: list[str] = []
+        for binding in rows:
+            goal_expired = normalize_datetime(binding["deadline_at"], "deadline_at") <= now
+            status = GoalStatus.EXPIRED if goal_expired else GoalStatus.ACTIVE
+            event_type = GoalEventType.EXPIRED if goal_expired else GoalEventType.APPROVAL_EXPIRED
+            summary = (
+                "Goal deadline expired while waiting for approval."
+                if goal_expired
+                else "Supervisor approval expired; the goal will revalidate before continuing."
+            )
+            db.execute(
+                "UPDATE goal_approval_bindings SET status='expired',resolved_at=? WHERE approval_id=? AND status='pending'",
+                (now_text, binding["approval_id"]),
+            )
+            db.execute(
+                "UPDATE goal_step_runs SET status='expired',finished_at=?,error_code='APPROVAL_EXPIRED' WHERE run_key=? AND status='waiting_approval'",
+                (now_text, binding["run_key"]),
+            )
+            db.execute(
+                "UPDATE goals SET status=?,attempts_used=0,step_index=step_index+1,next_wake_at=?,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,last_error_code='APPROVAL_EXPIRED',updated_at=?,completed_at=? WHERE goal_id=?",
+                (status.value, None if goal_expired else now_text, now_text, now_text if goal_expired else None, binding["goal_id"]),
+            )
+            GoalStore._append_event(
+                db, goal_id=binding["goal_id"], owner_actor=binding["owner_actor"],
+                event_type=event_type, at=now, summary=summary,
+                checkpoint_version=int(binding["checkpoint_version"]),
+                evidence={"approval_id": binding["approval_id"], "digest": binding["action_digest"]},
+                dedupe_key=f"approval-expiry:{binding['approval_id']}",
+            )
+            expired.append(str(binding["approval_id"]))
+        return expired
+
+    def claim_due(self, worker_id: str, *, now: datetime | None = None, lease_seconds: int | None = None, limit: int = 1) -> list[GoalLease]:
+        if not isinstance(worker_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", worker_id):
+            raise GoalValidationError("worker_id is invalid")
+        if (lease_seconds is not None and not 1 <= lease_seconds <= 600) or not 1 <= limit <= 50:
+            raise GoalValidationError("lease_seconds or claim limit is out of range")
+        now = normalize_datetime(now or utc_now(), "now")
+        now_text = datetime_text(now)
+        leases: list[GoalLease] = []
+        with self._tx() as db:
+            self._expire_pending_approvals_tx(db, now=now, limit=1000)
             # Recover expired leases before the due scan. A possibly-dispatched
             # supervisor action stops for owner review; safe reads reuse their
             # persisted idempotency key on the next claim.

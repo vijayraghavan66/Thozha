@@ -805,16 +805,11 @@ class AdvancedActivity : ComponentActivity() {
                 ).apply { setPadding(0, dp(6), 0, dp(6)) })
                 if (!profile.active) {
                     addView(actionButton("Switch to ${profile.label}", R.color.muted, secondary = true) {
-                        runCatching { store.activateServerProfile(profile.fingerprint) }
-                            .onSuccess {
-                                statusMessage = "Switched to the saved Mac profile. Its token and certificate pins were restored."
-                                errorMessage = ""
-                            }
-                            .onFailure {
-                                statusMessage = ""
-                                errorMessage = "The saved server profile could not be activated safely."
-                            }
-                        render()
+                        runRequest("Switching saved Mac profile…", { store.activateServerProfile(profile.fingerprint) }) {
+                            statusMessage = "Switched to the saved Mac profile. Its token and certificate pins were restored."
+                            errorMessage = ""
+                            render()
+                        }
                     })
                 }
             }
@@ -1598,7 +1593,12 @@ class AdvancedActivity : ComponentActivity() {
                         if (requestScreen == Screen.DEVICE) {
                             errorMessage = "The Mac rejected this local pairing request (HTTP 401). No automatic retry was sent."
                         } else {
-                            store.clearPairing()
+                            // Profile mutation can wait for a request's atomic connect/write
+                            // boundary. Keep that wait off the UI thread.
+                            worker.execute {
+                                runCatching { store.clearPairing() }
+                                    .onFailure { android.util.Log.w("JarvisPairing", "event=clear_rejected_profile_failed type=${it.javaClass.simpleName}") }
+                            }
                             errorMessage = "The Mac rejected this device token (HTTP 401). Pair this phone again."
                         }
                     } else if (requestScreen == Screen.DEVICE && requestPairingStatus is PairingStatus.Approved) {

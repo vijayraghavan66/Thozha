@@ -2673,6 +2673,8 @@ async def _decide_approval_for_actor(
         if goal_binding is not None:
             owner_actor = str(goal_binding["owner_actor"])
             owner_device_id = owner_actor.removeprefix("device:")
+            if goal_binding["status"] != "pending":
+                raise HTTPException(status_code=409, detail="Goal approval is no longer active")
             if (
                 not actor.startswith("device:")
                 or actor != owner_actor

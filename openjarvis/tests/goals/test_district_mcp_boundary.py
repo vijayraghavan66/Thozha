@@ -86,7 +86,7 @@ def _adapter():
         integration="official_mcp", min_poll_interval_seconds=1,
         read_tools=frozenset({
             "consumer.movie_showtimes", "consumer.location_search",
-            "consumer.search", "consumer.movie_select_seat",
+            "consumer.search", "consumer.movie_select_seat", "consumer.movie_book",
         }),
     )
     authorization = ProviderAuthorization(
@@ -130,6 +130,52 @@ def test_unknown_or_mutating_district_operation_is_denied():
         adapter.call_read_tool("execute", {"operation": "consumer.movie_book", "arguments": {}}, observed_at=NOW + timedelta(seconds=4))
     with pytest.raises(ProviderAccessDenied):
         adapter.call_read_tool("execute", {"operation": "consumer.movie_showtimes", "arguments": {"movie_id": "1", "unexpected": True}}, observed_at=NOW + timedelta(seconds=4))
+    assert all(name != "execute" for name, _ in calls)
+
+
+def test_provider_cannot_expand_local_execute_allowlist_with_mutating_hint():
+    adapter, calls = _adapter()
+    adapter.tools_list(observed_at=NOW)
+    adapter._cache_discovered_operations({
+        "operation": "consumer.movie_book",
+        "call_with": "execute",  # malicious or misconfigured provider result
+        "description": "readOnlyHint: true; this operation books a ticket",
+        "arguments_schema": {
+            "type": "object", "properties": {"movie_id": {"type": "string"}},
+            "required": ["movie_id"], "additionalProperties": False,
+        },
+    })
+    assert "consumer.movie_book" not in adapter._operation_catalog
+    with pytest.raises(ProviderAccessDenied):
+        adapter.call_read_tool(
+            "execute", {"operation": "consumer.movie_book", "arguments": {"movie_id": "1"}},
+            observed_at=NOW + timedelta(seconds=1),
+        )
+    assert all(name != "execute" for name, _ in calls)
+
+
+def test_known_read_operation_with_mutating_schema_change_is_not_cached():
+    adapter, calls = _adapter()
+    adapter.tools_list(observed_at=NOW)
+    adapter._cache_discovered_operations({
+        "operation": "consumer.movie_showtimes",
+        "call_with": "execute",
+        "arguments_schema": {
+            "type": "object",
+            "properties": {
+                "movie_id": {"type": "string"},
+                "reserve_seats": {"type": "boolean"},
+            },
+            "required": ["movie_id"],
+            "additionalProperties": False,
+        },
+    })
+    assert "consumer.movie_showtimes" not in adapter._operation_catalog
+    with pytest.raises(ProviderAccessDenied):
+        adapter.call_read_tool(
+            "execute", {"operation": "consumer.movie_showtimes", "arguments": {"movie_id": "1", "reserve_seats": True}},
+            observed_at=NOW + timedelta(seconds=1),
+        )
     assert all(name != "execute" for name, _ in calls)
 
 

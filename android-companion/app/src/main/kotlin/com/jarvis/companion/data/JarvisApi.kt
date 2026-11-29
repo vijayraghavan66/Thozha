@@ -907,14 +907,24 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         traceId: String? = null,
     ): JSONObject {
         val requestStartedNs = System.nanoTime()
+        val requestProfile = if (!token.isNullOrBlank()) {
+            secureStore.requestProfileSnapshot()
+                ?: throw ApiException("The active Mac pairing is incomplete. Reconnect to the selected server.")
+        } else null
+        val alternateUsbBase = if (BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB) {
+            USB_REVERSE_API_BASE_URL
+        } else null
+        if (requestProfile != null && !requestProfile.matchesRequest(base, token.orEmpty(), alternateUsbBase)) {
+            throw ApiException("The active Mac profile changed before this request started. Retry on the selected server.")
+        }
         val baseHost = runCatching { URI(base).host.orEmpty() }.getOrDefault("")
         val baseIsLoopback = isLoopbackHost(baseHost)
         val usbLoopbackSelected = BuildConfig.DEBUG && localGatewayPin == null &&
             LinkSettings(context).mode == LinkMode.LOCAL_USB &&
             baseIsLoopback &&
             loopbackEndpointReachable(base)
-        val wifiPin = localGatewayPin ?: if (allowLocalWifi && !token.isNullOrBlank() && !usbLoopbackSelected) {
-            runCatching { secureStore.localGatewayPin() }.getOrNull()
+        val wifiPin = localGatewayPin ?: if (allowLocalWifi && requestProfile != null && !usbLoopbackSelected) {
+            requestProfile.localGatewayPin
         } else null
         if (wifiPin != null && !LocalGatewayDiscovery.localNetworkPermissionGranted(context)) {
             throw ApiException("Allow local network access for Thozha, then scan the Mac QR again.")
@@ -971,7 +981,8 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
-            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (requestProfile != null) setRequestProperty("Authorization", "Bearer ${requestProfile.bearerToken}")
+            else if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
         }
         if (wifiPin != null && wifiEndpoint != null) {
             val tls = connection as? javax.net.ssl.HttpsURLConnection
@@ -981,14 +992,28 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             wifiPhase = "tls_configured"
         }
         try {
-            if (body != null) {
-                wifiPhase = "write_body"
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val startNetworkRequest = {
+                connection.connect()
+                if (body != null) {
+                    wifiPhase = "write_body"
+                    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            if (requestProfile != null) {
+                // Active-profile mutations share this lock. A stale DNS/TLS preparation cannot
+                // send after profile activation; once connect/write starts, this immutable request
+                // remains bound to exactly one host, bearer and certificate pin.
+                secureStore.withCurrentRequestProfile(requestProfile, startNetworkRequest)
+            } else {
+                startNetworkRequest()
             }
             wifiPhase = "response"
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (requestProfile != null && !secureStore.isCurrentProfileGeneration(requestProfile.generation)) {
+                throw ApiException("The active Mac profile changed during this request. The old server response was discarded.")
+            }
             if (traceId != null && traceId.matches(Regex("[0-9a-f]{12}"))) {
                 val serverTrace = connection.getHeaderField("X-Jarvis-Trace-ID")
                 if (serverTrace == traceId) {
@@ -1007,14 +1032,20 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                     )
                 }
             }
-            if (status in 300..399) throw ApiException("The server redirected this request. Check the private HTTPS URL.", status)
+            if (status in 300..399) {
+                val redirect = ApiException("The server redirected this request. Check the private HTTPS URL.", status)
+                if (requestProfile != null) secureStore.withCurrentRequestProfile(requestProfile) { throw redirect }
+                throw redirect
+            }
             if (status !in 200..299) {
                 val message = runCatching {
                     JSONObject(text).optString("detail", JSONObject(text).optString("error", "HTTP $status"))
                         .replace(Regex("[\\u0000-\\u001f]"), " ")
                         .take(240)
                 }.getOrDefault("HTTP $status")
-                throw ApiException(message, status)
+                val serverError = ApiException(message, status)
+                if (requestProfile != null) secureStore.withCurrentRequestProfile(requestProfile) { throw serverError }
+                throw serverError
             }
             if (allowLocalWifi && !token.isNullOrBlank()) {
                 val transport = when {
@@ -1022,15 +1053,20 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                     isLoopbackHost(runCatching { URI(base).host.orEmpty() }.getOrDefault("")) -> "usb"
                     else -> "tailscale"
                 }
-                secureStore.recordMacConnection(transport)
+                if (requestProfile != null) {
+                    secureStore.withCurrentRequestProfile(requestProfile) { secureStore.recordMacConnection(transport) }
+                } else secureStore.recordMacConnection(transport)
                 if (BuildConfig.DEBUG) {
                     val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedNs)
                     Log.i("JarvisWifi", "request_success route=$transport status=$status elapsed_ms=$elapsedMs")
                 }
             }
-            return if (text.isBlank()) JSONObject() else JSONObject(text)
+            val parsed = if (text.isBlank()) JSONObject() else JSONObject(text)
+            return if (requestProfile != null) secureStore.withCurrentRequestProfile(requestProfile) { parsed } else parsed
         } catch (e: ApiException) {
             throw e
+        } catch (e: SecureStore.StaleRequestProfileException) {
+            throw ApiException("The active Mac profile changed before this request started. Retry on the selected server.")
         } catch (e: Exception) {
             if (BuildConfig.DEBUG && wifiEndpoint != null) {
                 val chain = generateSequence(e as Throwable?) { it.cause }.take(5).toList()

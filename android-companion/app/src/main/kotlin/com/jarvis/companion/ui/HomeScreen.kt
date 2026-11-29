@@ -63,6 +63,7 @@ import com.jarvis.companion.voice.VoiceControllerError
 import com.jarvis.companion.voice.VoiceControllerState
 import com.jarvis.companion.voice.VoiceRecognitionProvider
 import com.jarvis.companion.presentation.ConversationPresentation
+import com.jarvis.companion.presentation.ChatMarkdownPresentation
 import com.jarvis.companion.presentation.MacLinkPresentation
 import com.jarvis.companion.presentation.Speaker
 import com.jarvis.companion.presentation.TaskTone
@@ -279,7 +280,7 @@ private fun MessageRow(item: ConversationItem, assistantName: String, onSpeak: (
                 SectionLabel(assistantName, Modifier.padding(bottom = 6.dp))
                 SelectionContainer {
                     BasicText(
-                        item.text.ifBlank { "No text was returned for this request." },
+                        ChatMarkdownPresentation.render(item.text.ifBlank { "No text was returned for this request." }),
                         style = JarvisType.Body.copy(color = if (item.text.isBlank()) JarvisColor.TextMuted else JarvisColor.Text),
                     )
                 }

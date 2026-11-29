@@ -234,8 +234,15 @@ class TelegramActivity : Activity() {
     // --- actions ------------------------------------------------------------------
 
     private fun saveCredentials() {
-        if (!store.save(apiIdField.text.toString(), apiHashField.text.toString())) {
+        val rawId = apiIdField.text.toString()
+        val rawHash = apiHashField.text.toString()
+        if (ApiCredentials.parse(rawId, rawHash) == null) {
             formNotice = "API ID must be a number and the API hash 32 hexadecimal characters."
+            render()
+            return
+        }
+        if (!store.save(rawId, rawHash)) {
+            formNotice = "Credentials could not be saved securely. Your existing Telegram setup was left unchanged."
             render()
             return
         }
@@ -246,12 +253,17 @@ class TelegramActivity : Activity() {
     }
 
     private fun forget() {
+        if (!store.clear()) {
+            formNotice = "Telegram credentials could not be cleared. The existing session was left unchanged."
+            render()
+            return
+        }
         TelegramSession.controller?.stop()
         TelegramSession.controller = null
-        store.clear()
-        java.io.File(filesDir, "tdlib").deleteRecursively()  // removes the TDLib session and database
+        val tdlibDeleted = java.io.File(filesDir, "tdlib").deleteRecursively()  // removes the TDLib session and database
         credentials = null
         snapshot = null
+        formNotice = if (tdlibDeleted) null else "Telegram credentials were cleared, but the local TDLib files could not be removed."
         render()
     }
 

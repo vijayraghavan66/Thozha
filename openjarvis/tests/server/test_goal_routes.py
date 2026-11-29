@@ -470,6 +470,93 @@ def test_expired_supervisor_approval_reconciles_without_dispatch(tmp_path, monke
         store.close()
 
 
+def test_expired_goal_approval_is_reaped_without_any_client_resolve_poll(tmp_path, monkeypatch):
+    app, supervisor, token, _, device_id, ledger, _ = _fixture_app(tmp_path, monkeypatch)
+    # Deliberately disable the worker callback: expiry still must be reaped by
+    # the application startup/recovery task, not by POST /resolve or a worker.
+    app.state.goal_planner = None
+    app.state.goal_executor = None
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 23458)) as client:
+            assert app.state.goal_engine is None
+            assert client.post(
+                "/v1/jarvis/goals",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "idempotency_key": "fixture-no-engine-goal-0001",
+                    "title": "Expire approval safely",
+                    "objective": "Wait for a non-executed fixture approval.",
+                    "deadline_at": (utc_now() + timedelta(minutes=10)).isoformat(),
+                },
+            ).status_code == 503
+
+            now = utc_now()
+            owner = f"device:{device_id}"
+            goal, _ = app.state.goal_store.create_goal(
+                GoalCreate(
+                    owner_actor=owner,
+                    idempotency_key="fixture-expiry-store-0001",
+                    title="Expire approval safely",
+                    objective="Wait for a non-executed fixture approval.",
+                    deadline_at=now + timedelta(minutes=10),
+                    next_wake_at=now,
+                ),
+                now=now,
+            )
+            task_id = supervisor.create_task(
+                "Expiry-only fixture task",
+                metadata={"source": "agent_chat", "owner_actor": owner, "goal_id": goal.goal_id},
+            )
+            provider_digest = _digest(owner, goal.goal_id)
+            run_key = _run_key(goal.goal_id, goal.checkpoint_version, goal.step_index)
+            operation = "fixture_goal_action"
+            target = f"fixture:{goal.goal_id}"
+            arguments = {
+                "goal_action": {
+                    "goal_id": goal.goal_id, "owner_actor": owner, "run_key": run_key,
+                    "action_digest": provider_digest, "operation": operation,
+                    "action_kind": "supervisor_action",
+                },
+                "fixture_value": "never-dispatched",
+            }
+            approval_id, supervisor_digest = supervisor.create_approval(
+                task_id, operation, target, arguments, "Expire without executing.", ttl_seconds=1,
+            )
+            plan = GoalStepPlan(
+                "fixture.expiring_action", GoalActionKind.SUPERVISOR_ACTION,
+                "Wait for an expiring approval", 20, provider_digest,
+            )
+            lease = app.state.goal_store.claim_due("expiry-test", now=now)[0]
+            actual_run_key = app.state.goal_store.prepare_step(lease, plan, now=now)
+            assert actual_run_key == run_key
+            approval = supervisor.approval(approval_id)
+            waiting = app.state.goal_store.finish_step(
+                lease, plan, run_key,
+                GoalStepResult(
+                    GoalDisposition.WAITING_APPROVAL,
+                    "Waiting for the fixture approval.",
+                    approval_id=approval_id,
+                    supervisor_task_id=task_id,
+                    supervisor_args_digest=supervisor_digest,
+                    approval_expires_at=approval["expires_at"],
+                ),
+                now=now,
+            )
+            assert waiting.status.value == "waiting_approval"
+
+            # No GET /resolve, approval decision, or other client poll occurs.
+            time.sleep(6)
+            recovered = app.state.goal_store.get_goal(goal.goal_id, owner)
+            assert recovered.status.value != "waiting_approval"
+            assert app.state.goal_store._db.execute(
+                "SELECT status FROM goal_approval_bindings WHERE approval_id=?", (approval_id,),
+            ).fetchone()["status"] == "expired"
+            assert supervisor.approval(approval_id)["status"] == "EXPIRED"
+            assert ledger == []
+    finally:
+        supervisor.close()
+
+
 def test_default_goal_adapter_queues_link_once_and_projects_actual_result(tmp_path):
     owner = "device:" + "a" * 32
     supervisor = SupervisorStore(str(tmp_path / "supervisor.db"))

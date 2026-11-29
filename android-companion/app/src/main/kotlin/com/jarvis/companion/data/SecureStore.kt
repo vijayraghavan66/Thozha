@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.Closeable
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.Signature
@@ -20,16 +21,125 @@ import java.util.UUID
 class SecureStore(context: Context) {
     private val prefs = context.getSharedPreferences("jarvis_companion", Context.MODE_PRIVATE)
 
+    internal interface ProfileChangeObserver {
+        fun beforeProfileChange()
+        fun afterProfileChange(generation: Long)
+    }
+
+    internal class RequestProfileSnapshot internal constructor(
+        val generation: Long,
+        val baseUrl: String,
+        val deviceId: String,
+        internal val bearerToken: String,
+        val serverFingerprint: String?,
+        val localGatewayPin: LocalGatewayPin?,
+    ) {
+        internal fun matchesRequest(base: String, token: String, allowedAlternateBase: String? = null): Boolean {
+            val normalizedBase = base.trim().trimEnd('/')
+            val baseMatches = normalizedBase == baseUrl ||
+                (!allowedAlternateBase.isNullOrBlank() && normalizedBase == allowedAlternateBase.trim().trimEnd('/'))
+            return baseMatches && MessageDigest.isEqual(
+                bearerToken.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        override fun toString(): String = "RequestProfileSnapshot(generation=$generation, deviceId=$deviceId, baseUrl=$baseUrl, bearerToken=[REDACTED])"
+    }
+
+    /** Capture token, identity, host and TLS pin as one immutable profile version. */
+    internal fun requestProfileSnapshot(): RequestProfileSnapshot? = synchronized(PROFILE_LOCK) {
+        requestProfileSnapshotLocked()
+    }
+
+    /** Serialize the first network send against active-profile changes and fail closed if it went stale. */
+    internal fun <T> withCurrentRequestProfile(snapshot: RequestProfileSnapshot, startRequest: () -> T): T =
+        synchronized(PROFILE_LOCK) {
+            val current = requestProfileSnapshotLocked()
+            if (!sameRequestProfile(snapshot, current)) {
+                throw StaleRequestProfileException()
+            }
+            startRequest()
+        }
+
+    internal fun <T> withCurrentProfileGeneration(generation: Long, operation: () -> T): T =
+        synchronized(PROFILE_LOCK) {
+            executeForProfileGeneration(generation, prefs.getLong(KEY_PROFILE_GENERATION, 0L), operation)
+        }
+
+    internal fun isCurrentProfileGeneration(generation: Long): Boolean = synchronized(PROFILE_LOCK) {
+        prefs.getLong(KEY_PROFILE_GENERATION, 0L) == generation
+    }
+
+    internal class StaleRequestProfileException : SecurityException("The active Mac profile changed before request start.")
+
+    private fun requestProfileSnapshotLocked(): RequestProfileSnapshot? {
+        val currentToken = token()?.takeIf { it.isNotBlank() } ?: return null
+        val currentDevice = deviceId().takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: return null
+        val currentBase = baseUrl().trim().trimEnd('/').takeIf { it.isNotBlank() } ?: return null
+        val fingerprint = pinnedServerIdentity()?.fingerprint
+        val gatewayPin = localGatewayPin()
+        return RequestProfileSnapshot(
+            generation = prefs.getLong(KEY_PROFILE_GENERATION, 0L),
+            baseUrl = currentBase,
+            deviceId = currentDevice,
+            bearerToken = currentToken,
+            serverFingerprint = fingerprint,
+            localGatewayPin = gatewayPin,
+        )
+    }
+
+    private fun sameRequestProfile(a: RequestProfileSnapshot, b: RequestProfileSnapshot?): Boolean =
+        b != null && a.generation == b.generation && a.baseUrl == b.baseUrl && a.deviceId == b.deviceId &&
+            a.serverFingerprint == b.serverFingerprint && a.localGatewayPin == b.localGatewayPin &&
+            MessageDigest.isEqual(a.bearerToken.toByteArray(Charsets.UTF_8), b.bearerToken.toByteArray(Charsets.UTF_8))
+
+    private fun bumpProfileGeneration(edit: android.content.SharedPreferences.Editor) {
+        edit.putLong(KEY_PROFILE_GENERATION, prefs.getLong(KEY_PROFILE_GENERATION, 0L) + 1L)
+    }
+
+    internal fun observeProfileChanges(observer: ProfileChangeObserver): Closeable {
+        PROFILE_CHANGE_OBSERVERS.add(observer)
+        return Closeable { PROFILE_CHANGE_OBSERVERS.remove(observer) }
+    }
+
+    private fun notifyBeforeProfileChange() {
+        // Any active transport must close before credentials/host/pins change. Abort the mutation
+        // if an observer cannot perform its synchronous teardown.
+        var failed = false
+        PROFILE_CHANGE_OBSERVERS.forEach { observer ->
+            runCatching { observer.beforeProfileChange() }.onFailure { failed = true }
+        }
+        if (failed) {
+            val currentGeneration = prefs.getLong(KEY_PROFILE_GENERATION, 0L)
+            PROFILE_CHANGE_OBSERVERS.forEach { observer ->
+                runCatching { observer.afterProfileChange(currentGeneration) }
+            }
+            throw SecurityException("The previous Mac connection could not be closed safely; the active profile was not changed.")
+        }
+    }
+
+    private fun notifyAfterProfileChange() {
+        val generation = prefs.getLong(KEY_PROFILE_GENERATION, 0L)
+        PROFILE_CHANGE_OBSERVERS.forEach { observer -> runCatching { observer.afterProfileChange(generation) } }
+    }
+
     fun baseUrl(): String = prefs.getString(KEY_BASE_URL, "") ?: ""
     fun setBaseUrl(value: String) {
         val normalized = value.trim().trimEnd('/')
-        val old = baseUrl()
-        val edit = prefs.edit().putString(KEY_BASE_URL, normalized)
-        // Never send an existing device token to a newly selected private host.
-        if (old != normalized) {
-            edit.remove(KEY_DEVICE_ID).remove(KEY_TOKEN_IV).remove(KEY_TOKEN_CIPHER)
+        synchronized(PROFILE_LOCK) {
+            val old = baseUrl()
+            val edit = prefs.edit().putString(KEY_BASE_URL, normalized)
+            // Never send an existing device token to a newly selected private host.
+            if (old != normalized) {
+                notifyBeforeProfileChange()
+                edit.remove(KEY_DEVICE_ID).remove(KEY_TOKEN_IV).remove(KEY_TOKEN_CIPHER)
+                bumpProfileGeneration(edit)
+                edit.apply()
+                notifyAfterProfileChange()
+            } else {
+                edit.apply()
+            }
         }
-        edit.apply()
     }
     fun deviceId(): String = prefs.getString(KEY_DEVICE_ID, "") ?: ""
     fun lastMacConnection(): Pair<Long, String> =
@@ -50,11 +160,16 @@ class SecureStore(context: Context) {
     fun savePairing(deviceId: String, token: String) {
         require(token.isNotBlank())
         val (iv, encrypted) = encrypt(token)
-        prefs.edit()
-            .putString(KEY_DEVICE_ID, deviceId)
-            .putString(KEY_TOKEN_IV, encode(iv))
-            .putString(KEY_TOKEN_CIPHER, encode(encrypted))
-            .apply()
+        synchronized(PROFILE_LOCK) {
+            notifyBeforeProfileChange()
+            val edit = prefs.edit()
+                .putString(KEY_DEVICE_ID, deviceId)
+                .putString(KEY_TOKEN_IV, encode(iv))
+                .putString(KEY_TOKEN_CIPHER, encode(encrypted))
+            bumpProfileGeneration(edit)
+            edit.apply()
+            notifyAfterProfileChange()
+        }
     }
 
     /** Reject a full multi-server vault before the phone creates a one-time pairing claim. */
@@ -83,6 +198,7 @@ class SecureStore(context: Context) {
         baseUrl: String? = null,
         localGatewayPin: LocalGatewayPin? = null,
     ) {
+        synchronized(PROFILE_LOCK) {
         require(token.isNotBlank())
         val pin = validateServerIdentity(serverPublicKeyDer, serverFingerprint)
         val existing = pinnedServerIdentity()
@@ -132,7 +248,11 @@ class SecureStore(context: Context) {
         applyProfileFields(edit, newFields)
         edit.putString(KEY_SERVER_PROFILES, ServerProfileRecords.encode(profiles))
             .putString(KEY_ACTIVE_SERVER_PROFILE, pin.fingerprint)
+        notifyBeforeProfileChange()
+        bumpProfileGeneration(edit)
         edit.apply()
+        notifyAfterProfileChange()
+        }
     }
 
     /** Returns safe labels and public fingerprints; credentials and key material are never returned. */
@@ -161,6 +281,7 @@ class SecureStore(context: Context) {
 
     /** Switches only among previously paired servers whose credentials remain Keystore-encrypted. */
     fun activateServerProfile(fingerprint: String) {
+        synchronized(PROFILE_LOCK) {
         val targetId = ServerProfileRecords.id(fingerprint)
         val current = pinnedServerIdentity()
         if (current?.fingerprint == fingerprint) return
@@ -183,12 +304,16 @@ class SecureStore(context: Context) {
             target.fields[KEY_TOKEN_CIPHER].isNullOrBlank() ||
             target.fields[KEY_BASE_URL].isNullOrBlank()
         ) throw SecurityException("Saved server profile credentials are incomplete.")
+        notifyBeforeProfileChange()
         val edit = prefs.edit()
         PROFILE_FIELD_KEYS.forEach { edit.remove(it) }
         applyProfileFields(edit, target.fields)
         edit.putString(KEY_SERVER_PROFILES, ServerProfileRecords.encode(profiles))
             .putString(KEY_ACTIVE_SERVER_PROFILE, target.fingerprint)
-            .apply()
+        bumpProfileGeneration(edit)
+        edit.apply()
+        notifyAfterProfileChange()
+        }
     }
 
     private fun currentProfileFields(): Map<String, String> = PROFILE_FIELD_KEYS.mapNotNull { key ->
@@ -256,6 +381,7 @@ class SecureStore(context: Context) {
 
     /** Save only after the Mac identity signature has been verified over paired loopback. */
     internal fun saveLocalGatewayPin(pin: LocalGatewayPin) {
+        synchronized(PROFILE_LOCK) {
         if (token().isNullOrBlank() || pinnedServerIdentity() == null) {
             throw SecurityException("Pair this phone with the Mac before pinning its Wi-Fi gateway.")
         }
@@ -266,12 +392,18 @@ class SecureStore(context: Context) {
             // the new certificate fingerprint with the already-paired Mac signing key over USB.
             val record = listOfNotNull(pin.hostname, pin.port.toString(), pin.certificateSha256, pin.address).joinToString("\n")
             val (iv, ciphertext) = encrypt(record)
-            prefs.edit().putString(KEY_WIFI_PIN_IV, encode(iv)).putString(KEY_WIFI_PIN_CIPHER, encode(ciphertext)).apply()
+            notifyBeforeProfileChange()
+            val edit = prefs.edit().putString(KEY_WIFI_PIN_IV, encode(iv)).putString(KEY_WIFI_PIN_CIPHER, encode(ciphertext))
+            bumpProfileGeneration(edit)
+            edit.apply()
+            notifyAfterProfileChange()
+        }
         }
     }
 
     /** Stores the first pin only after the caller has authenticated its bootstrap response. */
     internal fun saveServerIdentityPin(serverPublicKeyDer: ByteArray, serverFingerprint: String) {
+        synchronized(PROFILE_LOCK) {
         val candidate = validateServerIdentity(serverPublicKeyDer, serverFingerprint)
         val existing = pinnedServerIdentity()
         if (existing != null) {
@@ -281,10 +413,14 @@ class SecureStore(context: Context) {
             return
         }
         val (iv, ciphertext) = encrypt(pinRecord(candidate))
-        prefs.edit()
+        notifyBeforeProfileChange()
+        val edit = prefs.edit()
             .putString(KEY_SERVER_PIN_IV, encode(iv))
             .putString(KEY_SERVER_PIN_CIPHER, encode(ciphertext))
-            .apply()
+        bumpProfileGeneration(edit)
+        edit.apply()
+        notifyAfterProfileChange()
+        }
     }
 
     /** Call only after validating the candidate server's TLS and signed identity challenge. */
@@ -293,6 +429,7 @@ class SecureStore(context: Context) {
         serverPublicKeyDer: ByteArray,
         serverFingerprint: String,
     ) {
+        synchronized(PROFILE_LOCK) {
         if (token().isNullOrBlank() || deviceId().isBlank()) {
             throw SecurityException("Host migration requires an active paired device.")
         }
@@ -302,17 +439,27 @@ class SecureStore(context: Context) {
         if (!sameServerIdentity(pinned, presented)) {
             throw SecurityException("The candidate host does not present the pinned Mac identity.")
         }
-        prefs.edit().putString(KEY_BASE_URL, value.trim().trimEnd('/')).apply()
+        notifyBeforeProfileChange()
+        val edit = prefs.edit().putString(KEY_BASE_URL, value.trim().trimEnd('/'))
+        bumpProfileGeneration(edit)
+        edit.apply()
+        notifyAfterProfileChange()
+        }
     }
 
     fun clearPairing() {
+        synchronized(PROFILE_LOCK) {
         val current = pinnedServerIdentity()
         val profiles = ServerProfileRecords.parse(prefs.getString(KEY_SERVER_PROFILES, null))
         current?.let { profiles.remove(ServerProfileRecords.id(it.fingerprint)) }
-        prefs.edit()
+        notifyBeforeProfileChange()
+        val edit = prefs.edit()
             .remove(KEY_DEVICE_ID).remove(KEY_TOKEN_IV).remove(KEY_TOKEN_CIPHER)
             .putString(KEY_SERVER_PROFILES, ServerProfileRecords.encode(profiles))
-            .apply()
+        bumpProfileGeneration(edit)
+        edit.apply()
+        notifyAfterProfileChange()
+        }
     }
 
     fun pushNotificationsEnabled(): Boolean =
@@ -487,6 +634,8 @@ class SecureStore(context: Context) {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     companion object {
+        private val PROFILE_LOCK = Any()
+        private val PROFILE_CHANGE_OBSERVERS = java.util.concurrent.CopyOnWriteArrayList<ProfileChangeObserver>()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val ENCRYPTION_ALIAS = "jarvis_companion_token_aes_v1"
         private const val SIGNING_ALIAS = "jarvis_companion_device_signing_v1"
@@ -500,6 +649,7 @@ class SecureStore(context: Context) {
         private const val KEY_WIFI_PIN_CIPHER = "wifi_pin_ciphertext"
         private const val KEY_SERVER_PROFILES = "paired_server_profiles_v1"
         private const val KEY_ACTIVE_SERVER_PROFILE = "active_server_profile_fingerprint"
+        private const val KEY_PROFILE_GENERATION = "paired_profile_generation_v1"
         private val PROFILE_FIELD_KEYS = setOf(
             KEY_BASE_URL, KEY_DEVICE_ID, KEY_TOKEN_IV, KEY_TOKEN_CIPHER,
             KEY_SERVER_PIN_IV, KEY_SERVER_PIN_CIPHER, KEY_WIFI_PIN_IV, KEY_WIFI_PIN_CIPHER,
@@ -512,6 +662,13 @@ class SecureStore(context: Context) {
 }
 
 data class PinnedServerIdentity(val publicKeyDer: ByteArray, val fingerprint: String)
+
+/** Shared by authenticated WSS persistence and tested without opening a device socket. */
+internal fun <T> executeForProfileGeneration(expected: Long, current: Long, operation: () -> T): T {
+    if (expected != current) throw SecureStore.StaleRequestProfileException()
+    return operation()
+}
+
 data class LocalGatewayPin(
     val hostname: String,
     val port: Int,

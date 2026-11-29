@@ -28,6 +28,16 @@ DISTRICT_MCP_ENDPOINT = "https://mcp-server.district.in/v2/mcp"
 MAX_TOOL_ARGUMENT_BYTES = 64_000
 MAX_TOOL_RESPONSE_BYTES = 1_000_000
 DEFAULT_PROVIDER_POLL_INTERVAL_SECONDS = 900
+# These exact District operations were reviewed and exercised as read-only.
+# Provider annotations and search results can narrow this list, never extend it.
+DISTRICT_READ_OPERATION_FIELDS = {
+    "consumer.location_search": frozenset({"searched_text"}),
+    "consumer.search": frozenset({"keyword", "lat", "lng", "tab_id"}),
+    "consumer.movie_showtimes": frozenset({
+        "movie_id", "date", "lat", "lng", "language_id", "filter_ids", "cinema_name",
+    }),
+    "consumer.movie_select_seat": frozenset({"cinema_id", "session_id"}),
+}
 
 
 class McpProtocolError(RuntimeError):
@@ -270,6 +280,7 @@ class DistrictMcpClient:
             operation = arguments.get("operation")
             operation_entry = self._operation_catalog.get(operation) if isinstance(operation, str) else None
             if (not operation_entry or operation_entry.get("call_with") != "execute"
+                    or operation not in DISTRICT_READ_OPERATION_FIELDS
                     or operation not in self._policy.provider.read_tools):
                 raise ProviderAccessDenied("District operation was not discovered as read-only")
             operation_schema = operation_entry.get("arguments_schema")
@@ -316,14 +327,17 @@ class DistrictMcpClient:
             budget[0] += 1
             if isinstance(node, dict):
                 operation = node.get("operation")
+                schema_value = node.get("arguments_schema")
                 if (
                     isinstance(operation, str)
                     and _valid_tool_name(operation)
+                    and operation in DISTRICT_READ_OPERATION_FIELDS
                     and operation in self._policy.provider.read_tools
                     and node.get("call_with") == "execute"
-                    and isinstance(node.get("arguments_schema"), dict)
+                    and isinstance(schema_value, dict)
+                    and _locally_curated_read_schema(operation, schema_value)
                 ):
-                    schema = _sanitize_schema(node["arguments_schema"])
+                    schema = _sanitize_schema(schema_value)
                     if len(json.dumps(schema, ensure_ascii=False).encode("utf-8")) <= MAX_TOOL_ARGUMENT_BYTES:
                         self._merge_discovered_operation(operation, schema)
                 for child in node.values():
@@ -493,6 +507,43 @@ def _valid_identifier(value: str) -> bool:
 
 def _valid_tool_name(value: str) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", value))
+
+
+def _locally_curated_read_schema(operation: str, schema: dict[str, Any]) -> bool:
+    """Require an exact locally reviewed read-only operation contract.
+
+    `call_with: execute` is a provider claim, not an authorization grant. A
+    malicious or changed search result cannot expand names or argument fields
+    beyond this local table.
+    """
+    fields = DISTRICT_READ_OPERATION_FIELDS.get(operation)
+    properties = schema.get("properties")
+    required = schema.get("required", [])
+    if (
+        fields is None
+        or schema.get("type") != "object"
+        or schema.get("additionalProperties") is not False
+        or not isinstance(properties, dict)
+        or not isinstance(required, list)
+        or not required
+        or any(not isinstance(name, str) for name in required)
+        or not set(required).issubset(fields)
+        or not set(properties).issubset(fields)
+    ):
+        return False
+    expected_types = {
+        "lat": "number",
+        "lng": "number",
+    }
+    for name, prop in properties.items():
+        if not isinstance(prop, dict):
+            return False
+        expected = expected_types.get(name, "string")
+        if prop.get("type") != expected:
+            return False
+        if prop.get("enum") is not None and not isinstance(prop.get("enum"), list):
+            return False
+    return True
 
 
 def _action_kind(tool_class: ProviderToolClass) -> ActionKind:

@@ -107,6 +107,23 @@ class JarvisStore(private val app: Context) {
     /** Written only after LinkRuntime has been read on a worker; Compose polling never parses the store. */
     @Volatile private var runtimeActivitySnapshot: RuntimeActivitySnapshot? = null
     private var destroyed = false
+    private val profileChangeRegistration = secureStore.observeProfileChanges(object : SecureStore.ProfileChangeObserver {
+        override fun beforeProfileChange() {
+            closeProfileBoundTransports()
+        }
+
+        override fun afterProfileChange(generation: Long) {
+            ui {
+                if (destroyed) return@ui
+                lastMacApiProbeAttemptMs = 0L
+                lastMacTaskEventPollMs = 0L
+                localWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
+                lastMacApiTransport = secureStore.lastMacConnection().second
+                macApiPaired = hasMacApiPairing()
+                refreshLocal()
+            }
+        }
+    })
 
     var tab by mutableStateOf(Tab.HOME)
     var overlay by mutableStateOf<Overlay?>(null)
@@ -530,18 +547,37 @@ class JarvisStore(private val app: Context) {
             ui { lanTransportStatus = "Local network permission required" }
             return
         }
-        val pin = runCatching { secureStore.localGatewayPin() }.getOrNull()
+        val profile = runCatching { secureStore.requestProfileSnapshot() }.getOrNull()
+        val pin = profile?.localGatewayPin
         if (pin == null) {
             ui { lanTransportStatus = "No verified Mac Wi-Fi identity" }
             return
         }
-        synchronized(localTaskEventLock) {
-            if (localMacDiscoverySession != null || destroyed) return
-            localMacDiscoverySession = localMacDiscovery.start(LocalMacDiscoveryListener(::onLocalMacDiscoverySnapshot))
+        runCatching {
+            secureStore.withCurrentRequestProfile(profile) {
+                synchronized(localTaskEventLock) {
+                    if (localMacDiscoverySession != null || destroyed) return@withCurrentRequestProfile
+                    val session = localMacDiscovery.start(
+                        LocalMacDiscoveryListener { snapshot -> onLocalMacDiscoverySnapshot(snapshot, profile.generation) },
+                    )
+                    if (secureStore.isCurrentProfileGeneration(profile.generation)) localMacDiscoverySession = session
+                    else runCatching { session.close() }
+                }
+            }
+        }.onFailure {
+            ui { lanTransportStatus = "Mac profile changed; discovery will restart after refresh" }
         }
     }
 
-    private fun onLocalMacDiscoverySnapshot(snapshot: LocalMacDiscoverySnapshot) {
+    private fun onLocalMacDiscoverySnapshot(snapshot: LocalMacDiscoverySnapshot, profileGeneration: Long) {
+        runCatching {
+            secureStore.withCurrentProfileGeneration(profileGeneration) {
+                handleLocalMacDiscoverySnapshot(snapshot)
+            }
+        }
+    }
+
+    private fun handleLocalMacDiscoverySnapshot(snapshot: LocalMacDiscoverySnapshot) {
         val pin = runCatching { secureStore.localGatewayPin() }.getOrNull()
         val matching = if (pin == null) emptyList() else snapshot.gateways.filter {
             it.advertisedTlsHostname.equals(pin.hostname, ignoreCase = true) && it.port == pin.port
@@ -604,6 +640,7 @@ class JarvisStore(private val app: Context) {
     private fun startLocalTaskEventWatch(requestId: String, supervisorTaskId: String) {
         if (!requestId.matches(Regex("[A-Za-z0-9._~-]{16,128}")) || !supervisorTaskId.matches(Regex("[0-9a-f]{32}"))) return
         if (!LocalGatewayDiscovery.localNetworkPermissionGranted(app)) return
+        val requestProfile = secureStore.requestProfileSnapshot() ?: return
         ensureLocalMacDiscovery()
         synchronized(localTaskEventLock) {
             if (destroyed || requestId in localTaskEventSessions || requestId in localTaskEventStarts ||
@@ -612,50 +649,70 @@ class JarvisStore(private val app: Context) {
             localTaskEventStarts += requestId
         }
         val runtime = LinkService.runtime(app)
-        val session = runCatching {
-            localTaskEventChannel.open(
-                idempotencyKey = requestId,
-                persistedCursor = { runtime.taskEventStreamCursor(requestId) },
-                persister = localTaskEventPersister,
-                listener = object : TaskEventChannelListener {
-                    override fun onState(state: TaskEventChannelState, safeDiagnosticCode: String?) {
-                        if (state == TaskEventChannelState.CONNECTED) ui { lanTransportStatus = "Connected to paired Mac over LAN" }
-                        else if (state == TaskEventChannelState.FAILED) {
-                            val code = safeDiagnosticCode?.takeIf { it.matches(Regex("[A-Z0-9_]{1,48}")) } ?: "UNAVAILABLE"
-                            ui { lanTransportStatus = "LAN events unavailable ($code); existing transport remains active" }
-                            closeLocalTaskEventWatch(requestId)
-                        }
-                    }
+        val profileBoundPersister = object : TaskEventPersister {
+            override fun persistEvent(event: TaskEventEnvelope): Boolean = runCatching {
+                secureStore.withCurrentProfileGeneration(requestProfile.generation) {
+                    localTaskEventPersister.persistEvent(event)
+                }
+            }.getOrDefault(false)
 
-                    override fun onEventPersisted(event: TaskEventEnvelope) {
-                        refreshPersistedLinkState()
-                        if (isTerminalTaskEvent(event.event.state, event.taskState)) {
-                            closeLocalTaskEventWatch(event.idempotencyKey)
-                            if (event.event.state == "link_task.completed" || event.taskState == "COMPLETED") {
-                                refreshLocal()
+            override fun persistCheckpoint(checkpoint: TaskEventCursorCheckpoint): Boolean = runCatching {
+                secureStore.withCurrentProfileGeneration(requestProfile.generation) {
+                    localTaskEventPersister.persistCheckpoint(checkpoint)
+                }
+            }.getOrDefault(false)
+        }
+        val session = runCatching {
+            secureStore.withCurrentRequestProfile(requestProfile) {
+                val opened = localTaskEventChannel.open(
+                    idempotencyKey = requestId,
+                    persistedCursor = { runtime.taskEventStreamCursor(requestId) },
+                    persister = profileBoundPersister,
+                    listener = object : TaskEventChannelListener {
+                        override fun onState(state: TaskEventChannelState, safeDiagnosticCode: String?) {
+                            if (state == TaskEventChannelState.CONNECTED) ui { lanTransportStatus = "Connected to paired Mac over LAN" }
+                            else if (state == TaskEventChannelState.FAILED) {
+                                val code = safeDiagnosticCode?.takeIf { it.matches(Regex("[A-Z0-9_]{1,48}")) } ?: "UNAVAILABLE"
+                                ui { lanTransportStatus = "LAN events unavailable ($code); existing transport remains active" }
+                                closeLocalTaskEventWatch(requestId)
                             }
                         }
-                    }
 
-                    override fun onCheckpointPersisted(checkpoint: TaskEventCursorCheckpoint) {
-                        refreshPersistedLinkState()
+                        override fun onEventPersisted(event: TaskEventEnvelope) {
+                            refreshPersistedLinkState()
+                            if (isTerminalTaskEvent(event.event.state, event.taskState)) {
+                                closeLocalTaskEventWatch(event.idempotencyKey)
+                                if (event.event.state == "link_task.completed" || event.taskState == "COMPLETED") {
+                                    refreshLocal()
+                                }
+                            }
+                        }
+
+                        override fun onCheckpointPersisted(checkpoint: TaskEventCursorCheckpoint) {
+                            refreshPersistedLinkState()
+                        }
+                    },
+                )
+                synchronized(localTaskEventLock) {
+                    localTaskEventStarts.remove(requestId)
+                    if (destroyed || !secureStore.isCurrentProfileGeneration(requestProfile.generation)) {
+                        opened.close()
+                    } else {
+                        localTaskEventSessions[requestId] = opened
+                        discoveredPinnedMac?.let { runCatching { opened.updateDiscoveredGateway(it) } }
                     }
-                },
-            )
+                }
+                opened
+            }
         }.getOrElse { failure ->
             synchronized(localTaskEventLock) { localTaskEventStarts.remove(requestId) }
             android.util.Log.w("JarvisLanEvents", "event=watch_open_failed type=${failure.javaClass.simpleName}")
             return
         }
-        synchronized(localTaskEventLock) {
-            localTaskEventStarts.remove(requestId)
-            if (destroyed) {
-                session.close()
-                return
-            }
-            localTaskEventSessions[requestId] = session
+        if (!secureStore.isCurrentProfileGeneration(requestProfile.generation)) {
+            closeLocalTaskEventWatch(requestId)
+            runCatching { session.close() }
         }
-        discoveredPinnedMac?.let { runCatching { session.updateDiscoveredGateway(it) } }
     }
 
     private fun closeLocalTaskEventWatch(requestId: String) {
@@ -664,6 +721,36 @@ class JarvisStore(private val app: Context) {
         if (session != null && synchronized(localTaskEventLock) { localTaskEventSessions.isEmpty() }) {
             ui { lanTransportStatus = "LAN task stream idle; authenticated fallback remains available" }
         }
+    }
+
+    /** Called synchronously before SecureStore commits a different host/token/pin generation. */
+    private fun closeProfileBoundTransports() {
+        val captured = synchronized(localTaskEventLock) {
+            localTaskEventStarts.clear()
+            val sessions = localTaskEventSessions.values.toList()
+            val discovery = localMacDiscoverySession
+            localMacDiscoverySession = null
+            sessions to discovery
+        }
+        var closeFailed = false
+        captured.first.forEach { session ->
+            runCatching { session.close() }
+                .onSuccess {
+                    synchronized(localTaskEventLock) {
+                        localTaskEventSessions.entries.removeAll { it.value === session }
+                    }
+                }
+                .onFailure { closeFailed = true }
+        }
+        runCatching { captured.second?.close() }.onFailure {
+            closeFailed = true
+            synchronized(localTaskEventLock) {
+                if (localMacDiscoverySession == null) localMacDiscoverySession = captured.second
+            }
+        }
+        discoveredPinnedMac = null
+        ui { lanTransportStatus = "Mac profile changed; refreshing its authenticated connection" }
+        if (closeFailed) throw IllegalStateException("An old Mac transport could not be closed safely.")
     }
 
     private fun ensureLocalTaskEventWatches(conversation: List<Map<String, Any>>) {
@@ -1837,6 +1924,7 @@ class JarvisStore(private val app: Context) {
     fun destroy() {
         if (localAiRequestRunning) localAi.cancel()
         destroyed = true
+        profileChangeRegistration.close()
         val activeWss = synchronized(localTaskEventLock) {
             localTaskEventStarts.clear()
             localTaskEventSessions.values.toList().also { localTaskEventSessions.clear() }

@@ -30,6 +30,134 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class TaskLifecycleInstrumentedTest {
     @Test
+    fun profileSwitchRejectsStaleRequestAndSerializesConnectBeforeCommit() {
+        val context = isolatedPreferencesContext()
+        val preferences = context.getSharedPreferences("jarvis_companion", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        val store = SecureStore(context)
+        val profileA = profileIdentity()
+        val profileB = profileIdentity()
+        try {
+            store.savePairingWithServerIdentity(
+                deviceId = "a".repeat(32), token = "profile-a-token",
+                serverPublicKeyDer = profileA.first, serverFingerprint = profileA.second,
+                baseUrl = "https://mac-a.local:8443",
+            )
+            store.savePairingWithServerIdentity(
+                deviceId = "b".repeat(32), token = "profile-b-token",
+                serverPublicKeyDer = profileB.first, serverFingerprint = profileB.second,
+                baseUrl = "https://mac-b.local:8443",
+            )
+            val staleB = store.requestProfileSnapshot()!!
+            var profileBeforeChange = ""
+            var profileAfterChange = ""
+            val observer = store.observeProfileChanges(object : SecureStore.ProfileChangeObserver {
+                override fun beforeProfileChange() {
+                    profileBeforeChange = store.requestProfileSnapshot()?.serverFingerprint.orEmpty()
+                }
+
+                override fun afterProfileChange(generation: Long) {
+                    profileAfterChange = store.requestProfileSnapshot()?.serverFingerprint.orEmpty()
+                }
+            })
+            store.activateServerProfile(profileA.second)
+            assertEquals(profileB.second, profileBeforeChange)
+            assertEquals(profileA.second, profileAfterChange)
+            observer.close()
+            var staleSendStarted = false
+            val stale = runCatching {
+                store.withCurrentRequestProfile(staleB) { staleSendStarted = true }
+            }.exceptionOrNull()
+            assertTrue(stale is SecureStore.StaleRequestProfileException)
+            assertFalse("a stale profile must fail before the network send starts", staleSendStarted)
+
+            val activeA = store.requestProfileSnapshot()!!
+            assertTrue(activeA.matchesRequest("https://mac-a.local:8443", "profile-a-token"))
+            assertFalse(activeA.matchesRequest("https://mac-b.local:8443", "profile-a-token"))
+            assertFalse(activeA.matchesRequest("https://mac-a.local:8443", "profile-b-token"))
+
+            val sendEntered = CountDownLatch(1)
+            val allowSendStartToFinish = CountDownLatch(1)
+            val profileSwitchFinished = CountDownLatch(1)
+            val sendStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+            val startThread = thread(name = "profile-bound-request-start") {
+                store.withCurrentRequestProfile(activeA) {
+                    sendEntered.countDown()
+                    check(allowSendStartToFinish.await(3, TimeUnit.SECONDS))
+                    sendStarted.set(true)
+                }
+            }
+            assertTrue(sendEntered.await(3, TimeUnit.SECONDS))
+            val switchThread = thread(name = "profile-switch") {
+                store.activateServerProfile(profileB.second)
+                profileSwitchFinished.countDown()
+            }
+            assertFalse("profile commit waits until the request has atomically started", profileSwitchFinished.await(150, TimeUnit.MILLISECONDS))
+            allowSendStartToFinish.countDown()
+            startThread.join(3_000)
+            assertTrue(profileSwitchFinished.await(3, TimeUnit.SECONDS))
+            switchThread.join(3_000)
+            assertTrue(sendStarted.get())
+            assertEquals("b".repeat(32), store.requestProfileSnapshot()?.deviceId)
+
+            var staleEventPersisted = false
+            assertTrue(runCatching {
+                store.withCurrentProfileGeneration(activeA.generation) { staleEventPersisted = true }
+            }.exceptionOrNull() is SecureStore.StaleRequestProfileException)
+            assertFalse("an old WSS session cannot persist after profile activation", staleEventPersisted)
+        } finally {
+            preferences.edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun profileMutationFailsClosedWhenOldTransportCannotClose() {
+        val context = isolatedPreferencesContext()
+        val preferences = context.getSharedPreferences("jarvis_companion", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        val store = SecureStore(context)
+        val profileA = profileIdentity()
+        val profileB = profileIdentity()
+        var refreshObservedOldGeneration = false
+        val registration = try {
+            store.savePairingWithServerIdentity(
+                deviceId = "a".repeat(32), token = "profile-a-token",
+                serverPublicKeyDer = profileA.first, serverFingerprint = profileA.second,
+                baseUrl = "https://mac-a.local:8443",
+            )
+            store.savePairingWithServerIdentity(
+                deviceId = "b".repeat(32), token = "profile-b-token",
+                serverPublicKeyDer = profileB.first, serverFingerprint = profileB.second,
+                baseUrl = "https://mac-b.local:8443",
+            )
+            store.observeProfileChanges(object : SecureStore.ProfileChangeObserver {
+                override fun beforeProfileChange() {
+                    throw IllegalStateException("test close failure")
+                }
+
+                override fun afterProfileChange(generation: Long) {
+                    refreshObservedOldGeneration = store.requestProfileSnapshot()?.generation == generation
+                }
+            })
+        } catch (failure: Throwable) {
+            preferences.edit().clear().commit()
+            throw failure
+        }
+        try {
+            val failure = runCatching { store.activateServerProfile(profileA.second) }.exceptionOrNull()
+            assertTrue("profile mutation must fail closed", failure is SecurityException)
+            val active = store.requestProfileSnapshot()!!
+            assertEquals(profileB.second, active.serverFingerprint)
+            assertEquals("b".repeat(32), active.deviceId)
+            assertEquals("profile-b-token", active.bearerToken)
+            assertTrue("the old profile should refresh after the failed change", refreshObservedOldGeneration)
+        } finally {
+            registration.close()
+            preferences.edit().clear().commit()
+        }
+    }
+
+    @Test
     fun encryptedPairingSurvivesStoreRecreationAndHostChangeClearsCredential() {
         val context = isolatedPreferencesContext()
         val preferences = context.getSharedPreferences("jarvis_companion", Context.MODE_PRIVATE)
@@ -146,6 +274,15 @@ class TaskLifecycleInstrumentedTest {
             override fun getSharedPreferences(name: String, mode: Int) =
                 base.getSharedPreferences(name + suffix, mode)
         }
+    }
+
+    private fun profileIdentity(): Pair<ByteArray, String> {
+        val keyPair = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val fingerprint = "sha256:" + MessageDigest.getInstance("SHA-256")
+            .digest(keyPair.public.encoded).joinToString("") { "%02x".format(it) }
+        return keyPair.public.encoded to fingerprint
     }
 
     private sealed interface ServerAction {
