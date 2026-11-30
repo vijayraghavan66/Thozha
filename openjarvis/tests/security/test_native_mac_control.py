@@ -145,6 +145,69 @@ def test_existing_app_restart_requires_exact_foreground_launch_approval(monkeypa
     )
 
 
+def test_safari_url_launch_is_https_only_foreground_and_exactly_approved(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    request = {
+        "app": "com.apple.Safari",
+        "action": "launch",
+        "interactionMode": "foreground",
+        "url": "https://www.youtube.com/",
+    }
+    assert mac_desktop_mcp._desktop_action_validation_error(request) is None
+    reason = mac_desktop_mcp._desktop_action_approval_reason(request)
+    assert "https://www.youtube.com/" in reason
+    assert "does not issue a close-tab action" in reason
+    assert "Foreground interruption warning" in reason
+
+    for invalid in (
+        {**request, "url": "http://www.youtube.com/"},
+        {**request, "url": "https://user:secret@www.youtube.com/"},
+        {**request, "url": "file:///Users/test/private"},
+        {**request, "url": "https://www.youtube.com/\n"},
+        {**request, "url": "https://www.youtube.com:bad/"},
+        {**request, "app": "com.apple.finder"},
+        {**request, "interactionMode": "non_interrupting"},
+        {**request, "action": "click"},
+    ):
+        assert mac_desktop_mcp._desktop_action_validation_error(invalid)
+
+    schema = next(
+        tool["inputSchema"]
+        for tool in mac_desktop_mcp.tool_list()
+        if tool["name"] == "desktop_action"
+    )
+    assert schema["properties"]["url"]["maxLength"] == 2048
+
+
+def test_safari_launch_url_is_forwarded_unchanged_to_native_adapter(monkeypatch, tmp_path):
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    helper = tmp_path / "native-helper"
+    helper.touch()
+    node = tmp_path / "node"
+    invocation = tmp_path / "invocation.json"
+    node.write_text(
+        '#!/bin/sh\ncat > "$THOZHA_TEST_INVOCATION"\nprintf \'%s\\n\' \'{"ok":true,"result":{"verified":true}}\'\n'
+    )
+    node.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    monkeypatch.setenv("THOZHA_TEST_INVOCATION", str(invocation))
+    monkeypatch.setenv("THOZHA_OPENCOMPUTER_NATIVE", str(helper))
+    args = {
+        "app": "com.apple.Safari",
+        "action": "launch",
+        "interactionMode": "foreground",
+        "url": "https://www.youtube.com/",
+    }
+
+    result = mac_desktop_mcp._run_opencomputer("action", args)
+
+    assert result["verified"] is True
+    request = json.loads(invocation.read_text())
+    assert request["args"] == args
+
+
 def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs(
     monkeypatch, tmp_path
 ):

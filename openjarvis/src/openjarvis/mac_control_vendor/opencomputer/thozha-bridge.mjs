@@ -74,6 +74,7 @@ try {
         ...(args.interactionMode === 'non_interrupting' ? {nonInterrupting: true} : {}),
         ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {}),
         ...(args.restartExisting === true ? {restartExisting: true} : {}),
+        ...(typeof args.url === 'string' ? {url: args.url} : {}),
       });
       const frontmostUnchanged = opened.frontmostUnchanged === true;
       const keyboardFocusUnchanged = opened.keyboardFocusUnchanged === true;

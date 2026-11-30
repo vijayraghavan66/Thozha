@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -87,7 +88,7 @@ def _mac_control_background_app_paths() -> dict[str, str]:
     return result
 
 def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
-    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected", "interactionMode", "restartExisting"}
+    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected", "interactionMode", "restartExisting", "url"}
     if set(args) - allowed_keys:
         return "Unexpected desktop action fields are not accepted."
     app = args.get("app")
@@ -103,6 +104,19 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
         return "restartExisting must be a boolean."
     if args.get("restartExisting") is True and (action != "launch" or interaction_mode != "foreground"):
         return "Restarting an app is available only as an explicitly approved foreground launch."
+    if "url" in args:
+        raw_url = args.get("url")
+        if action != "launch" or interaction_mode != "foreground" or app != "com.apple.Safari":
+            return "Opening a URL is available only through an explicitly approved foreground Safari launch."
+        if not isinstance(raw_url, str) or not raw_url or len(raw_url) > 2048 or any(ord(char) < 0x20 for char in raw_url):
+            return "Safari URL must be a bounded absolute HTTPS URL."
+        try:
+            parsed_url = urlsplit(raw_url)
+            if parsed_url.scheme != "https" or not parsed_url.hostname or parsed_url.username is not None or parsed_url.password is not None:
+                return "Safari URL must be a bounded absolute HTTPS URL without embedded credentials."
+            _ = parsed_url.port
+        except ValueError:
+            return "Safari URL must be a valid absolute HTTPS URL without embedded credentials."
     if interaction_mode == "non_interrupting" and action not in {"click", "launch"}:
         return "Non-interrupting mode supports only an exact accessibility button press or an explicitly allowlisted LSUIElement app launch; keyboard and text actions are unsupported."
     if interaction_mode == "non_interrupting" and app not in _mac_control_background_apps():
@@ -110,7 +124,7 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     if interaction_mode == "non_interrupting" and action == "launch" and app not in _mac_control_background_app_paths():
         return "This background app has no valid administrator-configured LSUIElement test bundle path."
     if action == "launch":
-        if set(args) - {"app", "action", "interactionMode", "restartExisting"}:
+        if set(args) - {"app", "action", "interactionMode", "restartExisting", "url"}:
             return "Launch accepts only the allowlisted app and launch action."
         return None
     if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
@@ -162,6 +176,12 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     action = str(args.get("action") or "")
     app = visible(args.get("app"), 255)
     if action == "launch":
+        if args.get("url"):
+            return (
+                f"Foreground interruption warning: Open {visible(args['url'], 2048)} in {app}. "
+                "Safari may choose a tab or window according to its settings; Thozha does not issue a close-tab action. "
+                "This may change keyboard focus or the active Space."
+            )
         if args.get("restartExisting") is True:
             return f"Foreground interruption warning: This approved action will close the existing {app} instance and relaunch the same allowlisted app. It may change keyboard focus or the active Space."
         if args.get("interactionMode") == "non_interrupting":
@@ -589,7 +609,7 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires an explicit interactionMode and one exact Thozha Supervisor approval. A foreground launch may explicitly restart the exact allowlisted app after owner approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
+            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires an explicit interactionMode and one exact Thozha Supervisor approval. An HTTPS URL can be opened only in foreground Safari and is included in the exact approval. A foreground launch may explicitly restart the exact allowlisted app after owner approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -598,6 +618,7 @@ def tool_list():
                 "action": {"type": "string", "enum": ["launch", "click", "type_text", "press_key"]},
                 "interactionMode": {"type": "string", "enum": ["foreground", "non_interrupting"]},
                 "restartExisting": {"type": "boolean"},
+                "url": {"type": "string", "maxLength": 2048, "description": "Optional HTTPS URL; accepted only for a foreground launch of the explicitly allowlisted Safari app."},
                 "selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
                 "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
