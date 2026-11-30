@@ -166,6 +166,35 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
             return "Key is outside the supported bounded key set."
     return None
 
+
+def _safari_youtube_search_validation_error(args: dict[str, Any]) -> str | None:
+    if set(args) != {"app", "query"}:
+        return "Safari YouTube search accepts only the exact Safari app and query."
+    if args.get("app") != "com.apple.Safari" or args["app"] not in _mac_control_allowed_apps():
+        return "Safari must be explicitly included in the administrator's exact Mac allowlist."
+    query = args.get("query")
+    if (
+        not isinstance(query, str)
+        or not query
+        or len(query) > 120
+        or query != query.strip()
+        or any(ord(char) < 0x20 or ord(char) == 0x7f for char in query)
+    ):
+        return "Search query must contain 1 to 120 printable characters without surrounding whitespace."
+    if not re.search(r"[A-Za-z0-9]", query):
+        return "Search query must contain letters or numbers."
+    return None
+
+
+def _safari_youtube_search_approval_reason(args: dict[str, Any]) -> str:
+    query = re.sub(r"[\x00-\x1f\x7f]+", " ", str(args.get("query") or "")).strip()[:120]
+    return (
+        "Foreground browser action: create an agent-owned Safari MCP window, open only "
+        "https://www.youtube.com/, and enter and submit the exact query "
+        f"{query!r} in YouTube's search field. No existing Safari tab will be selected, "
+        "listed, changed, or closed. Safari may change foreground focus."
+    )
+
 def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     """Give the owner a concise, safe rendering of the exact operation and postcondition."""
     def visible(value: Any, limit: int = 180) -> str:
@@ -640,6 +669,20 @@ def tool_list():
         ]
     if MODE in {"control", "workspace"}:
         common.append({"name":"open_browser_workspace","description":"Open the task-scoped OpenComputer Chrome profile only after the exact credential-free http(s) URL receives Supervisor approval; this does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
+        common.append({
+            "name": "safari_youtube_search",
+            "description": "After exact Supervisor approval, use Apple's Safari MCP server to open an agent-owned Safari window, navigate only to YouTube, search using the page's actual search control, and return verified results. This does not list, switch, modify, or close existing Safari tabs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "enum": ["com.apple.Safari"]},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 120},
+                },
+                "required": ["app", "query"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        })
     if not open_app_mcp_enabled():
         common = [tool for tool in common if tool.get("name") != "open_app"]
     return common
@@ -716,6 +759,85 @@ def call_tool(name,args):
         )
         return text_result("Approval-gated MCP app launching is temporarily disabled; no application was opened.", True)
     if MODE not in {"control","workspace"}: return text_result("This task has read-only screen access.",True)
+    if name == "safari_youtube_search":
+        validation_error = _safari_youtube_search_validation_error(args)
+        if validation_error:
+            return text_result(validation_error, True)
+        if not _SUPERVISOR_APPROVAL_CONSUMED:
+            return _request_supervisor_approval(name, args)
+        if not _authorize_consumed_supervisor_operation(name, args):
+            return text_result("The consumed Supervisor approval did not match this exact Safari search; nothing was dispatched.", True)
+        task_id = _SUPERVISOR_TASK_ID
+        app = "com.apple.Safari"
+        workspace = TaskWorkspace(task_id)
+        event_scope = {
+            "approval_id": _SUPERVISOR_APPROVAL_ID,
+            "safari_session_id": workspace.safari_session_id,
+            "task_workspace_id": workspace.workspace_id,
+            "query": args["query"],
+            "allowed_domain": "youtube.com",
+        }
+        if not _record_desktop_event("safari_search_started", tool=name, app=app, details=event_scope):
+            return text_result("A Supervisor task is required for the Safari audit trail.", True)
+        started_at = time.monotonic()
+        try:
+            from openjarvis.safari_mcp import run_youtube_search
+
+            def safari_cancelled() -> bool:
+                task = _supervisor_store().get_task(task_id)
+                return task is None or task.get("state") in {"CANCELLED", "FAILED", "COMPLETED"}
+
+            def safari_progress(step: str) -> None:
+                _record_desktop_event(
+                    "safari_search_progress",
+                    tool=name,
+                    app=app,
+                    details={**event_scope, "step": step},
+                )
+
+            result = run_youtube_search(
+                query=args["query"],
+                task_id=task_id,
+                safari_session_id=workspace.safari_session_id,
+                evidence_dir=workspace.ensure_safari_evidence_dir(),
+                cancelled=safari_cancelled,
+                progress=safari_progress,
+            )
+            details = {
+                **event_scope,
+                "final_url": result["final_url"],
+                "page_title": result["page_title"],
+                "result_count": result["result_count"],
+                "result_titles": result["result_titles"],
+                "result_urls": result["result_urls"],
+                "screenshot_artifact": result["screenshot_artifact"],
+                "foreground_before": result["foreground_before"],
+                "foreground_after": result["foreground_after"],
+                "foreground_changed": result["foreground_changed"],
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            }
+            _record_desktop_event("safari_search_completed", tool=name, app=app, success=True, details=details)
+            lines = [
+                f"Safari searched YouTube for {args['query']!r} and verified {result['result_count']} video results.",
+                f"Page: {result['page_title']}",
+                f"URL: {result['final_url']}",
+                *[f"{index}. {title}" for index, title in enumerate(result["result_titles"], 1)],
+                f"Screenshot evidence: {result['screenshot_artifact']}",
+                f"Safari foreground changed: {str(bool(result['foreground_changed'])).lower()}.",
+            ]
+            return text_result("\n".join(lines))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            detail = re.sub(r"[\x00-\x1f\x7f]+", " ", str(exc).split(":", 1)[-1]).strip()[:240]
+            _record_desktop_event(
+                "safari_search_failed",
+                tool=name,
+                app=app,
+                success=False,
+                error_code=code,
+                details={**event_scope, "detail": detail, "elapsed_ms": int((time.monotonic() - started_at) * 1000)},
+            )
+            return text_result(f"Safari search failed safely ({code}); no results are claimed. {detail}", True)
     if name == "desktop_action":
         validation_error = _desktop_action_validation_error(args)
         if validation_error:

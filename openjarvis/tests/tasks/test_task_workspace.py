@@ -14,6 +14,8 @@ def test_task_workspace_ids_are_stable_scoped_and_distinct():
 
     assert first.workspace_id == resumed.workspace_id
     assert first.workspace_id != other.workspace_id
+    assert first.safari_session_id == resumed.safari_session_id
+    assert first.safari_session_id != other.safari_session_id
     assert first.native_session_id("com.thozha.fixture", "Counter") == resumed.native_session_id(
         "com.thozha.fixture", "Counter"
     )
@@ -50,3 +52,14 @@ def test_browser_profile_refuses_symlinked_task_directory(tmp_path):
 
     with pytest.raises(PermissionError):
         task.ensure_browser_profile(tmp_path)
+
+
+def test_safari_evidence_is_private_and_separate_per_task(tmp_path):
+    first = TaskWorkspace("task-one").ensure_safari_evidence_dir(tmp_path)
+    second = TaskWorkspace("task-two").ensure_safari_evidence_dir(tmp_path)
+
+    assert first != second
+    assert first.name == "SafariEvidence"
+    assert stat.S_IMODE(first.stat().st_mode) == 0o700
+    assert stat.S_IMODE(first.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(first.parent.parent.stat().st_mode) == 0o700

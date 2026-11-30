@@ -483,6 +483,68 @@ def test_control_exposes_only_supervised_browser_workspace_when_open_app_is_disa
     store.close()
 
 
+def test_safari_youtube_search_is_supervisor_gated_and_exact(tmp_path, monkeypatch):
+    from openjarvis.tasks import supervisor
+
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"))
+    objective = "Search YouTube for Avengers Doomsday trailer in Safari."
+    key = "safari-youtube-search-approval-test-0001"
+    run = store.create_link_task(
+        objective,
+        capability_scope=["assistant"],
+        idempotency_key=key,
+        owner_actor="device:" + ("b" * 32),
+    )
+    store.start_link_task(
+        run["task_id"],
+        objective_digest=run["objective_digest"],
+        objective_text_digest=run["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=key,
+    )
+    monkeypatch.setattr(supervisor, "get_supervisor_store", lambda: store)
+    monkeypatch.setenv("JARVIS_DESKTOP_MODE", "control")
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+
+    def execution_must_not_start(*_args, **_kwargs):
+        raise AssertionError("Safari MCP must not start before owner approval")
+
+    monkeypatch.setattr(codex_sdk, "_call_local_mcp", execution_must_not_start)
+    with supervisor.bind_task(
+        run["task_id"],
+        source="jarvis_link",
+        scope="assistant",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["assistant"],
+    ):
+        response = codex_sdk._approval_handler("control")(
+            "mcpServer/tool/call",
+            {
+                "server": "jarvis_mac",
+                "tool": "safari_youtube_search",
+                "arguments": {
+                    "app": "com.apple.Safari",
+                    "query": "Avengers Doomsday trailer",
+                },
+            },
+        )
+    assert response["isError"] is True
+    assert "waiting for approval" in response["content"][0]["text"].lower()
+    pending = [item for item in store.pending_approvals(10) if item["task_id"] == run["task_id"]]
+    assert len(pending) == 1
+    assert pending[0]["operation"] == "mcp:jarvis_mac:safari_youtube_search"
+    assert pending[0]["target"] == "com.apple.Safari"
+    assert pending[0]["safe_args"] == {
+        "app": "com.apple.Safari",
+        "query": "Avengers Doomsday trailer",
+    }
+    assert "Avengers Doomsday trailer" in pending[0]["reason"]
+    assert store._db.execute(
+        "SELECT COUNT(*) FROM mcp_approval_dispatches WHERE approval_id=?",
+        (pending[0]["id"],),
+    ).fetchone()[0] == 0
+    store.close()
+
+
 def test_codex_readiness_does_not_mislabel_auth_file_as_verified(tmp_path, monkeypatch):
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()

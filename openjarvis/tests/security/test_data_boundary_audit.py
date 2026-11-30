@@ -1234,6 +1234,11 @@ def test_browser_resolver_tools_are_all_classified():
     assert set(BROWSER_SUB_TOOLS) <= BROWSER_TOOLS
 
 
+def test_safari_supervisor_search_is_classified_as_browser_egress():
+    assert "safari_youtube_search" in BROWSER_TOOLS
+    assert "safari_youtube_search" in EXTERNAL_TOOL_SURFACES
+
+
 def test_browser_axtree_is_warn(tmp_path):
     config = _low_noise_config()
     config.tools.enabled = "browser_axtree"

@@ -10,7 +10,7 @@ from openjarvis.tasks.task_workspace import TaskWorkspace
 
 CONTROL_MCP_TOOLS = frozenset({
     "click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace",
-    "desktop_action",
+    "desktop_action", "safari_youtube_search",
 })
 _TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -64,6 +64,10 @@ def create_mcp_approval(
         from openjarvis.mac_desktop_mcp import _desktop_action_approval_reason
 
         reason = _desktop_action_approval_reason(arguments)
+    elif tool == "safari_youtube_search":
+        from openjarvis.mac_desktop_mcp import _safari_youtube_search_approval_reason
+
+        reason = _safari_youtube_search_approval_reason(arguments)
     approval_id, digest = store.create_approval(
         task_id,
         operation,
@@ -87,6 +91,8 @@ def create_mcp_approval(
         event["interaction_mode"] = arguments.get("interactionMode", "foreground")
     elif tool == "open_browser_workspace":
         event["browser_session_id"] = workspace.browser_session_id
+    elif tool == "safari_youtube_search":
+        event["safari_session_id"] = workspace.safari_session_id
     store.record_event(task_id, "mac_control.authorization_required", event)
     return approval_id, operation, target, digest
 

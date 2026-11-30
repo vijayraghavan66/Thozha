@@ -2039,6 +2039,69 @@ def test_approved_operation_without_authorized_executor_fails_durably(link_clien
     assert replay.json()["executed"] is False
 
 
+def test_cancelled_safari_mcp_dispatch_remains_cancelled(link_client, monkeypatch):
+    from openjarvis.security.mcp_supervisor_bridge import claim_consumed_mcp_approval
+
+    client, store, _ = link_client
+    device_id = "b" * 32
+    owner = "device:" + device_id
+    run = store.create_link_task(
+        "Search YouTube for Avengers Doomsday trailer",
+        capability_scope=["assistant"],
+        idempotency_key="safari-mcp-cancel-after-dispatch-0001",
+        owner_actor=owner,
+    )
+    task_id = run["task_id"]
+    store.start_link_task(
+        task_id,
+        objective_digest=run["objective_digest"],
+        objective_text_digest=run["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=run["idempotency_key"],
+    )
+    arguments = {"app": "com.apple.Safari", "query": "Avengers Doomsday trailer"}
+    operation = "mcp:jarvis_mac:safari_youtube_search"
+    approval_id, digest = store.create_approval(
+        task_id, operation, "com.apple.Safari", arguments, "Exact Safari search approval."
+    )
+    store.mark_link_task_waiting_approval(task_id, approval_id)
+
+    def dispatch_then_cancel(_tool, _arguments, _mode, **kwargs):
+        assert claim_consumed_mcp_approval(
+            store,
+            approval_id=approval_id,
+            task_id=task_id,
+            operation=operation,
+            target="com.apple.Safari",
+            arguments=arguments,
+            expected_digest=digest,
+        )
+        store.cancel_link_task(task_id, actor=owner)
+        return {"isError": True, "content": [{"type": "text", "text": "cancelled"}]}
+
+    monkeypatch.setattr("openjarvis.engine.codex_sdk._call_local_mcp", dispatch_then_cancel)
+    response = client.post(
+        f"/v1/jarvis/approvals/{approval_id}/decision",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+        json={
+            "decision": "approve",
+            "task_id": task_id,
+            "expected_operation_digest": digest,
+            "requester_device_id": device_id,
+            "idempotency_key": "safari-mcp-cancel-approve-0001",
+        },
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["execution_state"] == "CANCELLED"
+    assert store.get_task(task_id)["state"] == "CANCELLED"
+    assert store.link_task_run(task_id)["status"] == "CANCELLED"
+    assert any(
+        event["event_type"] == "approval.mac_mcp_cancelled_after_dispatch"
+        for event in store.events(task_id)
+    )
+
+
 def test_link_event_feed_exposes_terminal_approval_state_without_arguments(link_client):
     client, store, _ = link_client
     headers = {"Authorization": "Bearer link-test-admin-key"}

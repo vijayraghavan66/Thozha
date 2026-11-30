@@ -892,7 +892,7 @@ def _approval_handler(mode: str):
         "desktop_apps",
         "desktop_observe",
     }
-    control_tools = {"click", "type_text", "press_key", "scroll", "open_browser_workspace", "desktop_action"}
+    control_tools = {"click", "type_text", "press_key", "scroll", "open_browser_workspace", "desktop_action", "safari_youtube_search"}
     if open_app_mcp_enabled():
         control_tools.add("open_app")
     try:
@@ -939,6 +939,12 @@ def _approval_handler(mode: str):
                     return refusal(f"Development MCP dispatch failed closed ({type(exc).__name__}).")
             if server != "jarvis_mac":
                 return refusal("This MCP server is not enabled for Jarvis.")
+            if tool == "safari_youtube_search":
+                from openjarvis.mac_desktop_mcp import _safari_youtube_search_validation_error
+
+                validation_error = _safari_youtube_search_validation_error(arguments)
+                if validation_error:
+                    return refusal(validation_error)
             if tool == "open_app" and not open_app_mcp_enabled():
                 context = task_context()
                 _audit_open_app_event(
@@ -1041,6 +1047,10 @@ def _approval_handler(mode: str):
                     from openjarvis.mac_desktop_mcp import _desktop_action_approval_reason
 
                     approval_reason = _desktop_action_approval_reason(arguments)
+                elif tool == "safari_youtube_search":
+                    from openjarvis.mac_desktop_mcp import _safari_youtube_search_approval_reason
+
+                    approval_reason = _safari_youtube_search_approval_reason(arguments)
                 approval_id, digest = store.create_approval(
                     context.task_id,
                     operation,

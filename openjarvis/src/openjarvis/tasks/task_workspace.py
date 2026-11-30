@@ -36,6 +36,11 @@ class TaskWorkspace:
         digest = hashlib.sha256(f"{self.workspace_id}\0browser".encode("utf-8")).hexdigest()[:24]
         return f"browser_{digest}"
 
+    @property
+    def safari_session_id(self) -> str:
+        digest = hashlib.sha256(f"{self.workspace_id}\0safari-mcp".encode("utf-8")).hexdigest()[:24]
+        return f"safari_{digest}"
+
     def native_session_id(self, bundle_id: str, window_title: str | None = None) -> str:
         window_title = window_title or "@application"
         if not bundle_id or len(bundle_id) > 255 or len(window_title) > 200:
@@ -71,6 +76,19 @@ class TaskWorkspace:
         profile.mkdir(mode=0o700, exist_ok=True)
         self._check_private_directory(profile)
         return profile
+
+    def ensure_safari_evidence_dir(self, base_dir: Path | None = None) -> Path:
+        """Create owner-only storage for browser evidence under this task workspace."""
+        workspace_root = self.browser_profile_path(base_dir).parent
+        root = workspace_root.parent
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._check_private_directory(root)
+        workspace_root.mkdir(mode=0o700, exist_ok=True)
+        self._check_private_directory(workspace_root)
+        evidence = workspace_root / "SafariEvidence"
+        evidence.mkdir(mode=0o700, exist_ok=True)
+        self._check_private_directory(evidence)
+        return evidence
 
     @staticmethod
     def _check_private_directory(path: Path) -> None:

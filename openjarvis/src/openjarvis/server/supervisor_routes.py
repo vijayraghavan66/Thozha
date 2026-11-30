@@ -2901,7 +2901,7 @@ async def _decide_approval_for_actor(
             allowed_mcp_tools = {"approve_plan", "write_project_file", "run_project_tests", "import_project_patch"}
             source_ok = is_link_task and metadata.get("source") == "jarvis_link" and metadata.get("scope") == "development"
         else:
-            allowed_mcp_tools = {"click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace", "desktop_action"}
+            allowed_mcp_tools = {"click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace", "desktop_action", "safari_youtube_search"}
             source_ok = metadata.get("source") in {"agent_chat", "jarvis_link"}
         if mcp_tool not in allowed_mcp_tools or not source_ok:
             return _consume_approved_operation_without_dispatch(
@@ -2991,6 +2991,27 @@ async def _decide_approval_for_actor(
             "result_digest": hashlib.sha256(result_text.encode("utf-8")).hexdigest(),
             "success": succeeded,
         })
+        latest_task = store.get_task(task_id)
+        if latest_task and latest_task.get("state") == "CANCELLED":
+            store.record_event(task_id, "approval.mac_mcp_cancelled_after_dispatch", {
+                "approval_id": approval_id,
+                "operation": operation,
+                "target": item["target"],
+                "action_may_have_started": True,
+                "tool_result_success": succeeded,
+            })
+            return {
+                "status": "CONSUMED",
+                "decision": "approve",
+                "execution_state": "CANCELLED",
+                "executed": True,
+                "success": False,
+                "continued": False,
+                "error_code": "CANCELLED_AFTER_MCP_DISPATCH",
+                "result_summary": "The task was cancelled while the approved Mac operation was running. The authorized browser session may contain partial or completed results; no further browser actions were started.",
+                "approval_id": approval_id,
+                "task_id": task_id,
+            }
         if not succeeded:
             if is_link_task:
                 try:

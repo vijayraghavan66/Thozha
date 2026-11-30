@@ -304,6 +304,174 @@ def test_native_helper_timeout_is_reported_without_retry(monkeypatch, tmp_path):
 
 def test_desktop_mutation_uses_existing_mcp_supervisor_approval_set():
     assert "desktop_action" in CONTROL_MCP_TOOLS
+    assert "safari_youtube_search" in CONTROL_MCP_TOOLS
+
+
+def test_safari_youtube_search_requires_exact_safari_allowlist_and_query(monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    args = {"app": "com.apple.Safari", "query": "Avengers Doomsday trailer"}
+    assert mac_desktop_mcp._safari_youtube_search_validation_error(args) is None
+    approval_reason = mac_desktop_mcp._safari_youtube_search_approval_reason(args)
+    assert "Avengers Doomsday trailer" in approval_reason
+    assert "https://www.youtube.com/" in approval_reason
+    assert "agent-owned Safari MCP window" in approval_reason
+    assert "No existing Safari tab will be selected" in approval_reason
+    assert "exact Safari app and query" in mac_desktop_mcp._safari_youtube_search_validation_error(
+        {**args, "url": "https://example.com"}
+    )
+    assert "administrator's exact Mac allowlist" in mac_desktop_mcp._safari_youtube_search_validation_error(
+        {**args, "app": "com.apple.finder"}
+    )
+    assert "printable characters" in mac_desktop_mcp._safari_youtube_search_validation_error(
+        {**args, "query": " Avengers"}
+    )
+    assert "letters or numbers" in mac_desktop_mcp._safari_youtube_search_validation_error(
+        {**args, "query": "---"}
+    )
+
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    schema = next(
+        tool["inputSchema"]
+        for tool in mac_desktop_mcp.tool_list()
+        if tool["name"] == "safari_youtube_search"
+    )
+    assert schema["properties"]["app"]["enum"] == ["com.apple.Safari"]
+    assert schema["properties"]["query"]["maxLength"] == 120
+
+
+def test_safari_youtube_search_approval_is_one_use_and_task_scoped(tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"))
+    task = store.create_link_task(
+        "Search YouTube for Avengers Doomsday trailer",
+        capability_scope=["assistant"],
+        idempotency_key="safari-youtube-search-20261130-1",
+        owner_actor="device:" + "f" * 32,
+    )
+    store.start_link_task(
+        task["task_id"],
+        objective_digest=task["objective_digest"],
+        objective_text_digest=task["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task["idempotency_key"],
+    )
+    args = {"app": "com.apple.Safari", "query": "Avengers Doomsday trailer"}
+    approval, operation, target, digest = create_mcp_approval(
+        store,
+        task_id=task["task_id"],
+        source="jarvis_link",
+        scope="assistant",
+        tool="safari_youtube_search",
+        arguments=args,
+    )
+    assert operation == "mcp:jarvis_mac:safari_youtube_search"
+    assert target == "com.apple.Safari"
+    assert store.decide_approval(
+        approval,
+        decision="approve",
+        expected_digest=digest,
+        task_id=task["task_id"],
+        actor="test-phone",
+        nonce="safari-youtube-approval-nonce1",
+    )
+    assert store.consume_approval(
+        approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments=args,
+    )
+    assert claim_consumed_mcp_approval(
+        store,
+        approval_id=approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments=args,
+        expected_digest=digest,
+    )
+    assert not claim_consumed_mcp_approval(
+        store,
+        approval_id=approval,
+        task_id=task["task_id"],
+        operation=operation,
+        target=target,
+        arguments={**args, "query": "another query"},
+        expected_digest=digest,
+    )
+    store.close()
+
+
+def test_safari_search_requests_exact_approval_before_starting_browser(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", False)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    captured = {}
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_request_supervisor_approval",
+        lambda name, args: captured.update(name=name, args=args) or {"isError": True},
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_record_desktop_event",
+        lambda *_args, **_kwargs: pytest.fail("browser audit must not start before approval"),
+    )
+
+    args = {"app": "com.apple.Safari", "query": "Avengers Doomsday trailer"}
+    result = mac_desktop_mcp.call_tool("safari_youtube_search", args)
+
+    assert result["isError"] is True
+    assert captured == {"name": "safari_youtube_search", "args": args}
+
+
+def test_safari_search_runs_only_after_consumed_exact_approval(monkeypatch, tmp_path):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", True)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_USED", False)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_ID", "a" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "b" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_OPERATION", "mcp:jarvis_mac:safari_youtube_search")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TARGET", "com.apple.Safari")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_DIGEST", "c" * 64)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    monkeypatch.setattr(mac_desktop_mcp, "_authorize_consumed_supervisor_operation", lambda *_: True)
+    events = []
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_record_desktop_event",
+        lambda stage, **kwargs: events.append((stage, kwargs)) or True,
+    )
+    monkeypatch.setattr(
+        TaskWorkspace,
+        "ensure_safari_evidence_dir",
+        lambda _self: tmp_path,
+    )
+    invoked = {}
+
+    def run_search(**kwargs):
+        invoked.update(kwargs)
+        return {
+            "final_url": "https://www.youtube.com/results?search_query=Avengers+Doomsday+trailer",
+            "page_title": "Avengers Doomsday trailer - YouTube",
+            "result_count": 1,
+            "result_titles": ["Official trailer"],
+            "result_urls": ["https://www.youtube.com/watch?v=abc"],
+            "screenshot_artifact": str(tmp_path / "youtube-search-results.png"),
+            "foreground_before": "not in authorized app list",
+            "foreground_after": "com.apple.Safari",
+            "foreground_changed": True,
+        }
+
+    monkeypatch.setattr("openjarvis.safari_mcp.run_youtube_search", run_search)
+    args = {"app": "com.apple.Safari", "query": "Avengers Doomsday trailer"}
+    result = mac_desktop_mcp.call_tool("safari_youtube_search", args)
+
+    assert result["isError"] is False
+    assert "completed_and_verified" not in result["content"][0]["text"]
+    assert "https://www.youtube.com/results?search_query=" in result["content"][0]["text"]
+    assert invoked["query"] == args["query"]
+    assert invoked["task_id"] == "b" * 32
+    assert [stage for stage, _kwargs in events] == ["safari_search_started", "safari_search_completed"]
 
 
 def test_vendored_native_helper_contains_no_second_approval_policy():

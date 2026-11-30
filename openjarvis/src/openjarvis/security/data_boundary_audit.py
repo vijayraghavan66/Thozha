@@ -223,6 +223,7 @@ BROWSER_TOOLS = {
     "browser_screenshot",
     "browser_search",
     "browser_type",
+    "safari_youtube_search",
     "web_browser",
 }
 GENERIC_NETWORK_TOOLS = {"http_request"}
