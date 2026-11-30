@@ -11,6 +11,8 @@ from openjarvis.tasks.task_workspace import TaskWorkspace
 CONTROL_MCP_TOOLS = frozenset({
     "click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace",
     "desktop_action", "safari_youtube_search",
+    "desktop_status", "desktop_apps", "desktop_observe", "get_disk_usage",
+    "get_system_info", "get_active_app", "capture_screen",
 })
 _TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -43,6 +45,10 @@ def create_mcp_approval(
     if source == "jarvis_link" and metadata.get("scope") != "assistant":
         raise PermissionError("Link task scope does not match its stored authorization")
 
+    from openjarvis.security.authorization_policy import (
+        classify_mac_operation,
+        record_decision,
+    )
     from openjarvis.tasks.supervisor import LINK_SCOPE_CAPABILITIES, canonical_json, operation_target
 
     if source == "jarvis_link":
@@ -59,6 +65,26 @@ def create_mcp_approval(
 
     operation = f"mcp:jarvis_mac:{tool}"
     target = operation_target(operation, arguments)
+    from openjarvis.mac_desktop_mcp import _mac_control_allowed_apps
+
+    decision = classify_mac_operation(
+        task,
+        tool=tool,
+        arguments=arguments,
+        allowlisted_apps=_mac_control_allowed_apps(),
+    )
+    record_decision(
+        store,
+        task_id=task_id,
+        operation=operation,
+        target=target,
+        decision=decision,
+        stage="approval_create",
+    )
+    if decision.outcome != "APPROVAL_REQUIRED":
+        raise PermissionError(
+            f"Supervisor policy returned {decision.outcome}; an approval record is not applicable"
+        )
     reason = "Mac control changes the current computer and needs one exact user approval."
     if tool == "desktop_action":
         from openjarvis.mac_desktop_mcp import _desktop_action_approval_reason

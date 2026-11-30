@@ -2901,7 +2901,12 @@ async def _decide_approval_for_actor(
             allowed_mcp_tools = {"approve_plan", "write_project_file", "run_project_tests", "import_project_patch"}
             source_ok = is_link_task and metadata.get("source") == "jarvis_link" and metadata.get("scope") == "development"
         else:
-            allowed_mcp_tools = {"click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace", "desktop_action", "safari_youtube_search"}
+            allowed_mcp_tools = {
+                "click", "type_text", "press_key", "scroll", "open_app",
+                "open_browser_workspace", "desktop_action", "safari_youtube_search",
+                "desktop_status", "desktop_apps", "desktop_observe", "get_disk_usage",
+                "get_system_info", "get_active_app", "capture_screen",
+            }
             source_ok = metadata.get("source") in {"agent_chat", "jarvis_link"}
         if mcp_tool not in allowed_mcp_tools or not source_ok:
             return _consume_approved_operation_without_dispatch(
@@ -2973,6 +2978,8 @@ async def _decide_approval_for_actor(
                 supervisor_approved=True,
                 supervisor_approval_id=approval_id,
                 supervisor_task_id=task_id,
+                supervisor_task_source=str(metadata.get("source") or ""),
+                supervisor_task_scope=str(metadata.get("scope") or ""),
                 supervisor_operation=operation,
                 supervisor_target=item["target"],
                 supervisor_operation_digest=item["args_digest"],

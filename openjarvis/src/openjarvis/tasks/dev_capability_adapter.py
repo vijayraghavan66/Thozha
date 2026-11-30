@@ -223,6 +223,21 @@ class DevelopmentCapabilityMCPAdapter:
         digest = operation_digest(PLAN_APPROVAL_OPERATION, target, arguments)
         encoded_spec = self._encode_spec(spec)
         store = self.capability_store
+        from openjarvis.security.authorization_policy import PolicyDecision, record_decision
+        from openjarvis.tasks.task_workspace import TaskWorkspace
+
+        record_decision(
+            self.supervisor_store,
+            task_id=self.task_id,
+            operation=PLAN_APPROVAL_OPERATION,
+            target=TaskWorkspace(self.task_id).workspace_id,
+            decision=PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "the development workspace plan must receive one exact owner approval",
+                TaskWorkspace(self.task_id).workspace_id,
+            ),
+            stage="plan_request",
+        )
 
         # Lock the local plan slot while interacting with SupervisorStore. If this
         # process exits after supervisor approval creation but before binding commit,
@@ -426,13 +441,15 @@ class DevelopmentCapabilityMCPAdapter:
             raise CapabilityError(
                 "IDENTITY_MISMATCH", "task identity or configured workspace changed"
             )
-        return self.capability_store.issue(
+        capability_id = self.capability_store.issue(
             spec,
             supervisor_store=self.supervisor_store,
             approval_id=approval_id,
             task_id=self.task_id,
             requester_actor=owner,
         )
+        self._record_task_scope_decision("approve_plan", target="approved task workspace")
+        return capability_id
 
     def prepare_approved_plan_issuance(self, approval_id: str) -> None:
         """Persist an inert issuance intent before an outer dispatcher consumes the approval."""
@@ -502,6 +519,28 @@ class DevelopmentCapabilityMCPAdapter:
                 "OP_ID_INVALID", "operation ID must be 8–128 URL-safe characters"
             )
 
+    def _record_task_scope_decision(self, tool: str, *, target: str = "") -> None:
+        from openjarvis.security.authorization_policy import (
+            classify_development_operation,
+            record_decision,
+        )
+
+        task = self.supervisor_store.get_task(self.task_id)
+        active = task is not None and task.get("state") in _ACTIVE_STATES
+        decision = classify_development_operation(
+            capability_bound=True,
+            active_task=active,
+            task_scope_id="devscope_" + hashlib.sha256(self.task_id.encode("utf-8")).hexdigest()[:24],
+        )
+        record_decision(
+            self.supervisor_store,
+            task_id=self.task_id,
+            operation=f"mcp:jarvis_dev:{tool}",
+            target=target or "approved task workspace",
+            decision=decision,
+            stage="capability_dispatch",
+        )
+
     def authorize_write(
         self, capability_id: str, *, op_id: str, rel_path: str, content: str | bytes
     ) -> dict[str, Any]:
@@ -526,6 +565,7 @@ class DevelopmentCapabilityMCPAdapter:
             task_id=self.task_id,
             requester_actor=owner,
         )
+        self._record_task_scope_decision("write_project_file", target=rel_path)
         return {"target": target, "bytes": len(data), "sha256": content_digest}
 
     def authorize_test(
@@ -534,7 +574,7 @@ class DevelopmentCapabilityMCPAdapter:
         """Authorize a fixed test identifier; arbitrary shell is impossible."""
         self._validate_operation_id(op_id)
         device_id, user_id, owner = self._operation_context(capability_id)
-        return self.capability_store.authorize_test(
+        command_tokens = self.capability_store.authorize_test(
             capability_id,
             device_id=device_id,
             user_id=user_id,
@@ -544,6 +584,8 @@ class DevelopmentCapabilityMCPAdapter:
             task_id=self.task_id,
             requester_actor=owner,
         )
+        self._record_task_scope_decision("run_project_tests", target="fixed project test command")
+        return command_tokens
 
     def artifact_manifest(
         self, capability_id: str, *, op_id: str, rel_paths: list[str],
@@ -552,7 +594,7 @@ class DevelopmentCapabilityMCPAdapter:
         """Return a bounded hash manifest for artifacts under the approved workspace."""
         self._validate_operation_id(op_id)
         device_id, user_id, owner = self._operation_context(capability_id)
-        return self.capability_store.artifact_manifest(
+        manifest = self.capability_store.artifact_manifest(
             capability_id,
             device_id=device_id,
             user_id=user_id,
@@ -563,6 +605,8 @@ class DevelopmentCapabilityMCPAdapter:
             rel_paths=rel_paths,
             file_reader=file_reader,
         )
+        self._record_task_scope_decision("artifact_manifest", target="approved task workspace")
+        return manifest
 
     def artifact_export(
         self, capability_id: str, *, op_id: str, rel_paths: list[str],
@@ -571,17 +615,19 @@ class DevelopmentCapabilityMCPAdapter:
         """Authorize bounded archive inputs and retrieve only those guest files."""
         self._validate_operation_id(op_id)
         device_id, user_id, owner = self._operation_context(capability_id)
-        return self.capability_store.artifact_export(
+        artifact = self.capability_store.artifact_export(
             capability_id, device_id=device_id, user_id=user_id, task_id=self.task_id,
             requester_actor=owner, supervisor_store=self.supervisor_store, op_id=op_id,
             rel_paths=rel_paths, file_reader=file_reader,
         )
+        self._record_task_scope_decision("artifact_export", target="approved task workspace")
+        return artifact
 
     def consume_repair(self, capability_id: str, *, op_id: str) -> int:
         """Spend one repair allowance without increasing any other plan limit."""
         self._validate_operation_id(op_id)
         device_id, user_id, owner = self._operation_context(capability_id)
-        return self.capability_store.consume_repair(
+        remaining = self.capability_store.consume_repair(
             capability_id,
             device_id=device_id,
             user_id=user_id,
@@ -590,6 +636,8 @@ class DevelopmentCapabilityMCPAdapter:
             task_id=self.task_id,
             requester_actor=owner,
         )
+        self._record_task_scope_decision("consume_repair", target="approved task workspace")
+        return remaining
 
     def revoke_after_cancellation(self) -> int:
         """Revoke capabilities only after supervisor cancellation is durable."""

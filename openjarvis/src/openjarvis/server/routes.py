@@ -842,6 +842,25 @@ def _handle_agent(
             (time.perf_counter_ns() - agent_started_ns) / 1_000_000, trace_task,
         )
 
+    if result.metadata.get("error") is True:
+        try:
+            from openjarvis.tasks.supervisor import (
+                current_task_context,
+                get_supervisor_store,
+            )
+
+            task_context = current_task_context()
+            task = (
+                get_supervisor_store().get_task(task_context.task_id)
+                if task_context is not None
+                else None
+            )
+        except Exception:
+            task_context = None
+            task = None
+        if task_context is not None and task and task.get("state") == "RUNNING":
+            raise RuntimeError("supervised_agent_reported_error")
+
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),
         completion_tokens=result.metadata.get("completion_tokens", 0),

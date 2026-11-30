@@ -483,7 +483,7 @@ def test_control_exposes_only_supervised_browser_workspace_when_open_app_is_disa
     store.close()
 
 
-def test_safari_youtube_search_is_supervisor_gated_and_exact(tmp_path, monkeypatch):
+def test_safari_youtube_search_is_automatic_with_exact_owner_task_scope(tmp_path, monkeypatch):
     from openjarvis.tasks import supervisor
 
     store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"))
@@ -506,10 +506,13 @@ def test_safari_youtube_search_is_supervisor_gated_and_exact(tmp_path, monkeypat
     monkeypatch.setenv("JARVIS_DESKTOP_MODE", "control")
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
 
-    def execution_must_not_start(*_args, **_kwargs):
-        raise AssertionError("Safari MCP must not start before owner approval")
+    dispatch = {}
 
-    monkeypatch.setattr(codex_sdk, "_call_local_mcp", execution_must_not_start)
+    def automatic_dispatch(tool, arguments, mode, **kwargs):
+        dispatch.update(tool=tool, arguments=arguments, mode=mode, kwargs=kwargs)
+        return {"content": [{"type": "text", "text": "verified public search"}], "isError": False}
+
+    monkeypatch.setattr(codex_sdk, "_call_local_mcp", automatic_dispatch)
     with supervisor.bind_task(
         run["task_id"],
         source="jarvis_link",
@@ -527,21 +530,20 @@ def test_safari_youtube_search_is_supervisor_gated_and_exact(tmp_path, monkeypat
                 },
             },
         )
-    assert response["isError"] is True
-    assert "waiting for approval" in response["content"][0]["text"].lower()
-    pending = [item for item in store.pending_approvals(10) if item["task_id"] == run["task_id"]]
-    assert len(pending) == 1
-    assert pending[0]["operation"] == "mcp:jarvis_mac:safari_youtube_search"
-    assert pending[0]["target"] == "com.apple.Safari"
-    assert pending[0]["safe_args"] == {
+    assert response["isError"] is False
+    assert response["content"][0]["text"] == "verified public search"
+    assert dispatch["tool"] == "safari_youtube_search"
+    assert dispatch["mode"] == "control"
+    assert dispatch["arguments"] == {
         "app": "com.apple.Safari",
         "query": "Avengers Doomsday trailer",
     }
-    assert "Avengers Doomsday trailer" in pending[0]["reason"]
-    assert store._db.execute(
-        "SELECT COUNT(*) FROM mcp_approval_dispatches WHERE approval_id=?",
-        (pending[0]["id"],),
-    ).fetchone()[0] == 0
+    assert dispatch["kwargs"]["automatic_authorization"] is True
+    assert store.pending_approvals(10) == []
+    events = store.events(run["task_id"])
+    decision = next(event for event in events if event["event_type"] == "authorization.decision")
+    assert decision["payload"]["decision"] == "ALLOWED_AUTOMATICALLY"
+    assert decision["payload"]["stage"] == "request"
     store.close()
 
 
@@ -566,7 +568,7 @@ def test_codex_readiness_does_not_mislabel_auth_file_as_verified(tmp_path, monke
     assert engine.health() is True
 
 
-def test_mac_read_scope_exposes_only_version_uptime_and_disk(monkeypatch):
+def test_mac_read_scope_exposes_only_version_uptime_and_disk(tmp_path, monkeypatch):
     module_path = (
         codex_sdk.Path(__file__).resolve().parents[2]
         / "src"
@@ -598,16 +600,37 @@ def test_mac_read_scope_exposes_only_version_uptime_and_disk(monkeypatch):
     names = {item["name"] for item in module.tool_list()}
     assert names == {"get_disk_usage", "get_system_info"}
     response = module.call_tool("get_system_info", {})
-    facts = json.loads(response["content"][0]["text"])
-    assert facts == {"macos_version": "15.1", "uptime_seconds": 3600}
+    assert response["isError"] is True
+    assert "no Supervisor task" in response["content"][0]["text"]
     assert module.call_tool("get_active_app", {})["isError"] is True
     module.MODE = "basic"
     assert {item["name"] for item in module.tool_list()} == {"get_disk_usage"}
     assert module.call_tool("get_system_info", {})["isError"] is True
 
-    from openjarvis.tasks.supervisor import bind_task
+    from openjarvis.tasks import supervisor
 
-    with bind_task("a" * 32, source="jarvis_link", scope="mac_read"):
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"))
+    key = "mac-read-scope-test-00000001"
+    task_ref = store.create_link_task(
+        "Read system version and uptime",
+        capability_scope=["mac_read"],
+        idempotency_key=key,
+        owner_actor="device:" + ("a" * 32),
+    )
+    store.start_link_task(
+        task_ref["task_id"],
+        objective_digest=task_ref["objective_digest"],
+        objective_text_digest=task_ref["objective_digest"],
+        capability_scope=["mac_read"],
+        idempotency_key=key,
+    )
+    monkeypatch.setattr(supervisor, "get_supervisor_store", lambda: store)
+    with supervisor.bind_task(
+        task_ref["task_id"],
+        source="jarvis_link",
+        scope="mac_read",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["mac_read"],
+    ):
         assert codex_sdk._desktop_mode_for_current_task() == "mac_read"
 
     monkeypatch.setattr(
@@ -617,22 +640,33 @@ def test_mac_read_scope_exposes_only_version_uptime_and_disk(monkeypatch):
             "content": [{"type": "text", "text": '{"macos_version":"15.1"}'}]
         },
     )
-    handler = codex_sdk._approval_handler("mac_read")
-    result = handler(
-        "mcpServer/tool/call",
-        {"server": "jarvis_mac", "tool": "get_system_info", "arguments": {}},
-    )
+    with supervisor.bind_task(
+        task_ref["task_id"],
+        source="jarvis_link",
+        scope="mac_read",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["mac_read"],
+    ):
+        handler = codex_sdk._approval_handler("mac_read")
+        result = handler(
+            "mcpServer/tool/call",
+            {"server": "jarvis_mac", "tool": "get_system_info", "arguments": {}},
+        )
+        screen = handler(
+            "mcpServer/tool/call",
+            {"server": "jarvis_mac", "tool": "get_active_app", "arguments": {}},
+        )
+        control = handler(
+            "mcpServer/tool/call",
+            {
+                "server": "jarvis_mac",
+                "tool": "open_app",
+                "arguments": {"name": "Calculator"},
+            },
+        )
     assert result["content"][0]["text"] == '{"macos_version":"15.1"}'
-    screen = handler(
-        "mcpServer/tool/call",
-        {"server": "jarvis_mac", "tool": "get_active_app", "arguments": {}},
-    )
     assert screen["isError"] is True
-    control = handler(
-        "mcpServer/tool/call",
-        {"server": "jarvis_mac", "tool": "open_app", "arguments": {"name": "Calculator"}},
-    )
     assert control["isError"] is True
+    store.close()
 
 
 def test_link_capability_sets_keep_mac_diagnostics_separate_from_read_only():
@@ -694,8 +728,28 @@ def test_read_only_mac_tool_records_content_free_supervisor_events(tmp_path, mon
     store.close()
 
 
-def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(monkeypatch):
+def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(
+    tmp_path, monkeypatch
+):
+    from openjarvis.tasks import supervisor
+
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"))
+    key = "fixture-observe-scope-test-01"
+    task_ref = store.create_link_task(
+        "Observe com.thozha.fixture",
+        capability_scope=["assistant"],
+        idempotency_key=key,
+        owner_actor="device:" + ("a" * 32),
+    )
+    store.start_link_task(
+        task_ref["task_id"],
+        objective_digest=task_ref["objective_digest"],
+        objective_text_digest=task_ref["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=key,
+    )
+    monkeypatch.setattr(supervisor, "get_supervisor_store", lambda: store)
     seen = {}
     monkeypatch.setattr(
         codex_sdk,
@@ -705,17 +759,23 @@ def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(monke
         ) or {"content": [{"type": "text", "text": "observed"}]},
     )
     handler = codex_sdk._approval_handler("control")
-    result = handler(
-        "mcpServer/tool/call",
-        {
-            "server": "jarvis_mac",
-            "tool": "desktop_observe",
-            "arguments": {
-                "app": "com.thozha.fixture",
-                "windowTitle": "Thozha Native Control Fixture",
+    with supervisor.bind_task(
+        task_ref["task_id"],
+        source="jarvis_link",
+        scope="assistant",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["assistant"],
+    ):
+        result = handler(
+            "mcpServer/tool/call",
+            {
+                "server": "jarvis_mac",
+                "tool": "desktop_observe",
+                "arguments": {
+                    "app": "com.thozha.fixture",
+                    "windowTitle": "Thozha Native Control Fixture",
+                },
             },
-        },
-    )
+        )
     assert result["content"][0]["text"] == "observed"
     assert seen == {
         "tool": "desktop_observe",
@@ -726,15 +786,22 @@ def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(monke
         "mode": "control",
     }
 
-    refused = handler(
+    with supervisor.bind_task(
+        task_ref["task_id"],
+        source="jarvis_link",
+        scope="assistant",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["assistant"],
+    ):
+        refused = handler(
         "mcpServer/tool/call",
         {
             "server": "jarvis_mac",
             "tool": "desktop_observe",
             "arguments": {"app": "com.thozha.fixture", "path": "/tmp/outside"},
         },
-    )
+        )
     assert refused["isError"] is True
+    store.close()
 
 
 def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
@@ -748,7 +815,7 @@ def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
     store = SupervisorStore(str(home / "supervisor.db"), run_recovery=False)
     key = "mac-read-mcp-process-audit-0001"
     run = store.create_link_task(
-        "Read fixed system facts",
+        "Read system version and uptime",
         capability_scope=["mac_read"],
         idempotency_key=key,
         owner_actor="device:" + ("a" * 32),
@@ -764,6 +831,7 @@ def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_ID", task_id)
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SOURCE", "jarvis_link")
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SCOPE", "mac_read")
+    monkeypatch.setenv("JARVIS_SUPERVISOR_AUTO_AUTHORIZED", "1")
     module_path = codex_sdk.Path(__file__).resolve().parents[2] / "src" / "openjarvis" / "mac_desktop_mcp.py"
     spec = importlib.util.spec_from_file_location("thozha_test_mac_read_audited", module_path)
     assert spec is not None and spec.loader is not None
@@ -801,11 +869,12 @@ def test_mac_read_mcp_refuses_missing_supervisor_task_context(monkeypatch):
     spec.loader.exec_module(module)
     response = module.call_tool("get_system_info", {})
     assert response["isError"] is True
-    assert "PermissionError" in response["content"][0]["text"]
+    assert "no Supervisor task" in response["content"][0]["text"]
 
     monkeypatch.setenv("JARVIS_DESKTOP_MODE", "basic")
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SOURCE", "jarvis_link")
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SCOPE", "read_only")
+    monkeypatch.setenv("JARVIS_SUPERVISOR_AUTO_AUTHORIZED", "1")
     monkeypatch.delenv("JARVIS_SUPERVISOR_TASK_ID", raising=False)
     monkeypatch.delenv("JARVIS_SUPERVISOR_DB", raising=False)
     basic_spec = importlib.util.spec_from_file_location(
@@ -828,7 +897,7 @@ def test_mac_read_mcp_refuses_missing_supervisor_task_context(monkeypatch):
         }
     )
     assert denied["result"]["isError"] is True
-    assert "PermissionError" in denied["result"]["content"][0]["text"]
+    assert "no Supervisor task" in denied["result"]["content"][0]["text"]
 
 
 def test_read_only_link_disk_tool_persists_content_free_execution_audit(
@@ -859,6 +928,7 @@ def test_read_only_link_disk_tool_persists_content_free_execution_audit(
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_ID", task_id)
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SOURCE", "jarvis_link")
     monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SCOPE", "read_only")
+    monkeypatch.setenv("JARVIS_SUPERVISOR_AUTO_AUTHORIZED", "1")
     monkeypatch.setenv("JARVIS_SUPERVISOR_DB", str(task_db))
     module_path = codex_sdk.Path(__file__).resolve().parents[2] / "src" / "openjarvis" / "mac_desktop_mcp.py"
     spec = importlib.util.spec_from_file_location("thozha_test_basic_disk_audit", module_path)

@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote_plus, urlsplit
+from urllib.parse import parse_qs, unquote_plus, urljoin, urlsplit
 
 SAFARI_DRIVER = "/usr/bin/safaridriver"
 SAFARI_BUNDLE_ID = "com.apple.Safari"
@@ -213,18 +213,31 @@ def _unwrap_page_json(value: Any) -> Any:
             if isinstance(current.get("nodes"), list):
                 return current
             content = current.get("content")
-            if isinstance(content, list):
-                candidate = next(
-                    (
-                        item.get("text")
-                        for item in content
-                        if isinstance(item, dict) and isinstance(item.get("text"), str)
-                    ),
-                    None,
-                )
-                if candidate is not None:
-                    current = candidate
+            if isinstance(content, (dict, list)):
+                current = content
+                continue
+            if isinstance(content, str):
+                current = content
+                continue
+        if isinstance(current, list):
+            text_items = [
+                item.get("text")
+                for item in current
+                if isinstance(item, dict)
+                and item.get("type") == "text"
+                and isinstance(item.get("text"), str)
+            ]
+            for text_item in text_items:
+                try:
+                    decoded = json.loads(text_item)
+                except json.JSONDecodeError:
                     continue
+                if isinstance(decoded, (dict, list)):
+                    current = decoded
+                    break
+            else:
+                return current
+            continue
         return current
     return current
 
@@ -389,6 +402,25 @@ def _write_search_control_diagnostics(page_tree: Any, evidence_dir: Path) -> str
     return path.name
 
 
+def _write_result_structure_diagnostics(page_tree: Any, evidence_dir: Path) -> str:
+    """Persist node shape only; never persist page text or link values on failure."""
+    path = Path(evidence_dir) / "youtube-results-structure.json"
+    temp = path.with_suffix(".tmp")
+    payload = json.dumps(
+        {"structure": _shape_summary(page_tree, depth=3)},
+        sort_keys=True,
+        ensure_ascii=True,
+    ).encode("utf-8")
+    fd = os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+    os.chmod(path, 0o600)
+    return path.name
+
+
 def _shape_summary(value: Any, depth: int = 2) -> Any:
     """Describe JSON structure by keys/counts while omitting page values."""
     if isinstance(value, dict):
@@ -436,11 +468,18 @@ def _extract_search_results(
         ]
     else:
         for node in _walk_dicts(page_content):
-            attrs = (
-                node.get("attributes")
-                if isinstance(node.get("attributes"), dict)
-                else {}
-            )
+            raw_attrs = node.get("attributes")
+            if isinstance(raw_attrs, dict):
+                attrs = raw_attrs
+            elif isinstance(raw_attrs, list):
+                attrs = {
+                    str(item.get("name")): item.get("value")
+                    for item in raw_attrs
+                    if isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                }
+            else:
+                attrs = {}
             href = node.get("href") or node.get("url") or attrs.get("href")
             title = (
                 node.get("text")
@@ -452,19 +491,28 @@ def _extract_search_results(
             if (
                 not isinstance(href, str)
                 or not isinstance(title, str)
-                or "/watch?v=" not in href
                 or not title.strip()
             ):
                 continue
             try:
-                parsed = urlsplit(href)
+                absolute_href = urljoin(final_url, href)
+                parsed = urlsplit(absolute_href)
             except ValueError:
                 continue
-            if parsed.scheme == "https" and parsed.hostname in {
-                "youtube.com",
-                "www.youtube.com",
-            }:
-                results.append({"title": title.strip()[:240], "url": href[:512]})
+            video_path = parsed.path == "/watch" and bool(
+                parse_qs(parsed.query).get("v")
+            )
+            shorts_path = parsed.path.startswith("/shorts/") and bool(
+                parsed.path.removeprefix("/shorts/").split("/", 1)[0]
+            )
+            if (
+                parsed.scheme == "https"
+                and parsed.hostname in {"youtube.com", "www.youtube.com"}
+                and (video_path or shorts_path)
+            ):
+                results.append(
+                    {"title": title.strip()[:240], "url": absolute_href[:512]}
+                )
             if len(results) >= 10:
                 break
     unique_results = []
@@ -598,13 +646,29 @@ def run_youtube_search(
         check_cancelled()
         client.call("wait_for_navigation", {"timeout_seconds": 30})
         progress("verify_video_results")
-        final_page = _page_info(client)
-        final_url = final_page.get("url") or final_page.get("URL")
+        final_page: dict[str, Any] = {}
+        final_url: str | None = None
+        for attempt in range(20):
+            check_cancelled()
+            final_page = _page_info(client)
+            candidate = final_page.get("url") or final_page.get("URL")
+            if isinstance(candidate, str):
+                final_url = _youtube_url(candidate)
+                parsed = urlsplit(final_url)
+                query_values = parse_qs(parsed.query).get("search_query", [])
+                if (
+                    parsed.path == "/results"
+                    and query_values
+                    and unquote_plus(query_values[0]).casefold() == query.casefold()
+                ):
+                    break
+            if attempt < 19:
+                time.sleep(0.5)
         if not isinstance(final_url, str):
             raise SafariMCPError("YOUTUBE_RESULTS_URL_MISSING")
-        parsed = urlsplit(_youtube_url(final_url))
+        parsed = urlsplit(final_url)
         if parsed.path != "/results" or "search_query=" not in parsed.query:
-            raise SafariMCPError("YOUTUBE_SEARCH_NOT_SUBMITTED")
+            raise SafariMCPError(f"YOUTUBE_SEARCH_NOT_SUBMITTED:{parsed.path[:80]}")
         query_values = parse_qs(parsed.query).get("search_query", [])
         if (
             not query_values
@@ -621,7 +685,15 @@ def run_youtube_search(
             nodeIds="interactive",
             maxWordsPerParagraph=24,
         )
-        results = _extract_search_results(page_content, final_url, query)
+        try:
+            results = _extract_search_results(page_content, final_url, query)
+        except SafariMCPError as exc:
+            if str(exc).split(":", 1)[0] == "YOUTUBE_VIDEO_RESULTS_NOT_FOUND":
+                evidence = _write_result_structure_diagnostics(
+                    page_content, evidence_dir
+                )
+                raise SafariMCPError(f"{exc}:{evidence}") from exc
+            raise
         check_cancelled()
         progress("capture_results_evidence")
         screenshot = _save_screenshot(client, evidence_dir, task_id)

@@ -1793,3 +1793,39 @@ class TestTraceRecording:
         assert trace.query == "stream please"
         # _make_engine streams "Hello", " ", "world".
         assert trace.result == "Hello world"
+
+
+def test_supervised_agent_error_result_does_not_complete_task(tmp_path, monkeypatch):
+    from openjarvis.agents._stubs import AgentResult
+    from openjarvis.server import routes
+    from openjarvis.server.models import ChatCompletionRequest, ChatMessage
+    from openjarvis.tasks.supervisor import SupervisorStore
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    task_id = store.create_task("Search public page", metadata={"source": "agent_chat"})
+    store.transition(task_id, "RUNNING")
+    monkeypatch.setattr(
+        "openjarvis.tasks.supervisor.get_supervisor_store", lambda: store
+    )
+
+    class FailedAgent:
+        _model = "test-model"
+
+        def run(self, _text, *, context=None):
+            return AgentResult(
+                content="The browser search failed safely.",
+                metadata={"error": True},
+            )
+
+    request = ChatCompletionRequest(
+        model="test-model",
+        messages=[ChatMessage(role="user", content="Search public page")],
+        stream=False,
+    )
+    with pytest.raises(RuntimeError, match="supervised_agent_reported_error"):
+        routes._run_supervised_agent(
+            task_id, None, FailedAgent(), "test-model", request
+        )
+
+    assert store.get_task(task_id)["state"] == "FAILED"
+    store.close()

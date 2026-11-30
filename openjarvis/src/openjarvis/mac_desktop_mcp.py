@@ -23,6 +23,7 @@ from openjarvis.security.mac_mcp_policy import (
     open_app_mcp_enabled,
     record_open_app_event,
 )
+from openjarvis.security.authorization_policy import task_authorization_scope
 from openjarvis.tasks.task_workspace import TaskWorkspace
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
@@ -38,6 +39,7 @@ _SUPERVISOR_SCOPE = os.environ.get("JARVIS_SUPERVISOR_TASK_SCOPE", "")
 _SUPERVISOR_OPERATION = os.environ.get("JARVIS_SUPERVISOR_OPERATION", "")
 _SUPERVISOR_TARGET = os.environ.get("JARVIS_SUPERVISOR_TARGET", "")
 _SUPERVISOR_DIGEST = os.environ.get("JARVIS_SUPERVISOR_OPERATION_DIGEST", "")
+_SUPERVISOR_AUTO_AUTHORIZED = os.environ.get("JARVIS_SUPERVISOR_AUTO_AUTHORIZED") == "1"
 _STORE = None
 MAC_CONTROL_VENDOR = Path(__file__).resolve().parent / "mac_control_vendor" / "opencomputer"
 MAC_CONTROL_BRIDGE = MAC_CONTROL_VENDOR / "thozha-bridge.mjs"
@@ -351,6 +353,71 @@ def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool
     store.record_event(task_id, f"mac.desktop.{stage}", payload)
     return True
 
+
+def _authorization_decision(name: str, args: dict[str, Any], *, stage: str):
+    from openjarvis.security.authorization_policy import (
+        PolicyDecision,
+        classify_mac_operation,
+        record_decision,
+    )
+    from openjarvis.tasks.supervisor import operation_target
+
+    if not _SUPERVISOR_TASK_ID:
+        return PolicyDecision("DENIED", "no Supervisor task is bound to this operation")
+    store = _supervisor_store()
+    task = store.get_task(_SUPERVISOR_TASK_ID)
+    if task is None:
+        return PolicyDecision("DENIED", "the bound Supervisor task does not exist")
+    operation = f"mcp:jarvis_mac:{name}"
+    target = operation_target(operation, args)
+    decision = classify_mac_operation(
+        task,
+        tool=name,
+        arguments=args,
+        allowlisted_apps=_mac_control_allowed_apps(),
+    )
+    record_decision(
+        store,
+        task_id=_SUPERVISOR_TASK_ID,
+        operation=operation,
+        target=target,
+        decision=decision,
+        stage=stage,
+    )
+    return decision
+
+
+def _risk_decision(name: str, args: dict[str, Any], *, stage: str):
+    """Re-evaluate an actual Mac MCP operation against its persisted task scope."""
+    from openjarvis.security.authorization_policy import (
+        PolicyDecision,
+        classify_mac_operation,
+        record_decision,
+    )
+    from openjarvis.tasks.supervisor import operation_target
+
+    if not _SUPERVISOR_TASK_ID:
+        return PolicyDecision("DENIED", "no Supervisor task is bound to the operation")
+    store = _supervisor_store()
+    task = store.get_task(_SUPERVISOR_TASK_ID)
+    operation = f"mcp:jarvis_mac:{name}"
+    target = operation_target(operation, args)
+    decision = classify_mac_operation(
+        task,
+        tool=name,
+        arguments=args,
+        allowlisted_apps=_mac_control_allowed_apps(),
+    )
+    record_decision(
+        store,
+        task_id=_SUPERVISOR_TASK_ID,
+        operation=operation,
+        target=target,
+        decision=decision,
+        stage=stage,
+    )
+    return decision
+
 def _safe_application(args: dict[str, Any]) -> str:
     value = args.get("name")
     if not isinstance(value, str):
@@ -630,7 +697,7 @@ def tool_list():
         common += [
           {"name":"desktop_status","description":"Read macOS Accessibility/Screen Recording permission status and the foreground app only when it is in the administrator allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"desktop_apps","description":"List only running applications explicitly allowed by the administrator's exact bundle-ID allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
-          {"name":"desktop_observe","description":"Read accessible windows and structured controls of one explicitly allowed app. Selectors can use exact role, label, or identifier.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","maxLength":200}},"required":["app"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"desktop_observe","description":"Read accessible windows and structured controls only when the app is both administrator-allowlisted and named in the owner task scope. Selectors can use exact role, label, or identifier.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","maxLength":200}},"required":["app"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"get_active_app","description":"Read the frontmost Mac app and window title.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"capture_screen","description":"Capture the current screen for visual analysis; screenshot is sent to GPT-6 Luna.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
@@ -638,7 +705,7 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires an explicit interactionMode and one exact Thozha Supervisor approval. An HTTPS URL can be opened only in foreground Safari and is included in the exact approval. A foreground launch may explicitly restart the exact allowlisted app after owner approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
+            "description": "Launch an administrator-allowlisted app explicitly named in the owner task without another prompt. A task-scoped credential-free HTTPS URL may open in Safari only when its host is within the owner-authored task scope. Clicks, text entry, key presses, app restarts, sensitive actions, and scope expansions require one exact Supervisor approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -664,14 +731,14 @@ def tool_list():
           {"name":"click","description":"Click a visible coordinate. Include target label and reason; high-impact actions require phone approval.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","double"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["x","y","target","reason"],"additionalProperties":False}},
           {"name":"type_text","description":"Type into the focused field. Never type passwords, one-time codes, API keys, or payment details.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"target":{"type":"string"},"reason":{"type":"string"}},"required":["text","target","reason"],"additionalProperties":False}},
           {"name":"press_key","description":"Press one supported key. Enter always requires phone approval.","inputSchema":{"type":"object","properties":{"key":{"type":"string","enum":["enter","tab","esc","space","delete","arrow-up","arrow-down","arrow-left","arrow-right"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["key","target","reason"],"additionalProperties":False}},
-          {"name":"scroll","description":"Scroll a small amount in the current app.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":8},"target":{"type":"string"}},"required":["direction","target"],"additionalProperties":False}},
+          {"name":"scroll","description":"Scroll a bounded amount in a currently scoped app. The Supervisor applies the task's risk policy before dispatch.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":8},"target":{"type":"string"}},"required":["direction","target"],"additionalProperties":False}},
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
     if MODE in {"control", "workspace"}:
-        common.append({"name":"open_browser_workspace","description":"Open the task-scoped OpenComputer Chrome profile only after the exact credential-free http(s) URL receives Supervisor approval; this does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
+        common.append({"name":"open_browser_workspace","description":"Open a credential-free HTTPS URL in the task-scoped OpenComputer browser profile. Public hosts explicitly named in the owner task may open automatically; other hosts require Supervisor review. This does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
         common.append({
             "name": "safari_youtube_search",
-            "description": "After exact Supervisor approval, use Apple's Safari MCP server to open an agent-owned Safari window, navigate only to YouTube, search using the page's actual search control, and return verified results. This does not list, switch, modify, or close existing Safari tabs.",
+            "description": "Use Apple's Safari MCP server to open an agent-owned Safari window, navigate only to YouTube, search with the exact query from this owner-authored task, and return verified results. The exact in-scope public search can run automatically; broader navigation or queries require Supervisor review. This does not list, switch, modify, or close existing Safari tabs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -702,12 +769,33 @@ def call_tool(name,args):
                 return text_result("Process ID must be a positive integer.", True)
             if "windowTitle" in args and (not isinstance(args["windowTitle"], str) or len(args["windowTitle"]) > 200):
                 return text_result("Invalid window title.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("The consumed Supervisor approval did not match this exact Mac observation.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Automatic read was not authorized by the bound Supervisor task.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED":
+                if MODE == "control":
+                    return _request_supervisor_approval(name, args)
+                return text_result(f"Mac observation requires owner approval: {decision.reason}", True)
+            else:
+                return text_result(f"Mac observation denied by policy: {decision.reason}", True)
         app = str(args.get("app") or "")
         _record_desktop_event("started", tool=name, app=app)
         try:
             result = _run_opencomputer({"desktop_status":"status", "desktop_apps":"apps", "desktop_observe":"observe"}[name], args)
+            scoped = task_authorization_scope(_supervisor_store().get_task(_SUPERVISOR_TASK_ID)) if _SUPERVISOR_TASK_ID else None
+            scoped_apps = set(scoped[0].get("apps", [])) if scoped else set()
             if name == "desktop_status":
                 result = {key: result.get(key) for key in ("platform", "accessibility", "screenRecording", "frontmostApp", "allowedApps", "focusProtectionBlocked")}
+                result["allowedApps"] = [item for item in result.get("allowedApps", []) if item in scoped_apps]
+                if result.get("frontmostApp") not in scoped_apps:
+                    result["frontmostApp"] = "outside task scope"
+            elif name == "desktop_apps":
+                result["apps"] = [item for item in result.get("apps", []) if item.get("bundleId") in scoped_apps]
             _record_desktop_event("completed", tool=name, app=app, success=True, details={"elapsed_ms": int(result.get("elapsedMs", 0)) if isinstance(result, dict) else 0})
             return text_result(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         except Exception as exc:
@@ -724,6 +812,20 @@ def call_tool(name,args):
             return text_result("This task has no screen observation capability.", True)
         if args:
             return text_result("Read-only Mac tools do not accept arguments.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("The consumed Supervisor approval did not match this exact diagnostic.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Automatic diagnostic was not authorized by the bound Supervisor task.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED":
+                if MODE == "control":
+                    return _request_supervisor_approval(name, args)
+                return text_result(f"Read-only Mac tool requires owner approval: {decision.reason}", True)
+            else:
+                return text_result(f"Read-only Mac tool denied by policy: {decision.reason}", True)
         if name == "get_disk_usage":
             task_id, audit_store = _begin_mac_read_audit("get_disk_usage")
             try:
@@ -763,10 +865,20 @@ def call_tool(name,args):
         validation_error = _safari_youtube_search_validation_error(args)
         if validation_error:
             return text_result(validation_error, True)
-        if not _SUPERVISOR_APPROVAL_CONSUMED:
-            return _request_supervisor_approval(name, args)
-        if not _authorize_consumed_supervisor_operation(name, args):
-            return text_result("The consumed Supervisor approval did not match this exact Safari search; nothing was dispatched.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("The consumed Supervisor approval did not match this exact Safari search; nothing was dispatched.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome == "DENIED":
+                return text_result(f"Safari search denied by policy: {decision.reason}", True)
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Automatic Safari search is missing the Supervisor task authorization context.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+                return _request_supervisor_approval(name, args)
+            else:
+                return text_result(f"Safari search denied by policy: {decision.reason}", True)
         task_id = _SUPERVISOR_TASK_ID
         app = "com.apple.Safari"
         workspace = TaskWorkspace(task_id)
@@ -842,10 +954,20 @@ def call_tool(name,args):
         validation_error = _desktop_action_validation_error(args)
         if validation_error:
             return text_result(validation_error, True)
-        if not _SUPERVISOR_APPROVAL_CONSUMED:
-            return _request_supervisor_approval(name, args)
-        if not _authorize_consumed_supervisor_operation(name, args):
-            return text_result("The consumed Supervisor approval did not match this exact desktop operation; nothing was dispatched.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("The consumed Supervisor approval did not match this exact desktop operation; nothing was dispatched.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome == "DENIED":
+                return text_result(f"Desktop action denied by policy: {decision.reason}", True)
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Automatic desktop action is missing the Supervisor task authorization context.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+                return _request_supervisor_approval(name, args)
+            else:
+                return text_result(f"Desktop action denied by policy: {decision.reason}", True)
         app = args.get("app")
         action = args.get("action")
         interaction_mode = args.get("interactionMode", "foreground")
@@ -872,12 +994,21 @@ def call_tool(name,args):
             safe_detail = re.sub(r"[\x00-\x1f\x7f]+", " ", str(exc).split(":", 1)[1] if ":" in str(exc) else "").strip()[:240]
             _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details={**event_scope, "detail": safe_detail})
             return text_result(f"Native desktop action failed ({code}); no success is claimed. {exc}", True)
-    target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
     if _SUPERVISOR_APPROVAL_CONSUMED:
         if not _authorize_consumed_supervisor_operation(name,args):
             return text_result("Stored supervisor approval did not match this Mac operation; nothing was changed.",True)
     else:
-        return _request_supervisor_approval(name,args)
+        decision = _authorization_decision(name, args, stage="enforcement")
+        if decision.outcome == "DENIED":
+            return text_result(f"Mac operation denied by policy: {decision.reason}", True)
+        if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+            if not _SUPERVISOR_AUTO_AUTHORIZED:
+                return text_result("Automatic Mac operation is missing the Supervisor task authorization context.", True)
+        elif decision.outcome == "APPROVAL_REQUIRED":
+            return _request_supervisor_approval(name,args)
+        else:
+            return text_result(f"Mac operation denied by policy: {decision.reason}", True)
+    target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
     sensitive=bool(SENSITIVE.search(" ".join((name,target,reason,str(args.get("text") or "")))))
     if name=="press_key" and args.get("key")=="enter": sensitive=True
     if sensitive and not ask_sensitive(f"Confirm {name} on {target}: {reason}",{"tool":name,"target":target,"reason":reason}):

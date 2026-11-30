@@ -161,6 +161,35 @@ def test_search_interaction_uses_the_real_accessible_dom_node():
     ]
 
 
+def test_safari_page_content_mcp_wrapper_is_unwrapped_for_accessibility_nodes():
+    wrapped = {
+        "url": "https://www.youtube.com/",
+        "format": "json",
+        "content": [
+            {
+                "type": "text",
+                "text": json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "nodeId": "search-1",
+                                "tagName": "input",
+                                "ariaRole": "searchbox",
+                                "attributes": [
+                                    {"name": "name", "value": "search_query"}
+                                ],
+                            }
+                        ]
+                    }
+                ),
+            }
+        ],
+    }
+    tree = safari_mcp._unwrap_page_json(wrapped)
+
+    assert safari_mcp._find_search_node_uid(tree) == "search-1"
+
+
 def test_search_result_extraction_accepts_only_youtube_video_links():
     payload = {
         "nodes": [
@@ -186,6 +215,57 @@ def test_search_result_extraction_accepts_only_youtube_video_links():
     ]
 
 
+def test_search_result_extraction_reads_safari_mcp_attribute_arrays():
+    payload = {
+        "nodes": [
+            {
+                "tagName": "a",
+                "text": "Avengers Doomsday Trailer",
+                "attributes": [
+                    {
+                        "name": "href",
+                        "value": "https://www.youtube.com/watch?v=abc123",
+                    }
+                ],
+            }
+        ]
+    }
+
+    assert safari_mcp._extract_search_results(
+        payload,
+        "https://www.youtube.com/results?search_query=Avengers+Doomsday+trailer",
+        "Avengers Doomsday trailer",
+    ) == [
+        {
+            "title": "Avengers Doomsday Trailer",
+            "url": "https://www.youtube.com/watch?v=abc123",
+        }
+    ]
+
+
+def test_search_result_extraction_accepts_reordered_and_relative_youtube_urls():
+    payload = {
+        "nodes": [
+            {
+                "nodeName": "a",
+                "title": "Avengers Doomsday trailer",
+                "url": "/watch?si=tracking&v=abc123",
+            }
+        ]
+    }
+
+    assert safari_mcp._extract_search_results(
+        payload,
+        "https://www.youtube.com/results?search_query=Avengers+Doomsday+trailer",
+        "Avengers Doomsday trailer",
+    ) == [
+        {
+            "title": "Avengers Doomsday trailer",
+            "url": "https://www.youtube.com/watch?si=tracking&v=abc123",
+        }
+    ]
+
+
 def test_search_control_diagnostics_omit_page_text_and_values(tmp_path):
     data = {
         "nodes": [
@@ -205,6 +285,26 @@ def test_search_control_diagnostics_omit_page_text_and_values(tmp_path):
     assert "private page text" not in saved
     assert "current user content" not in saved
     assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
+
+
+def test_search_result_diagnostics_omit_page_text_and_urls(tmp_path):
+    name = safari_mcp._write_result_structure_diagnostics(
+        {
+            "nodes": [
+                {
+                    "tag": "a",
+                    "text": "private browsing history must not be persisted",
+                    "attributes": {"href": "https://www.youtube.com/watch?v=private"},
+                }
+            ]
+        },
+        tmp_path,
+    )
+    path = tmp_path / name
+    saved = path.read_text(encoding="utf-8")
+    assert "private browsing history" not in saved
+    assert "youtube.com" not in saved
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_real_workflow_navigates_types_submits_verifies_and_captures(

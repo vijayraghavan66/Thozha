@@ -519,9 +519,30 @@ class SupervisorStore:
         task_id = uuid.uuid4().hex
         now = utc_now()
         req_digest = hashlib.sha256(request.encode("utf-8")).hexdigest()
+        metadata_value = dict(metadata or {})
+        from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+        authorization_scope = derive_task_authorization_scope(
+            request,
+            owner_actor=metadata_value.get("owner_actor"),
+            source=str(metadata_value.get("source") or ""),
+        )
+        if authorization_scope is not None:
+            scoped_rules, scoped_digest = authorization_scope
+            metadata_value["authorization_scope"] = scoped_rules
+            metadata_value["authorization_scope_digest"] = scoped_digest
         with self._tx() as db:
-            db.execute("INSERT INTO tasks(id,request_digest,state,capabilities_json,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", (task_id, req_digest, "CREATED", canonical_json(capabilities or []), canonical_json(metadata or {}), now, now))
+            db.execute("INSERT INTO tasks(id,request_digest,state,capabilities_json,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", (task_id, req_digest, "CREATED", canonical_json(capabilities or []), canonical_json(metadata_value), now, now))
             self._event(db, task_id, "task.created", {"request_digest": req_digest})
+            if authorization_scope is not None:
+                self._event(db, task_id, "authorization.scope.created", {
+                    "scope_id": scoped_digest[:24],
+                    "scope_digest": scoped_digest,
+                    "source": metadata_value.get("source"),
+                    "apps": scoped_rules.get("apps", []),
+                    "public_domains": [scoped_rules["public_browser"]["domain"]] if isinstance(scoped_rules.get("public_browser"), dict) else [],
+                    "public_operations": scoped_rules["public_browser"].get("operations", []) if isinstance(scoped_rules.get("public_browser"), dict) else [],
+                })
         return task_id
 
     def transition(self, task_id: str, new_state: str, *, expected: str | None = None, step: str | None = None, error: str | None = None, evidence: dict[str, Any] | None = None) -> None:
@@ -648,8 +669,20 @@ class SupervisorStore:
                 "title": title,
                 "conversation_title": conversation_title,
             }
+            authorization_scope = None
             if owner_actor:
                 metadata["owner_actor"] = owner_actor
+                from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+                authorization_scope = derive_task_authorization_scope(
+                    objective,
+                    owner_actor=owner_actor,
+                    source="jarvis_link",
+                )
+                if authorization_scope is not None:
+                    scoped_rules, scoped_digest = authorization_scope
+                    metadata["authorization_scope"] = scoped_rules
+                    metadata["authorization_scope_digest"] = scoped_digest
             if goal_id is not None:
                 metadata["goal_id"] = goal_id
             db.execute(
@@ -661,6 +694,22 @@ class SupervisorStore:
                 (task_id, idempotency_key, objective_digest, scope_json, scope_digest, "CREATED", title, objective, now, conversation_id, owner_actor or ""),
             )
             self._event(db, task_id, "task.created", {"request_digest": objective_digest, "source": "jarvis_link", "scope": scope})
+            if authorization_scope is not None:
+                scoped_rules, scoped_digest = authorization_scope
+                public_browser = scoped_rules.get("public_browser")
+                self._event(
+                    db,
+                    task_id,
+                    "authorization.scope.created",
+                    {
+                        "scope_id": scoped_digest[:24],
+                        "scope_digest": scoped_digest,
+                        "owner_actor": owner_actor,
+                        "apps": scoped_rules.get("apps", []),
+                        "public_domains": [public_browser["domain"]] if isinstance(public_browser, dict) else [],
+                        "public_operations": public_browser.get("operations", []) if isinstance(public_browser, dict) else [],
+                    },
+                )
             self._event(db, task_id, "link_task.created", {"idempotency_key": idempotency_key, "scope": scope})
             self._event(db, task_id, "link_task.queued", {"state": "CREATED", "scope": scope})
         return {

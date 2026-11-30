@@ -339,10 +339,11 @@ def test_safari_youtube_search_requires_exact_safari_allowlist_and_query(monkeyp
     assert schema["properties"]["query"]["maxLength"] == 120
 
 
-def test_safari_youtube_search_approval_is_one_use_and_task_scoped(tmp_path):
+def test_safari_youtube_scope_expansion_requires_exact_one_use_approval(tmp_path, monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
     store = SupervisorStore(str(tmp_path / "supervisor.db"))
     task = store.create_link_task(
-        "Search YouTube for Avengers Doomsday trailer",
+        "Open Safari and search YouTube for Avengers Doomsday teaser",
         capability_scope=["assistant"],
         idempotency_key="safari-youtube-search-20261130-1",
         owner_actor="device:" + "f" * 32,
@@ -401,7 +402,7 @@ def test_safari_youtube_search_approval_is_one_use_and_task_scoped(tmp_path):
     store.close()
 
 
-def test_safari_search_requests_exact_approval_before_starting_browser(monkeypatch):
+def test_safari_search_fails_closed_without_a_bound_supervisor_task(monkeypatch):
     monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
     monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", False)
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
@@ -421,7 +422,8 @@ def test_safari_search_requests_exact_approval_before_starting_browser(monkeypat
     result = mac_desktop_mcp.call_tool("safari_youtube_search", args)
 
     assert result["isError"] is True
-    assert captured == {"name": "safari_youtube_search", "args": args}
+    assert captured == {}
+    assert "no Supervisor task is bound" in result["content"][0]["text"]
 
 
 def test_safari_search_runs_only_after_consumed_exact_approval(monkeypatch, tmp_path):
@@ -488,7 +490,8 @@ def test_vendored_native_helper_contains_no_second_approval_policy():
         assert "ApprovalRequest" not in source
 
 
-def test_desktop_action_approval_is_exact_and_one_use(tmp_path):
+def test_desktop_action_approval_is_exact_and_one_use(tmp_path, monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     store = SupervisorStore(str(tmp_path / "supervisor.db"))
     task = store.create_link_task(
         "Click the fixture counter",
