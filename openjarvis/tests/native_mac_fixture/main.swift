@@ -1,23 +1,20 @@
 import AppKit
 
 final class FixtureController: NSObject, NSApplicationDelegate {
-    private var window: NSPanel!
+    private var window: NSWindow!
     private var counter = 0
     private let valueLabel = NSTextField(labelWithString: "Counter: 0")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        window = NSPanel(
+        window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
-            styleMask: [.titled, .closable, .nonactivatingPanel],
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         window.title = "Thozha Native Control Fixture"
-        // Ask WindowServer to include the harmless fixture across Spaces, without
-        // changing the selected Space or injecting global input.
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         window.center()
 
         let title = NSTextField(labelWithString: "Disposable Thozha accessibility fixture")
@@ -42,12 +39,29 @@ final class FixtureController: NSObject, NSApplicationDelegate {
             stack.centerXAnchor.constraint(equalTo: window.contentView!.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: window.contentView!.centerYAnchor),
         ])
-        // Keep the non-activating panel behind other windows. OpenComputer launches
-        // this exact test bundle with NSWorkspace.OpenConfiguration.activates=false.
-        window.orderBack(nil)
-        // LaunchServices keeps an activate=false app hidden on this macOS build;
-        // restore the panel without activating the app so AX can expose its tree.
-        app.unhideWithoutActivation()
+        if CommandLine.arguments.contains("--thozha-background") {
+            // Background mode remains best-effort; observe must fail closed if macOS
+            // keeps the window hidden or outside the active Space.
+            window.orderBack(nil)
+            app.unhideWithoutActivation()
+        } else {
+            // Foreground mode is used only after the exact Android Supervisor
+            // approval explicitly warns about changing the active app and focus.
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // A foreground-mode Supervisor approval is the explicit user consent to
+        // raise this disposable window; background launches keep it ordered back.
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // A regular launch can leave this fixture's window behind on another Space.
+        // Launch Services reopen is the supported app-owned path to restore it.
+        window.makeKeyAndOrderFront(nil)
+        return true
     }
 
     @objc private func increment() {

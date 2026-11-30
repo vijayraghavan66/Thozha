@@ -45,6 +45,7 @@ def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
     base = {
         "app": "com.thozha.fixture",
         "action": "click",
+        "interactionMode": "foreground",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
         "precondition": {
@@ -54,6 +55,14 @@ def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
         "expected": {"selector": {"field": "label", "value": "Counter: 1"}},
     }
     assert mac_desktop_mcp._desktop_action_validation_error(base) is None
+    warning = mac_desktop_mcp._desktop_action_approval_reason(base)
+    assert "Foreground interruption warning" in warning
+    assert "may launch or bring com.thozha.fixture forward" in warning
+    assert "change keyboard focus" in warning
+    assert "identifier increment" in warning
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {key: value for key, value in base.items() if key != "interactionMode"}
+    )
     assert mac_desktop_mcp._desktop_action_validation_error(
         {**base, "path": "/tmp/host"}
     )
@@ -98,6 +107,10 @@ def test_non_interrupting_mode_allows_only_bounded_accessibility_click(monkeypat
         "interactionMode": "non_interrupting",
     }
     assert mac_desktop_mcp._desktop_action_validation_error(launch) is None
+    foreground_launch = {"app": "com.thozha.fixture", "action": "launch", "interactionMode": "foreground"}
+    foreground_warning = mac_desktop_mcp._desktop_action_approval_reason(foreground_launch)
+    assert "Foreground interruption warning" in foreground_warning
+    assert "bring it forward" in foreground_warning
     monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APP_PATHS", "{}")
     assert "LSUIElement test bundle path" in mac_desktop_mcp._desktop_action_validation_error(launch)
     monkeypatch.setenv(
@@ -107,6 +120,29 @@ def test_non_interrupting_mode_allows_only_bounded_accessibility_click(monkeypat
     for action in ("type_text", "press_key"):
         candidate = {**base, "action": action}
         assert "Non-interrupting mode supports only" in mac_desktop_mcp._desktop_action_validation_error(candidate)
+
+
+def test_existing_app_restart_requires_exact_foreground_launch_approval(monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    request = {
+        "app": "com.thozha.fixture",
+        "action": "launch",
+        "interactionMode": "foreground",
+        "restartExisting": True,
+    }
+    assert mac_desktop_mcp._desktop_action_validation_error(request) is None
+    reason = mac_desktop_mcp._desktop_action_approval_reason(request)
+    assert "close the existing com.thozha.fixture instance" in reason
+    assert "relaunch the same allowlisted app" in reason
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {**request, "interactionMode": "non_interrupting"}
+    )
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {**request, "action": "click"}
+    )
+    assert mac_desktop_mcp._desktop_action_validation_error(
+        {**request, "restartExisting": "true"}
+    )
 
 
 def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs(
@@ -239,6 +275,7 @@ def test_desktop_action_approval_is_exact_and_one_use(tmp_path):
     args = {
         "app": "com.thozha.fixture",
         "action": "click",
+        "interactionMode": "foreground",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
         "precondition": {
@@ -315,6 +352,7 @@ def test_desktop_action_requires_persisted_audit_start_before_native_dispatch(
     args = {
         "app": "com.thozha.fixture",
         "action": "click",
+        "interactionMode": "foreground",
         "windowTitle": "Thozha Native Control Fixture",
         "selector": {"field": "identifier", "value": "increment"},
         "precondition": {
@@ -326,6 +364,67 @@ def test_desktop_action_requires_persisted_audit_start_before_native_dispatch(
     result = mac_desktop_mcp.call_tool("desktop_action", args)
     assert result["isError"] is True
     assert "audit trail" in result["content"][0]["text"]
+
+
+def test_verified_desktop_action_returns_success_without_reclaiming_approval(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", True)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_USED", False)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_ID", "a" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "b" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_OPERATION", "mcp:jarvis_mac:desktop_action")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TARGET", "com.thozha.fixture")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_DIGEST", "c" * 64)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+
+    authorization_calls = 0
+    events = []
+
+    def authorize(_name, _args):
+        nonlocal authorization_calls
+        authorization_calls += 1
+        return authorization_calls == 1
+
+    monkeypatch.setattr(mac_desktop_mcp, "_authorize_consumed_supervisor_operation", authorize)
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_record_desktop_event",
+        lambda stage, **kwargs: events.append((stage, kwargs)) or True,
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: {
+            "verified": True,
+            "app": "com.thozha.fixture",
+            "action": "click",
+            "control": {"role": "AXButton", "identifier": "increment"},
+            "preconditionEvidence": {"observedValue": "Counter: 0"},
+            "verificationEvidence": {"observedValue": "Counter: 1"},
+        },
+    )
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 1",
+        },
+    }
+
+    result = mac_desktop_mcp.call_tool("desktop_action", args)
+
+    assert result["isError"] is False
+    assert '"status": "completed_and_verified"' in result["content"][0]["text"]
+    assert authorization_calls == 1
+    assert [stage for stage, _ in events] == ["dispatch_started", "dispatch_completed"]
 
 
 def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispatch(
@@ -368,6 +467,7 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
         "app": "com.thozha.fixture",
         "pid": 29013,
         "action": "click",
+        "interactionMode": "foreground",
         "selector": {"field": "identifier", "value": "increment"},
         "precondition": {
             "selector": {"field": "identifier", "value": "counter-value"},
@@ -407,6 +507,7 @@ def test_type_text_approval_summary_hides_the_entered_contents(monkeypatch):
     args = {
         "app": "com.thozha.fixture",
         "action": "type_text",
+        "interactionMode": "foreground",
         "windowTitle": "Fixture",
         "selector": {"field": "identifier", "value": "sample-input"},
         "precondition": {"selector": {"field": "identifier", "value": "sample-input"}},

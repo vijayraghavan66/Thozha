@@ -1967,7 +1967,8 @@ class JarvisStore(private val app: Context) {
             try {
                 block()
             } catch (failure: Throwable) {
-                android.util.Log.w("JarvisStore", "background step failed: ${failure.javaClass.simpleName}")
+                val safeDetail = if (failure is IllegalArgumentException) failure.message?.take(120).orEmpty() else ""
+                android.util.Log.w("JarvisStore", "background step failed: ${failure.javaClass.simpleName} $safeDetail", failure)
                 ui { notice = "Jarvis hit an unexpected error. Try again." }
             }
         }

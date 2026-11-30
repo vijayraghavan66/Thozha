@@ -3,6 +3,29 @@ import ApplicationServices
 
 @MainActor
 struct InteractionGuard {
+    /// Global hardware-idle preflight for a consented foreground transition. This
+    /// reads only HID timing/state, never the current app's accessibility tree.
+    func assessForegroundActivation() -> InteractionDecision {
+        var signals = InteractionSignals(foregroundActivation: true)
+        signals.foregroundKnown = NSWorkspace.shared.frontmostApplication != nil
+        signals.mouseHeld = [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.hidSystemState, button: $0)
+        }
+        let modifiers = CGEventSource.flagsState(.hidSystemState).intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
+        signals.keyboardHeld = !modifiers.isEmpty || (0..<128).contains { code in
+            !(54...63).contains(code) && CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code))
+        }
+        func age(_ events: [CGEventType]) -> Double {
+            events.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
+                .filter { $0.isFinite && $0 >= 0 }.min() ?? .infinity
+        }
+        signals.keyAge = age([.keyDown, .keyUp, .flagsChanged])
+        signals.clickAge = age([.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp])
+        signals.scrollAge = age([.scrollWheel])
+        signals.movementAge = age([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged])
+        return InteractionDecision.evaluate(signals)
+    }
+
     // The frontmost ordinary window under a point, ignoring this helper's own overlays.
     func topWindow(at point: CGPoint) -> (pid: pid_t, bounds: CGRect)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return nil }
@@ -15,10 +38,13 @@ struct InteractionGuard {
         }
         return nil
     }
-    func assess(_ app: NSRunningApplication, element: AXUIElement?, intrusive: Bool = false, nonInterrupting: Bool = false, foreground: FocusState = .capture()) -> InteractionDecision {
+    func assess(_ app: NSRunningApplication, element: AXUIElement?, intrusive: Bool = false, nonInterrupting: Bool = false, foregroundActivation: Bool = false, foreground: FocusState? = nil) -> InteractionDecision {
+        let activePid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let foreground = foreground ?? FocusState.capture(accessibilityAllowed: activePid == app.processIdentifier)
         var s = InteractionSignals()
         s.intrusive = intrusive
         s.nonInterrupting = nonInterrupting
+        s.foregroundActivation = foregroundActivation
         s.foregroundKnown = foreground.pid != nil
         s.sameApp = foreground.pid == app.processIdentifier
         let window = element.flatMap { owningWindow($0) }

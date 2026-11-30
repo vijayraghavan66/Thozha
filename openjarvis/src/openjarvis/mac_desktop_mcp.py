@@ -87,7 +87,7 @@ def _mac_control_background_app_paths() -> dict[str, str]:
     return result
 
 def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
-    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected", "interactionMode"}
+    allowed_keys = {"app", "pid", "action", "selector", "precondition", "text", "key", "context", "windowTitle", "expected", "interactionMode", "restartExisting"}
     if set(args) - allowed_keys:
         return "Unexpected desktop action fields are not accepted."
     app = args.get("app")
@@ -96,9 +96,13 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     action = args.get("action")
     if action not in {"launch", "click", "type_text", "press_key"}:
         return "Unsupported native desktop action."
-    interaction_mode = args.get("interactionMode", "foreground")
+    interaction_mode = args.get("interactionMode")
     if interaction_mode not in {"foreground", "non_interrupting"}:
-        return "Unsupported desktop interaction mode."
+        return "Choose an explicit foreground or non-interrupting interaction mode."
+    if "restartExisting" in args and not isinstance(args["restartExisting"], bool):
+        return "restartExisting must be a boolean."
+    if args.get("restartExisting") is True and (action != "launch" or interaction_mode != "foreground"):
+        return "Restarting an app is available only as an explicitly approved foreground launch."
     if interaction_mode == "non_interrupting" and action not in {"click", "launch"}:
         return "Non-interrupting mode supports only an exact accessibility button press or an explicitly allowlisted LSUIElement app launch; keyboard and text actions are unsupported."
     if interaction_mode == "non_interrupting" and app not in _mac_control_background_apps():
@@ -106,7 +110,7 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     if interaction_mode == "non_interrupting" and action == "launch" and app not in _mac_control_background_app_paths():
         return "This background app has no valid administrator-configured LSUIElement test bundle path."
     if action == "launch":
-        if set(args) - {"app", "action", "interactionMode"}:
+        if set(args) - {"app", "action", "interactionMode", "restartExisting"}:
             return "Launch accepts only the allowlisted app and launch action."
         return None
     if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
@@ -158,9 +162,11 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     action = str(args.get("action") or "")
     app = visible(args.get("app"), 255)
     if action == "launch":
+        if args.get("restartExisting") is True:
+            return f"Foreground interruption warning: This approved action will close the existing {app} instance and relaunch the same allowlisted app. It may change keyboard focus or the active Space."
         if args.get("interactionMode") == "non_interrupting":
             return f"Launch the approved background-only Mac app {app}; preserve foreground and keyboard focus."
-        return f"Launch the allowlisted Mac app {app}."
+        return f"Foreground interruption warning: Launching {app} will bring it forward and may change keyboard focus or the active Space. This approval covers only launching the allowlisted app."
     selector = args.get("selector") if isinstance(args.get("selector"), dict) else {}
     precondition = args.get("precondition") if isinstance(args.get("precondition"), dict) else {}
     expected = args.get("expected") if isinstance(args.get("expected"), dict) else {}
@@ -186,8 +192,12 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
         verification = f"Verify {expected_name} contains the approved expected value"
     else:
         verification = f"Verify {expected_name} is accessible afterward"
-    mode = " using accessibility only without pointer or keyboard events" if args.get("interactionMode") == "non_interrupting" else ""
-    return f"{before}. {verb} in {app}, window {window}{mode}. {verification}."
+    if args.get("interactionMode") == "non_interrupting":
+        return f"{before}. {verb} in {app}, window {window} using accessibility only without pointer or keyboard events. {verification}."
+    return (
+        f"Foreground interruption warning: This approved action may launch or bring {app} forward, change keyboard focus, and change the active Space. "
+        f"{before}. {verb} in window {window}. {verification}."
+    )
 
 def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
@@ -579,7 +589,7 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires one exact Thozha Supervisor approval. interactionMode=non_interrupting supports only a direct accessibility button press in a separately allowlisted background app; it never sends global pointer or keyboard events.",
+            "description": "Launch an allowlisted app or perform one bounded accessibility action. Every action requires an explicit interactionMode and one exact Thozha Supervisor approval. A foreground launch may explicitly restart the exact allowlisted app after owner approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -587,6 +597,7 @@ def tool_list():
                 "pid": {"type": "integer", "minimum": 1},
                 "action": {"type": "string", "enum": ["launch", "click", "type_text", "press_key"]},
                 "interactionMode": {"type": "string", "enum": ["foreground", "non_interrupting"]},
+                "restartExisting": {"type": "boolean"},
                 "selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
                 "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
@@ -595,7 +606,7 @@ def tool_list():
                 "context": {"type": "string", "maxLength": 100},
                 "windowTitle": {"type": "string", "maxLength": 200},
               },
-              "required": ["app", "action"],
+              "required": ["app", "action", "interactionMode"],
               "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
@@ -708,14 +719,15 @@ def call_tool(name,args):
             verified = bool(result.get("verified"))
             if interaction_mode == "non_interrupting":
                 verified = verified and bool(result.get("nonInterruptingVerified"))
-            event_scope.update({"verified": verified, "frontmost_unchanged": result.get("frontmostUnchanged"), "keyboard_focus_unchanged": result.get("keyboardFocusUnchanged"), "space_state_verified": result.get("spaceStateVerified", False), "input_channel": result.get("inputChannel")})
+            event_scope.update({"verified": verified, "frontmost_unchanged": result.get("frontmostUnchanged"), "keyboard_focus_unchanged": result.get("keyboardFocusUnchanged"), "keyboard_focus_verified": result.get("keyboardFocusVerified", False), "foreground_changed": result.get("foregroundChanged"), "foreground_reopened": result.get("foregroundReopened", False), "foreground_restarted": result.get("restarted", False), "foreground_active_after": result.get("foregroundActiveAfter"), "user_interrupted": result.get("foregroundUserInterrupted", result.get("userInterrupted", False)), "space_state_verified": result.get("spaceStateVerified", False), "input_channel": result.get("inputChannel")})
             _record_desktop_event("dispatch_completed", tool=name, app=app, success=verified, details={**event_scope, "control": result.get("control"), "precondition_evidence": result.get("preconditionEvidence"), "verification_evidence": result.get("verificationEvidence"), "before_snapshot": result.get("beforeSnapshot"), "after_snapshot": result.get("afterSnapshot"), "elapsed_ms": result.get("elapsedMs")})
             if not verified:
-                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
-            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
+                return text_result(json.dumps({"status":"unverified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "keyboard_focus_verified":result.get("keyboardFocusVerified", False), "foreground_changed":result.get("foregroundChanged"), "foreground_reopened":result.get("foregroundReopened", False), "foreground_active_after":result.get("foregroundActiveAfter"), "user_interrupted":result.get("foregroundUserInterrupted", result.get("userInterrupted", False)), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "text_length":result.get("textLength")}), True)
+            return text_result(json.dumps({"status":"completed_and_verified", "action":action, "app":app, "control":result.get("control"), "interaction_mode":interaction_mode, "restarted":result.get("restarted", False), "frontmost_unchanged":result.get("frontmostUnchanged"), "keyboard_focus_unchanged":result.get("keyboardFocusUnchanged"), "keyboard_focus_verified":result.get("keyboardFocusVerified", False), "foreground_changed":result.get("foregroundChanged"), "foreground_reopened":result.get("foregroundReopened", False), "foreground_active_after":result.get("foregroundActiveAfter"), "user_interrupted":result.get("foregroundUserInterrupted", result.get("userInterrupted", False)), "space_state_verified":result.get("spaceStateVerified", False), "input_channel":result.get("inputChannel"), "precondition_evidence":result.get("preconditionEvidence"), "verification":result.get("verification"), "verification_evidence":result.get("verificationEvidence"), "before_snapshot":result.get("beforeSnapshot"), "after_snapshot":result.get("afterSnapshot"), "elapsed_ms":result.get("elapsedMs"), "text_length":result.get("textLength")}, ensure_ascii=False))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
-            _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details=event_scope)
+            safe_detail = re.sub(r"[\x00-\x1f\x7f]+", " ", str(exc).split(":", 1)[1] if ":" in str(exc) else "").strip()[:240]
+            _record_desktop_event("dispatch_failed", tool=name, app=app, success=False, error_code=code, details={**event_scope, "detail": safe_detail})
             return text_result(f"Native desktop action failed ({code}); no success is claimed. {exc}", True)
     target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
     if _SUPERVISOR_APPROVAL_CONSUMED:

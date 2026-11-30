@@ -19,24 +19,37 @@ object LocalGatewayRoutingChecks {
         check(!shouldFailClosedLoopbackBearer(true, true, true, false), "Explicit debug Local USB may use its ADB-reversed loopback endpoint")
         val savedWifiBase = "https://thozha-mac.local:8443"
         check(
-            selectCompanionApiBaseUrl(savedWifiBase, true, true, true, true) == USB_REVERSE_API_BASE_URL,
+            selectCompanionApiBaseUrl(savedWifiBase, true, true, false, true, true) == USB_REVERSE_API_BASE_URL,
             "Selected Local USB mode should use the paired Mac loopback API when reverse is reachable",
         )
         check(
-            selectCompanionApiBaseUrl(savedWifiBase, true, true, true, false) == savedWifiBase,
+            selectCompanionApiBaseUrl(savedWifiBase, true, true, false, true, false) == savedWifiBase,
             "Local USB mode should retain the pinned TLS endpoint when reverse is unavailable",
         )
         check(
-            selectCompanionApiBaseUrl(savedWifiBase, false, true, true, true) == savedWifiBase,
+            selectCompanionApiBaseUrl(savedWifiBase, false, true, false, true, true) == savedWifiBase,
             "A different transport mode must not be overridden by a reachable USB port",
         )
         check(
-            selectCompanionApiBaseUrl(savedWifiBase, true, true, false, true) == savedWifiBase,
+            selectCompanionApiBaseUrl(savedWifiBase, true, true, false, false, true) == savedWifiBase,
             "USB override must not be selected without the existing paired credential",
         )
         check(
-            selectCompanionApiBaseUrl(savedWifiBase, true, false, true, true) == savedWifiBase,
+            selectCompanionApiBaseUrl(savedWifiBase, true, false, false, true, true) == savedWifiBase,
             "USB override must not replace a non-local or unpinned saved endpoint",
+        )
+        val savedUsbBase = "http://127.0.0.1:18557"
+        check(
+            selectCompanionApiBaseUrl(savedUsbBase, true, false, true, true, true) == USB_REVERSE_API_BASE_URL,
+            "Explicit Local USB mode must prefer the authorized ADB reverse path for a saved loopback URL even if a Wi-Fi pin is also stored",
+        )
+        check(
+            selectCompanionApiBaseUrl(savedUsbBase, true, false, true, true, false) == savedUsbBase,
+            "A saved loopback URL must not be redirected when the ADB reverse port is unavailable",
+        )
+        check(
+            selectCompanionApiBaseUrl(savedUsbBase, false, false, true, true, true) == savedUsbBase,
+            "A saved loopback URL must not override a non-USB transport selection",
         )
         val signedFallback = endpointFromSignedAddress(
             LocalGatewayPin("thozha-mac.local", 8443, "sha256:" + "a".repeat(64), "192.168.1.8"),

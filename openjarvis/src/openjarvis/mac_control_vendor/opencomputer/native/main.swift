@@ -710,18 +710,190 @@ final class Computer {
                 await AgentBrowser.waitForWindow(app)
             }
             let outcome = await focus.finish(settleMs:400)
+            let after = focus.captureCurrent()
+            let frontmostUnchanged = before.pid == after.pid && !outcome.changed && !outcome.restored
             overlay.track(app,action:url == nil ? "Opening agent browser" : "Opening link")
             return ["opened":true,"app":AgentBrowser.name,"pid":app.processIdentifier,"launched":launched,"via":url == nil ? "none" : via,"profile":AgentBrowser.profile,
-                    "frontmostBefore":before.bundle,"frontmostAfter":outcome.after,"focusChanged":outcome.changed,"focusRestored":outcome.restored]
+                    "foregroundChanged":!frontmostUnchanged,"frontmostUnchanged":frontmostUnchanged,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"userInterrupted":outcome.interrupted]
         } catch let error as Failure { focus.cancel(); throw error }
         catch { focus.cancel(); try fail("OPEN_FAILED","Could not open the agent browser: \(error.localizedDescription)") }
     }
+    func waitForForegroundIdle(bundle: String, targetPid: pid_t?) async throws -> FocusState {
+        if focus.wasInterrupted() {
+            focus.cancel()
+            try fail("USER_INTERRUPTED","You switched applications during foreground preparation.")
+        }
+        let before = focus.begin(
+            target:targetPid,
+            foregroundAuthorized:true,
+            expectedForegroundBundle:bundle,
+            preserveInterruption:true
+        )
+        let started = Date()
+        let deadline = started.addingTimeInterval(10)
+        var decision = interaction.assessForegroundActivation()
+        while !decision.canProceed && Date() < deadline {
+            if focus.wasInterrupted() {
+                focus.cancel()
+                try fail("USER_INTERRUPTED","You switched applications during foreground preparation.")
+            }
+            overlay.markWaiting(decision.message)
+            let delayMs = min(500,max(100,decision.retryAfterMs ?? 200))
+            try? await Task.sleep(nanoseconds:UInt64(delayMs) * 1_000_000)
+            decision = interaction.assessForegroundActivation()
+        }
+        if focus.wasInterrupted() {
+            focus.cancel()
+            try fail("USER_INTERRUPTED","You switched applications during foreground preparation.")
+        }
+        guard decision.canProceed else {
+            focus.cancel()
+            var details = decision.json
+            details["dispatched"] = false
+            details["waitedMs"] = Int(Date().timeIntervalSince(started) * 1000)
+            throw Failure(code:"USER_BUSY",message:decision.message + " Nothing was dispatched or queued.",details:details)
+        }
+        return before
+    }
     func open(_ request: [String:Any]) async throws -> [String:Any] {
+        let started = Date()
         let bundle = try permit(request, method: "open")
         let nonInterrupting = request["nonInterrupting"] as? Bool == true
+        let foregroundAuthorized = request["foregroundAuthorized"] as? Bool == true
+        let reopenExisting = request["reopenExisting"] as? Bool == true
+        let restartExisting = request["restartExisting"] as? Bool == true
+        let activateOnly = request["activateOnly"] as? Bool == true
+        if nonInterrupting && foregroundAuthorized { try fail("INVALID_ARGUMENT", "Foreground authorization cannot be combined with non-interrupting mode.") }
+        if reopenExisting && restartExisting || activateOnly && restartExisting {
+            try fail("INVALID_ARGUMENT", "Window reopen and app restart are separate foreground operations.")
+        }
         if bundle == AgentBrowser.name {
             try overlay.ensureNotPaused(AgentBrowser.running())
             return try await openAgentBrowser(request)
+        }
+        var runningTarget = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundle && !$0.isTerminated })
+        var restartedExisting = false
+        if restartExisting {
+            guard foregroundAuthorized, !nonInterrupting else {
+                try fail("FOREGROUND_APPROVAL_REQUIRED", "Restarting an app requires an exact Supervisor-approved foreground action.")
+            }
+            if let app = runningTarget {
+                try overlay.ensureNotPaused(app)
+                _ = try await waitForForegroundIdle(bundle:bundle,targetPid:app.processIdentifier)
+                guard app.terminate() else {
+                    focus.cancel()
+                    try fail("APP_TERMINATION_DENIED","macOS did not allow the approved test app to close.")
+                }
+                let deadline = Date().addingTimeInterval(3)
+                while !app.isTerminated && Date() < deadline && !focus.wasInterrupted() {
+                    try? await Task.sleep(nanoseconds:50_000_000)
+                }
+                if focus.wasInterrupted() {
+                    focus.cancel()
+                    try fail("USER_INTERRUPTED","Foreground changed while the approved app was closing.")
+                }
+                guard app.isTerminated else {
+                    focus.cancel()
+                    try fail("APP_TERMINATION_TIMEOUT","The approved app did not close within the bounded restart window.")
+                }
+                restartedExisting = true
+                runningTarget = nil
+                focus.cancel()
+            }
+        }
+        if reopenExisting {
+            guard foregroundAuthorized, !nonInterrupting else {
+                try fail("FOREGROUND_APPROVAL_REQUIRED", "Reopening a target window requires the exact Supervisor-approved foreground action.")
+            }
+            guard let configured = backgroundAppPaths[bundle] ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle),
+                  Bundle(url:configured)?.bundleIdentifier == bundle else {
+                try fail("APP_NOT_FOUND", "No verified application bundle is available for the allowlisted target.")
+            }
+            try overlay.ensureNotPaused(runningTarget)
+            let before = try await waitForForegroundIdle(bundle:bundle,targetPid:nil)
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.addsToRecentItems = false
+            do {
+                let app = try await NSWorkspace.shared.openApplication(at:configured,configuration:config)
+                focus.expect(app.processIdentifier)
+                let settleDeadline = Date().addingTimeInterval(2)
+                while !app.isActive && Date() < settleDeadline && !focus.wasInterrupted() {
+                    try? await Task.sleep(nanoseconds:50_000_000)
+                }
+                if focus.wasInterrupted() {
+                    focus.cancel()
+                    try fail("USER_INTERRUPTED","You switched applications during the approved window reopen. No UI action was dispatched.")
+                }
+                guard app.isActive else {
+                    focus.cancel()
+                    try fail("FOREGROUND_ACTIVATION_TIMEOUT","The approved target did not become foreground. No UI action was dispatched.")
+                }
+                let outcome = await focus.finish(settleMs:150)
+                let after = focus.captureCurrent()
+                guard !outcome.interrupted, after.pid == app.processIdentifier else {
+                    try fail("USER_INTERRUPTED","Foreground changed during the approved window reopen. No UI action was dispatched.")
+                }
+                let verified = before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured
+                let unchanged: Any = verified ? before.sameFocus(as:after) : NSNull()
+                return [
+                    "opened":true,
+                    "reopened":true,
+                    "app":bundle,
+                    "pid":app.processIdentifier,
+                    "foregroundActive":after.pid == app.processIdentifier,
+                    "foregroundChanged":before.pid != after.pid,
+                    "keyboardFocusUnchanged":unchanged,
+                    "keyboardFocusVerified":verified,
+                    "userInterrupted":outcome.interrupted,
+                    "spaceStateVerified":false,
+                    "elapsedMs":Int(Date().timeIntervalSince(started) * 1000),
+                ]
+            } catch let error as Failure { focus.cancel(); throw error }
+            catch { focus.cancel(); try fail("OPEN_FAILED","Could not reopen the allowlisted app window: \(error.localizedDescription)") }
+        }
+        if activateOnly || (foregroundAuthorized && runningTarget != nil) {
+            guard foregroundAuthorized else { try fail("FOREGROUND_APPROVAL_REQUIRED", "Foreground activation requires the exact Supervisor-approved foreground action.") }
+            guard let app = runningTarget else {
+                try fail("APP_NOT_RUNNING", "The approved app is not running. Approve an explicit launch before foreground interaction.")
+            }
+            try overlay.ensureNotPaused(app)
+            let before = try await waitForForegroundIdle(bundle:bundle,targetPid:app.processIdentifier)
+            guard app.activate(options: [.activateAllWindows]) else {
+                focus.cancel()
+                try fail("FOREGROUND_ACTIVATION_DENIED", "macOS did not allow the approved app to become foreground. No UI action was dispatched.")
+            }
+            let deadline = Date().addingTimeInterval(2)
+            while !app.isActive && Date() < deadline && !focus.wasInterrupted() {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if focus.wasInterrupted() {
+                focus.cancel()
+                try fail("USER_INTERRUPTED", "You switched applications during foreground activation. No UI action was dispatched.")
+            }
+            guard app.isActive else {
+                focus.cancel()
+                try fail("FOREGROUND_ACTIVATION_TIMEOUT", "The approved app did not become foreground. No UI action was dispatched.")
+            }
+            let outcome = await focus.finish(settleMs: 100)
+            let after = focus.captureCurrent()
+            if outcome.interrupted || after.pid != app.processIdentifier {
+                try fail("USER_INTERRUPTED", "Foreground changed during activation. No UI action was dispatched.")
+            }
+            let keyboardFocusVerified = before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured
+            let keyboardFocusUnchanged: Any = keyboardFocusVerified ? before.sameFocus(as: after) : NSNull()
+            return [
+                "activated": true,
+                "opened": true,
+                "app": bundle,
+                "foregroundActive": after.pid == app.processIdentifier,
+                "foregroundChanged": before.pid != after.pid,
+                "keyboardFocusUnchanged": keyboardFocusUnchanged,
+                "keyboardFocusVerified": before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured,
+                "userInterrupted": outcome.interrupted,
+                "spaceStateVerified": false,
+                "elapsedMs": Int(Date().timeIntervalSince(started) * 1000),
+            ]
         }
         try overlay.ensureNotPaused(NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first)
         let location: URL
@@ -730,14 +902,17 @@ final class Computer {
                 try fail("BACKGROUND_LAUNCH_UNSUPPORTED", "No administrator-configured LSUIElement bundle path exists for this app.")
             }
             location = configured
+        } else if foregroundAuthorized, let configured = backgroundAppPaths[bundle] {
+            location = configured
         } else if let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) {
             location = installed
         } else {
             try fail("APP_NOT_FOUND", "No installed app has bundle ID \(bundle).")
         }
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
+        config.activates = foregroundAuthorized
         config.addsToRecentItems = false
+        config.arguments = nonInterrupting ? ["--thozha-background"] : []
         if nonInterrupting {
             guard Bundle(url:location)?.infoDictionary?["ThozhaBackgroundAXSafe"] as? Bool == true else {
                 try fail("BACKGROUND_LAUNCH_UNSUPPORTED", "Non-interrupting launch requires an explicitly allowlisted background-safe test bundle.")
@@ -748,17 +923,29 @@ final class Computer {
             guard let url = URL(string:raw), ["http","https","file"].contains(url.scheme?.lowercased() ?? "") else { try fail("INVALID_ARGUMENT","url must be an http, https, or file URL.") }
             urls = [url]
         }
-        let before = focus.begin(target:nil)
+        let before: FocusState
+        if foregroundAuthorized {
+            before = try await waitForForegroundIdle(bundle:bundle,targetPid:nil)
+        } else {
+            before = focus.begin(target:nil)
+        }
         do {
             let app = urls.isEmpty ? try await NSWorkspace.shared.openApplication(at:location,configuration:config)
                                    : try await NSWorkspace.shared.open(urls,withApplicationAt:location,configuration:config)
             focus.expect(app.processIdentifier)
+            if foregroundAuthorized && !app.isActive {
+                _ = app.activate(options: [.activateAllWindows])
+            }
             let outcome = await focus.finish(settleMs:250)
-            let finalFocus = FocusState.capture()
+            let finalFocus = focus.captureCurrent()
             let frontmostUnchanged = before.pid == finalFocus.pid && !outcome.changed && !outcome.restored
-            let keyboardFocusUnchanged = before.sameFocus(as:finalFocus)
+            let keyboardFocusVerified = before.accessibilityIdentityCaptured && finalFocus.accessibilityIdentityCaptured
+            let keyboardFocusUnchanged: Any = keyboardFocusVerified ? before.sameFocus(as:finalFocus) : NSNull()
+            if foregroundAuthorized && (outcome.interrupted || finalFocus.pid != app.processIdentifier) {
+                try fail("USER_INTERRUPTED", "Foreground changed during the approved launch. No follow-up action was performed.")
+            }
             overlay.track(app,action:urls.isEmpty ? "Opening app" : "Opening link")
-            return ["opened":true,"app":bundle,"pid":app.processIdentifier,"frontmostBefore":before.bundle,"frontmostAfter":outcome.after,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusUnchanged,"backgroundOnly":nonInterrupting]
+            return ["opened":true,"app":bundle,"pid":app.processIdentifier,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusUnchanged,"keyboardFocusVerified":keyboardFocusVerified,"foregroundChanged":!frontmostUnchanged,"foregroundActive":finalFocus.pid == app.processIdentifier,"userInterrupted":outcome.interrupted,"spaceStateVerified":false,"backgroundOnly":nonInterrupting,"foregroundAuthorized":foregroundAuthorized,"restarted":restartedExisting]
         } catch let error as Failure { focus.cancel(); throw error }
         catch { focus.cancel(); try fail("OPEN_FAILED","Could not open \(bundle): \(error.localizedDescription)") }
     }
@@ -823,9 +1010,13 @@ final class Computer {
         let app = try target(request)
         let pid = app.processIdentifier
         let nonInterrupting = request["nonInterrupting"] as? Bool == true
+        let foregroundAuthorized = request["foregroundAuthorized"] as? Bool == true
         if nonInterrupting {
             guard method == "click" else { try fail("FOREGROUND_REQUIRED", "Non-interrupting mode permits only an accessibility button press; keyboard, text, pointer, and focus operations are unsupported.") }
             guard let bundle = app.bundleIdentifier, backgroundApps.contains(bundle) else { try fail("BACKGROUND_APP_NOT_AUTHORIZED", "This app is not in the administrator's background AX allowlist.") }
+        }
+        if foregroundAuthorized && nonInterrupting {
+            try fail("INVALID_ARGUMENT", "Foreground authorization cannot be combined with non-interrupting mode.")
         }
         if method == "screenshot" { return try await screenshot(app, request) }
         try trusted()
@@ -843,7 +1034,14 @@ final class Computer {
             resolved = try resolve(request,app)
             item = resolved!.element
         }
-        if method == "checkInteraction" { return interaction.assess(app,element:item,intrusive:request["intrusive"] as? Bool ?? false).json }
+        if method == "checkInteraction" {
+            return interaction.assess(
+                app,
+                element:item,
+                intrusive:request["intrusive"] as? Bool ?? false,
+                foregroundActivation:request["foregroundActivation"] as? Bool ?? false
+            ).json
+        }
         // Keys without an element go to the app's focused window; the latest snapshot of
         // the app must have read that window as it still is.
         var keySnapshot: Snapshot?
@@ -864,8 +1062,8 @@ final class Computer {
             guard let plan = pressPlan(hit) else {
                 throw Failure(code:method == "click" ? "UNSUPPORTED_ACTION" : "UNSUPPORTED_TARGET",message:"Nothing pressable here: this element and its container expose no press, select, or focus action. Try a nearby control from observe.",details:describe(hit))
             }
-            if nonInterrupting && (roleOf(hit) != kAXButtonRole || plan.1 != kAXPressAction) {
-                try fail("FOREGROUND_REQUIRED", "Non-interrupting mode only supports a direct AXPress on a button. This control would require focus or another accessibility action.")
+            if (nonInterrupting || request["accessibilityOnly"] as? Bool == true) && (roleOf(hit) != kAXButtonRole || plan.1 != kAXPressAction) {
+                try fail("FOREGROUND_REQUIRED", "This approved computer-use action only supports a direct AXPress on an accessible button; it will not send pointer or keyboard events.")
             }
             if method == "clickPoint" { info["target"] = describe(hit) }
             if !CFEqual(plan.0,hit) { info["pressed"] = describe(plan.0) }
@@ -949,25 +1147,41 @@ final class Computer {
         }
         try overlay.ensureNotPaused(app)
         overlay.track(app,element:item,action:"\(verb) \(item.map { label($0) } ?? (app.localizedName ?? "app"))")
-        var before = focus.begin(target:pid)
+        if foregroundAuthorized && focus.wasInterrupted() {
+            focus.cancel()
+            try fail("USER_INTERRUPTED", "You switched applications during foreground preparation. Nothing was dispatched.")
+        }
+        var before = focus.begin(target:pid, foregroundAuthorized: foregroundAuthorized)
         let originalFocus = before
+        if foregroundAuthorized && before.pid != pid {
+            focus.cancel()
+            try fail("FOREGROUND_ACTIVATION_REQUIRED", "The approved foreground app is no longer active. Nothing was dispatched; request a fresh foreground action.")
+        }
         if nonInterrupting && before.pid == pid {
             focus.cancel()
             try fail("TARGET_IS_FOREGROUND", "This app is in the foreground. Nothing was dispatched in non-interrupting mode.")
         }
-        var decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foreground:before)
+        var decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foregroundActivation:foregroundAuthorized,foreground:before)
         let wait = min(10000,max(0,request["waitMs"] as? Int ?? defaultWait))
         let deadline = Date().addingTimeInterval(Double(wait)/1000)
         // A brief pause in the person's activity is usually all an action needs.
         while !decision.canProceed, Date() < deadline {
             overlay.markWaiting(decision.message)
             try? await Task.sleep(nanoseconds:150_000_000)
-            before = focus.begin(target:pid)
+            before = focus.captureCurrent()
+            if foregroundAuthorized && focus.wasInterrupted() {
+                focus.cancel()
+                try fail("USER_INTERRUPTED", "You changed applications. Nothing was dispatched.")
+            }
+            if foregroundAuthorized && before.pid != pid {
+                focus.cancel()
+                try fail("USER_INTERRUPTED", "The approved app lost foreground status. Nothing was dispatched.")
+            }
             if nonInterrupting && before.pid == pid {
                 focus.cancel()
                 try fail("TARGET_IS_FOREGROUND", "This app moved to the foreground while waiting. Nothing was dispatched.")
             }
-            decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foreground:before)
+            decision = interaction.assess(app,element:item,intrusive:intrusive,nonInterrupting:nonInterrupting,foregroundActivation:foregroundAuthorized,foreground:before)
         }
         if !decision.canProceed {
             focus.cancel()
@@ -979,6 +1193,10 @@ final class Computer {
         }
         // The person may have pressed Take over while the action waited.
         if overlay.paused { focus.cancel(); try overlay.ensureNotPaused(app) }
+        if foregroundAuthorized && focus.wasInterrupted() {
+            focus.cancel()
+            try fail("USER_INTERRUPTED", "You changed applications. Nothing was dispatched.")
+        }
         if wait > 0 { overlay.track(app,element:item,action:"\(verb) \(item.map { label($0) } ?? (app.localizedName ?? "app"))") }
         // The person may have switched tabs or pages while the action waited for a pause.
         do {
@@ -986,15 +1204,32 @@ final class Computer {
             else if method == "clickPoint", let capture = captures[pid] { _ = try capture.verify(hit:item) }
             else if let keySnapshot { try keySnapshot.verifyFocusedWindow(pid) }
         } catch { focus.cancel(); overlay.markWaiting("Target changed; observe again"); throw error }
+        if foregroundAuthorized && focus.captureCurrent().pid != pid {
+            focus.cancel()
+            try fail("USER_INTERRUPTED", "The approved app lost foreground status before dispatch. Nothing was dispatched.")
+        }
+        if foregroundAuthorized {
+            let lastMoment = interaction.assess(app,element:item,intrusive:intrusive,foregroundActivation:true,foreground:focus.captureCurrent())
+            if !lastMoment.canProceed {
+                focus.cancel()
+                var details = lastMoment.json
+                details["dispatched"] = false
+                throw Failure(code:"USER_BUSY",message:lastMoment.message + " Nothing was dispatched.",details:details)
+            }
+        }
         note?.merge(["dispatchAttempted":true])
         let dispatched = Date()
         var dispatchError: Error?
         do { info.merge(try await run()) { _, new in new } } catch { dispatchError = error }
         let outcome = await focus.finish(settleMs:settle)
         if let error = dispatchError { throw error }
-        let finalFocus = FocusState.capture()
+        let finalFocus = focus.captureCurrent()
         let frontmostUnchanged = originalFocus.pid == finalFocus.pid
-        let keyboardFocusUnchanged = originalFocus.sameFocus(as:finalFocus)
+        let keyboardFocusVerified = originalFocus.accessibilityIdentityCaptured && finalFocus.accessibilityIdentityCaptured
+        let keyboardFocusUnchanged: Any = keyboardFocusVerified ? originalFocus.sameFocus(as:finalFocus) : NSNull()
+        if foregroundAuthorized && outcome.interrupted {
+            info["userInterrupted"] = true
+        }
         // Changes this action caused keep the snapshot valid; changes the person made do not.
         if !userActed(since:dispatched) {
             if let resolved { resolved.snapshot.refresh(resolved.index) }
@@ -1005,9 +1240,19 @@ final class Computer {
                 captures[pid] = capture
             }
         }
-        var result: [String:Any] = ["dispatched":true,"method":method,"frontmostBefore":originalFocus.bundle,"frontmostAfter":outcome.after,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusUnchanged,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"verificationRequired":true,"activity":overlay.state()]
+        var result: [String:Any] = ["dispatched":true,"method":method,"frontmostUnchanged":frontmostUnchanged,"keyboardFocusUnchanged":keyboardFocusVerified ? keyboardFocusUnchanged : NSNull(),"keyboardFocusVerified":keyboardFocusVerified,"focusChanged":outcome.changed,"focusRestored":outcome.restored,"verificationRequired":true,"activity":overlay.state()]
         if nonInterrupting {
             result["inputChannel"] = info["delivery"] as? String == kAXPressAction ? "accessibility_action" : "unsupported"
+            result["spaceStateVerified"] = false
+        }
+        if method == "click" && info["delivery"] as? String == kAXPressAction {
+            result["inputChannel"] = "accessibility_action"
+        }
+        if foregroundAuthorized {
+            result["foregroundChanged"] = originalFocus.pid != finalFocus.pid
+            result["targetForegroundAfter"] = finalFocus.pid == pid
+            result["keyboardFocusVerified"] = keyboardFocusVerified
+            result["userInterrupted"] = outcome.interrupted
             result["spaceStateVerified"] = false
         }
         result.merge(info) { _, new in new }

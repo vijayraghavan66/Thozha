@@ -57,7 +57,7 @@ try {
     const opened = await computer.request('open', {app: 'agent-browser', url: args.url});
     result = {
       opened: opened.opened === true,
-      frontmostUnchanged: opened.frontmostBefore === opened.frontmostAfter && opened.focusRestored !== true,
+      frontmostUnchanged: opened.frontmostUnchanged === true,
       focusChanged: opened.focusChanged === true,
       focusRestored: opened.focusRestored === true,
       elapsedMs: Date.now() - startedAt,
@@ -72,14 +72,17 @@ try {
       const opened = await computer.request('open', {
         app,
         ...(args.interactionMode === 'non_interrupting' ? {nonInterrupting: true} : {}),
+        ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {}),
+        ...(args.restartExisting === true ? {restartExisting: true} : {}),
       });
-      const frontmostUnchanged = opened.frontmostBefore === opened.frontmostAfter && opened.focusChanged !== true && opened.focusRestored !== true;
+      const frontmostUnchanged = opened.frontmostUnchanged === true;
       const keyboardFocusUnchanged = opened.keyboardFocusUnchanged === true;
       const nonInterruptingVerified = args.interactionMode !== 'non_interrupting' || (
         opened.backgroundOnly === true && frontmostUnchanged && keyboardFocusUnchanged
       );
       const running = args.interactionMode === 'non_interrupting' ? opened.opened === true : (await computer.request('apps')).apps?.some(item => item.bundleId === app && item.allowed === true) === true;
-      result = {dispatched: true, app, verified: running && nonInterruptingVerified, elapsedMs: Date.now() - startedAt, verification: running ? 'allowlisted application launch returned a running process' : 'application was not found in the running app list', interactionMode: args.interactionMode ?? 'foreground', frontmostUnchanged, keyboardFocusUnchanged, spaceStateVerified: false, nonInterruptingVerified};
+      const foregroundVerified = args.interactionMode !== 'foreground' || opened.foregroundActive === true;
+      result = {dispatched: true, app, verified: running && nonInterruptingVerified && foregroundVerified && opened.userInterrupted !== true, elapsedMs: Date.now() - startedAt, verification: running ? 'allowlisted application launch returned a running process' : 'application was not found in the running app list', interactionMode: args.interactionMode, restarted: opened.restarted === true, frontmostUnchanged, keyboardFocusUnchanged, keyboardFocusVerified: opened.keyboardFocusVerified === true, foregroundChanged: opened.foregroundChanged === true, foregroundActive: opened.foregroundActive === true, foregroundActiveAfter: opened.foregroundActive === true, userInterrupted: opened.userInterrupted === true, foregroundUserInterrupted: opened.userInterrupted === true, spaceStateVerified: false, nonInterruptingVerified};
     } else {
       if (!validSelector(args.selector) || !validSelector(args.precondition?.selector) || !validSelector(args.expected?.selector)) throw new Error('target, precondition, and expected selectors must be valid before dispatch');
       for (const assertion of [args.precondition, args.expected]) {
@@ -88,8 +91,36 @@ try {
       }
       if (args.action === 'type_text' && (typeof args.text !== 'string' || !args.text.length || args.text.length > 1000 || /password|passcode|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment/i.test(args.context ?? ''))) throw new Error('text is empty, too long, or marked as credential/payment data');
       if (args.action === 'press_key' && !['Return', 'Tab', 'Escape', 'Space', 'Delete', 'Up', 'Down', 'Left', 'Right'].includes(args.key)) throw new Error('key is outside the bounded key set');
-      const before = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500}));
+      let foregroundActivation = null;
+      const activationEvidence = [];
+      if (args.interactionMode === 'foreground') {
+        if (args.action === 'click') {
+          const running = (await computer.request('apps')).apps?.some(item => item.bundleId === app && item.allowed === true) === true;
+          foregroundActivation = running
+            ? await computer.request('open', {app, activateOnly: true, foregroundAuthorized: true})
+            : await computer.request('open', {app, foregroundAuthorized: true});
+        } else {
+          foregroundActivation = await computer.request('open', {app, activateOnly: true, foregroundAuthorized: true});
+        }
+        if (foregroundActivation.opened !== true || foregroundActivation.userInterrupted === true) throw new Error('foreground activation was interrupted; no desktop action was dispatched');
+        activationEvidence.push(foregroundActivation);
+      }
+      const observeArgs = {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500};
+      const observeTarget = async () => requireWindowScope(await computer.request('observe', observeArgs));
+      let before;
+      let foregroundReopened = false;
+      try {
+        before = await observeTarget();
+      } catch (error) {
+        if (args.interactionMode !== 'foreground' || args.action !== 'click' || !['NO_WINDOW', 'INVALID_WINDOW'].includes(error?.code)) throw error;
+        foregroundActivation = await computer.request('open', {app, reopenExisting: true, foregroundAuthorized: true});
+        if (foregroundActivation.opened !== true || foregroundActivation.reopened !== true || foregroundActivation.userInterrupted === true) throw new Error('the allowlisted app window could not be safely reopened; no desktop action was dispatched');
+        activationEvidence.push(foregroundActivation);
+        foregroundReopened = true;
+        before = await observeTarget();
+      }
       const target = selectUnique(before.nodes ?? [], args.selector);
+      if (args.action === 'click' && target.role !== 'AXButton') throw new Error('computer-use click requires a uniquely identified accessible button');
       const precondition = assertionMatches(before.nodes, args.precondition);
       if (!precondition.matched) throw new Error('precondition did not match the observed UI; nothing was dispatched');
       const beforeExpectedMatches = (before.nodes ?? []).filter(node => matchesSelector(node, args.expected.selector)).length;
@@ -97,14 +128,14 @@ try {
         var actionResult;
         if (args.interactionMode === 'non_interrupting') {
           if (target.role !== 'AXButton' || !process.env.OPENCOMPUTER_BACKGROUND_APPS?.split(',').includes(app)) throw new Error('background mode only allows an administrator-approved AXButton');
-          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 2000, changes: false, nonInterrupting: true});
+          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 2000, changes: false, nonInterrupting: true, accessibilityOnly: true});
         } else {
-          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 0, changes: false});
+          actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true, accessibilityOnly: true} : {})});
         }
       } else if (args.action === 'type_text') {
-        await computer.request('typeText', {app, snapshot: before.snapshot, element: target.id, text: args.text, waitMs: 0, changes: false});
+        actionResult = await computer.request('typeText', {app, snapshot: before.snapshot, element: target.id, text: args.text, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {})});
       } else {
-        await computer.request('pressKey', {app, snapshot: before.snapshot, element: target.id, key: args.key, waitMs: 0, changes: false});
+        actionResult = await computer.request('pressKey', {app, snapshot: before.snapshot, element: target.id, key: args.key, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {})});
       }
       const after = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500}));
       let verified = false;
@@ -130,17 +161,26 @@ try {
       const postcondition = assertionMatches(after.nodes, args.expected);
       verified = postcondition.matched;
       const interactionMode = args.interactionMode ?? 'foreground';
-      const frontmostUnchanged = actionResult
-        ? actionResult.frontmostBefore === actionResult.frontmostAfter && actionResult.focusChanged !== true && actionResult.focusRestored !== true
+      const actionFrontmostUnchanged = actionResult?.frontmostUnchanged ?? null;
+      const actionKeyboardFocusUnchanged = actionResult?.keyboardFocusUnchanged ?? null;
+      const foregroundChanged = activationEvidence.some(item => item.foregroundChanged === true);
+      const frontmostUnchanged = foregroundChanged ? false : actionFrontmostUnchanged;
+      const activationFocusVerified = activationEvidence.length > 0 && activationEvidence.every(item => item.keyboardFocusVerified === true);
+      const actionFocusVerified = actionResult?.keyboardFocusVerified === true;
+      const keyboardFocusVerified = activationEvidence.length ? activationFocusVerified && actionFocusVerified : actionFocusVerified;
+      const keyboardFocusUnchanged = keyboardFocusVerified
+        ? (activationEvidence.length ? activationEvidence.every(item => item.keyboardFocusUnchanged === true) && actionKeyboardFocusUnchanged === true : actionKeyboardFocusUnchanged)
         : null;
-      const keyboardFocusUnchanged = actionResult?.keyboardFocusUnchanged ?? null;
       const nonInterruptingVerified = interactionMode !== 'non_interrupting' || (
         actionResult?.inputChannel === 'accessibility_action' &&
         actionResult?.focusChanged !== true && actionResult?.focusRestored !== true &&
-        frontmostUnchanged === true && keyboardFocusUnchanged === true
+        frontmostUnchanged === true
       );
       verified = verified && nonInterruptingVerified;
-      result = {dispatched: true, app, action: args.action, control: {role: target.role, label: target.label, identifier: target.identifier}, beforeSnapshot: before.snapshot, afterSnapshot: after.snapshot, preconditionEvidence: precondition.evidence, verificationEvidence: {...postcondition.evidence, matchesBefore: beforeExpectedMatches}, verified, verification: evidence, interactionMode, inputChannel: actionResult?.inputChannel, frontmostUnchanged, keyboardFocusUnchanged, spaceStateVerified: false, nonInterruptingVerified, elapsedMs: Date.now() - startedAt};
+      result = {dispatched: true, app, action: args.action, control: {role: target.role, label: target.label, identifier: target.identifier}, beforeSnapshot: before.snapshot, afterSnapshot: after.snapshot, preconditionEvidence: precondition.evidence, verificationEvidence: {...postcondition.evidence, matchesBefore: beforeExpectedMatches}, verified, verification: evidence, interactionMode, inputChannel: actionResult?.inputChannel, frontmostUnchanged, keyboardFocusUnchanged, keyboardFocusVerified, foregroundChanged, foregroundReopened, foregroundActiveAfter: actionResult?.targetForegroundAfter === true, foregroundUserInterrupted: activationEvidence.some(item => item.userInterrupted === true) || actionResult?.userInterrupted === true, spaceStateVerified: false, nonInterruptingVerified, elapsedMs: Date.now() - startedAt};
+      if (foregroundActivation) {
+        result.spaceStateVerified = false;
+      }
       if (args.action === 'type_text') result.textLength = args.text.length;
     }
   } else {

@@ -9,6 +9,7 @@ struct InteractionSignals {
     // The action posts key events, which land wherever the app's own focus is.
     var intrusive = false
     var nonInterrupting = false
+    var foregroundActivation = false
     var focusedEditable = false
     var mouseHeld = false
     var keyboardHeld = false
@@ -39,6 +40,11 @@ struct InteractionDecision {
         func remaining(_ age: Double, _ interval: Double) -> Int { max(100,Int(ceil((interval-age)*1000))) }
         let here = s.sameWindow || s.pointerOverWindow
         guard s.foregroundKnown else { return wait("foreground-unavailable","Waiting — foreground app is unavailable.",1000) }
+        if s.foregroundActivation {
+            if s.mouseHeld || s.keyboardHeld { return wait("input-held","Foreground mode is paused while a key or mouse button is held.") }
+            let recent = min(s.keyAge,s.clickAge,s.scrollAge,s.movementAge)
+            if recent < 3 { return wait("recent-user-input","Foreground mode pauses until your keyboard or mouse has been idle for three seconds.",remaining(recent,3)) }
+        }
         if s.nonInterrupting {
             if s.sameApp { return wait("target-is-foreground","This app is in your foreground. Non-interrupting actions require a background target.") }
             if s.mouseHeld || s.keyboardHeld { return wait("input-held","Waiting for the held keyboard or mouse input to end.") }

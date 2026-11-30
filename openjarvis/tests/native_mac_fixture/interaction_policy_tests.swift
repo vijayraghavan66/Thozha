@@ -33,6 +33,24 @@ struct InteractionPolicyTests {
             signals.foregroundKnown = false
             return InteractionDecision.evaluate(signals).reason
         }
+        check("approved foreground mode proceeds after an idle pause", expected: true) {
+            var signals = InteractionSignals(foregroundActivation: true)
+            signals.keyAge = 3.1
+            signals.clickAge = 3.1
+            signals.scrollAge = 3.1
+            signals.movementAge = 3.1
+            return InteractionDecision.evaluate(signals).canProceed
+        }
+        check("foreground mode pauses after user typing", expected: "recent-user-input") {
+            var signals = InteractionSignals(foregroundActivation: true)
+            signals.keyAge = 2.9
+            return InteractionDecision.evaluate(signals).reason
+        }
+        check("foreground mode pauses while a button is held", expected: "input-held") {
+            var signals = InteractionSignals(foregroundActivation: true)
+            signals.mouseHeld = true
+            return InteractionDecision.evaluate(signals).reason
+        }
 
         func check<T: Equatable>(_ name: String, expected: T, _ actual: () -> T) {
             let value = actual()

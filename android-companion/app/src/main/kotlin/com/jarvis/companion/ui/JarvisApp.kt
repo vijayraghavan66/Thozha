@@ -278,7 +278,17 @@ private fun SupervisorApprovalPopup(
                 )
                 ApprovalPromptField("Operation", review.operation)
                 ApprovalPromptField("Target", review.target)
-                ApprovalPromptField("Reason", review.redactedSummary.ifBlank { "No additional details were provided." })
+                val reason = review.redactedSummary.ifBlank { "No additional details were provided." }
+                if (reason.startsWith("Foreground interruption warning:")) {
+                    SurfaceCard(modifier = Modifier.fillMaxWidth(), raised = false) {
+                        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                            BasicText("Foreground interaction warning", style = JarvisType.Label.copy(color = JarvisColor.Waiting))
+                            BasicText(reason.removePrefix("Foreground interruption warning:").trim(), style = JarvisType.Body.copy(color = JarvisColor.Text))
+                        }
+                    }
+                } else {
+                    ApprovalPromptField("Reason", reason)
+                }
                 BasicText(
                     if (expired) "This request has expired. The Mac will not run it."
                     else if (!approvalReady) "Verifying the exact Supervisor request before enabling a decision."

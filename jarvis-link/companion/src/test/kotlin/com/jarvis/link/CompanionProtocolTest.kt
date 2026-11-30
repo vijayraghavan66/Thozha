@@ -815,6 +815,30 @@ object CompanionProtocolTest {
         runtime.recordLocalTaskResult(id, "", "FAILED", "An unrelated terminal error.")
         check(!runtime.reconcileMissingApiTaskResult(id, taskId, "COMPLETED", "Stale response"))
         check(runtime.conversation().single()["summary"] == "An unrelated terminal error.")
+        val unsupportedState = runCatching {
+            runtime.reconcileMissingApiTaskResult(id, taskId, "WAITING_FOR_USER", "Waiting for a user.")
+        }.exceptionOrNull()
+        check(unsupportedState is IllegalArgumentException && unsupportedState.message.orEmpty().contains("WAITING_FOR_USER")) {
+            "an unsupported server state should fail closed with the sanitized state label"
+        }
+        for (state in listOf("QUEUED", "WAITING_CONNECTION", "SENT", "UNCONFIRMED")) {
+            check(runCatching {
+                runtime.reconcileMissingApiTaskResult(id, taskId, state, "Still active")
+            }.isSuccess) { "$state is a supported nonterminal task state" }
+        }
+        var terminalIndex = 0
+        for (state in listOf("REJECTED", "EXPIRED", "INDETERMINATE")) {
+            val terminalRequest = "terminal-status-${state.lowercase()}-20261129"
+            terminalIndex += 1
+            val terminalTask = terminalIndex.toString(16).padStart(32, '0')
+            runtime.recordLocalTaskRequest(terminalRequest, "Check $state status", transport = "api")
+            runtime.recordLocalTaskResult(terminalRequest, terminalTask, "RUNNING", "Task is running")
+            check(!runtime.reconcileMissingApiTaskResult(terminalRequest, terminalTask, state, "$state status from Mac")) {
+                "$state status should be accepted even when it does not repair a local missing-task marker"
+            }
+            runtime.recordLocalTaskResult(terminalRequest, terminalTask, state, "$state status from Mac")
+            check(runtime.conversation().last()["state"] == state) { "$state status was not retained in the conversation" }
+        }
         directory.deleteRecursively()
     }
 

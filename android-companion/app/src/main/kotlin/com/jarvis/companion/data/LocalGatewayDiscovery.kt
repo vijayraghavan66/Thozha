@@ -35,10 +35,11 @@ internal fun selectCompanionApiBaseUrl(
     savedBaseUrl: String,
     localUsbSelected: Boolean,
     savedBaseIsPinnedLocalGateway: Boolean,
+    savedBaseIsLoopback: Boolean,
     pairedCredentialPresent: Boolean,
     usbReverseReachable: Boolean,
 ): String = if (
-    localUsbSelected && savedBaseIsPinnedLocalGateway && pairedCredentialPresent && usbReverseReachable
+    localUsbSelected && (savedBaseIsPinnedLocalGateway || savedBaseIsLoopback) && pairedCredentialPresent && usbReverseReachable
 ) USB_REVERSE_API_BASE_URL else savedBaseUrl
 
 internal fun isAllowedPrivateGatewayAddress(address: InetAddress): Boolean {

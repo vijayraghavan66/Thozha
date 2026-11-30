@@ -49,7 +49,7 @@ final class Note {
     var fields: [String:Any]
     let started = Date()
     static let copied = ["app","pid","snapshot","element","root","menu","limit","windowId","x","y","action","keys","count","direction","pages","waitMs","intrusive","refresh","marks","ocr","region","offset","length","maxEdge"]
-    static let kept = ["dispatched","delivery","confirmed","elementFocused","focusChanged","focusRestored","frontmostBefore","frontmostAfter","opened","snapshot","truncated","windowId","selectionRequired","released","agent","target","pressed","refreshed","zoomed","marked","totalLength","source","summary"]
+    static let kept = ["dispatched","delivery","confirmed","elementFocused","focusChanged","focusRestored","foregroundChanged","foregroundActive","frontmostUnchanged","keyboardFocusUnchanged","keyboardFocusVerified","userInterrupted","inputChannel","opened","snapshot","truncated","windowId","selectionRequired","released","agent","target","pressed","refreshed","zoomed","marked","totalLength","source","summary"]
     init(_ method: String, _ request: [String:Any]) {
         fields = ["event":method]
         for key in Note.copied { if let value = request[key] { fields[key] = value } }

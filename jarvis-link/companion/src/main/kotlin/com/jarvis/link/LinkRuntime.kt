@@ -704,8 +704,8 @@ class LinkRuntime(
     ): Boolean {
         require(idempotencyKey.matches(Regex("[A-Za-z0-9._~-]{16,128}"))) { "invalid task idempotency key" }
         require(taskId.matches(Regex("[0-9a-f]{32}"))) { "invalid supervisor task ID" }
-        val normalizedState = state.trim().uppercase()
-        require(normalizedState in setOf("CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED", "COMPLETED", "FAILED", "CANCELLED")) { "invalid supervisor task state" }
+        val normalizedState = normalizeApiTaskState(state)
+            ?: throw IllegalArgumentException("invalid supervisor task state: ${state.trim().uppercase().take(80)}")
         synchronized(stateLock) {
             var repaired = false
             val entries = conversation().map { entry ->
@@ -733,6 +733,14 @@ class LinkRuntime(
             if (repaired) save(mapOf("conversation" to entries))
             return repaired
         }
+    }
+
+    private fun normalizeApiTaskState(value: String): String? = when (value.trim().uppercase()) {
+        "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL",
+        "COMPLETED", "FAILED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE" -> value.trim().uppercase()
+        "QUEUED", "SENT", "DELIVERED_WAITING_SUPERVISOR", "UNCONFIRMED" -> "QUEUED"
+        "WAITING_CONNECTION", "PAUSED" -> "WAITING_CONNECTION"
+        else -> null
     }
 
     /** Sends a typed request to the Mac supervisor. Queued locally if the relay is unreachable. */

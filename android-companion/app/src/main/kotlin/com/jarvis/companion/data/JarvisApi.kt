@@ -836,6 +836,7 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             savedBaseUrl = validatedSavedBase,
             localUsbSelected = BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB,
             savedBaseIsPinnedLocalGateway = savedIsPinnedLocalGateway,
+            savedBaseIsLoopback = isLoopbackHost(runCatching { URI(validatedSavedBase).host.orEmpty() }.getOrDefault("")),
             pairedCredentialPresent = pairedCredentialPresent,
             usbReverseReachable = loopbackEndpointReachable(USB_REVERSE_API_BASE_URL),
         )
