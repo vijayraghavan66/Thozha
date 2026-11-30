@@ -258,6 +258,53 @@ def _find_search_node_uid(page_tree: Any) -> str:
     return best[0]
 
 
+def _write_search_control_diagnostics(page_tree: Any, evidence_dir: Path) -> str:
+    """Persist only structural metadata for interactive controls, never page text."""
+    controls = []
+    for node in _walk_dicts(page_tree):
+        attrs = (
+            node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
+        )
+        tag = node.get("tag") or node.get("tagName")
+        role = node.get("role") or node.get("axRole")
+        if str(tag).casefold() not in {"input", "textarea", "button"} and str(
+            role
+        ).casefold() not in {"textbox", "searchbox", "combobox", "button"}:
+            continue
+        item = {
+            "uid": str(node.get("uid") or node.get("nodeId") or "")[:40],
+            "tag": str(tag or "")[:40],
+            "role": str(role or "")[:60],
+            "type": str(node.get("type") or attrs.get("type") or "")[:40],
+            "name": str(node.get("name") or attrs.get("name") or "")[:80],
+            "label": str(
+                node.get("label")
+                or node.get("ariaLabel")
+                or attrs.get("aria-label")
+                or ""
+            )[:120],
+            "placeholder": str(
+                node.get("placeholder") or attrs.get("placeholder") or ""
+            )[:120],
+        }
+        controls.append(item)
+        if len(controls) >= 40:
+            break
+    path = Path(evidence_dir) / "youtube-search-controls.json"
+    temp = path.with_suffix(".tmp")
+    data = json.dumps(
+        {"controls": controls}, sort_keys=True, ensure_ascii=False
+    ).encode("utf-8")
+    fd = os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+    os.chmod(path, 0o600)
+    return path.name
+
+
 def _extract_search_results(
     page_content: Any, final_url: str, query: str
 ) -> list[dict[str, str]]:
@@ -426,7 +473,11 @@ def run_youtube_search(
             region="viewport",
             nodeIds="interactive",
         )
-        search_uid = _find_search_node_uid(check_controls)
+        try:
+            search_uid = _find_search_node_uid(check_controls)
+        except SafariMCPError as exc:
+            evidence = _write_search_control_diagnostics(check_controls, evidence_dir)
+            raise SafariMCPError(f"{exc}:{evidence}") from exc
 
         # Use Safari MCP's DOM interaction primitive on the unique, accessible
         # search input UID; never evaluate JavaScript or send global keystrokes.

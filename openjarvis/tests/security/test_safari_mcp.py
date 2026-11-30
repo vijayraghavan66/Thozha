@@ -186,6 +186,27 @@ def test_search_result_extraction_accepts_only_youtube_video_links():
     ]
 
 
+def test_search_control_diagnostics_omit_page_text_and_values(tmp_path):
+    data = {
+        "nodes": [
+            {
+                "uid": "4",
+                "tag": "input",
+                "role": "combobox",
+                "text": "private page text must not be persisted",
+                "value": "current user content",
+                "attributes": {"name": "search_query", "placeholder": "Search"},
+            }
+        ]
+    }
+    name = safari_mcp._write_search_control_diagnostics(data, tmp_path)
+    saved = (tmp_path / name).read_text(encoding="utf-8")
+    assert '"name": "search_query"' in saved
+    assert "private page text" not in saved
+    assert "current user content" not in saved
+    assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600
+
+
 def test_real_workflow_navigates_types_submits_verifies_and_captures(
     monkeypatch, tmp_path
 ):
