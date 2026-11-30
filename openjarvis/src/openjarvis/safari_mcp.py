@@ -178,20 +178,55 @@ def _read_page_json(
     if not path.exists():
         text = _text_content(result)
         try:
-            return json.loads(text)
+            decoded: Any = json.loads(text)
         except json.JSONDecodeError as exc:
             raise SafariMCPError("SAFARI_PAGE_CONTENT_UNREADABLE") from exc
+        return _unwrap_page_json(decoded)
     info = path.lstat()
     if path.is_symlink() or not path.is_file() or info.st_size > 4 * 1024 * 1024:
         path.unlink(missing_ok=True)
         raise SafariMCPError("SAFARI_PAGE_CONTENT_INVALID")
     os.chmod(path, 0o600)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+        return _unwrap_page_json(decoded)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise SafariMCPError("SAFARI_PAGE_CONTENT_UNREADABLE") from exc
     finally:
         path.unlink(missing_ok=True)
+
+
+def _unwrap_page_json(value: Any) -> Any:
+    """Unwrap JSON-encoded MCP containers without exposing webpage prose."""
+    current = value
+    for _ in range(3):
+        if isinstance(current, str):
+            stripped = current.strip()
+            if not stripped.startswith(("{", "[", '"')):
+                return current
+            try:
+                current = json.loads(stripped)
+                continue
+            except json.JSONDecodeError:
+                return current
+        if isinstance(current, dict):
+            if isinstance(current.get("nodes"), list):
+                return current
+            content = current.get("content")
+            if isinstance(content, list):
+                candidate = next(
+                    (
+                        item.get("text")
+                        for item in content
+                        if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    ),
+                    None,
+                )
+                if candidate is not None:
+                    current = candidate
+                    continue
+        return current
+    return current
 
 
 def _walk_dicts(value: Any):
@@ -207,21 +242,55 @@ def _walk_dicts(value: Any):
 def _find_search_node_uid(page_tree: Any) -> str:
     candidates: list[tuple[int, str]] = []
     for node in _walk_dicts(page_tree):
-        uid = node.get("uid")
+        uid = node.get("uid") or node.get("nodeUid") or node.get("nodeId")
         if uid is None:
             continue
-        attrs = (
-            node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
+        raw_attrs = node.get("attributes")
+        if isinstance(raw_attrs, dict):
+            attrs = raw_attrs
+        elif isinstance(raw_attrs, list):
+            attrs = {
+                str(item.get("name")): item.get("value")
+                for item in raw_attrs
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+        else:
+            attrs = {}
+        role = str(
+            node.get("role")
+            or node.get("axRole")
+            or node.get("ariaRole")
+            or attrs.get("role")
+            or ""
+        ).casefold()
+        tag = str(node.get("tag") or node.get("tagName") or "").casefold()
+        is_field = tag in {"input", "textarea"} or any(
+            marker in role
+            for marker in (
+                "textbox",
+                "searchbox",
+                "combobox",
+                "axtextfield",
+                "axsearchfield",
+                "axcombobox",
+            )
         )
+        if not is_field:
+            continue
         parts = (
             node.get("tag"),
+            node.get("tagName"),
             node.get("role"),
+            node.get("axRole"),
+            node.get("ariaRole"),
             node.get("name"),
             node.get("label"),
+            node.get("accessibleName"),
+            node.get("accessibilityLabel"),
+            node.get("description"),
             node.get("placeholder"),
             node.get("aria-label"),
             node.get("ariaLabel"),
-            node.get("text"),
             attrs.get("name"),
             attrs.get("type"),
             attrs.get("placeholder"),
@@ -233,19 +302,9 @@ def _find_search_node_uid(page_tree: Any) -> str:
         ).casefold()
         score = 0
         if "search_query" in accessible:
+            score += 100
+        if "search" in accessible:
             score += 10
-        if (
-            "searchbox" in accessible
-            or "search field" in accessible
-            or "search input" in accessible
-        ):
-            score += 8
-        if "search" in accessible and any(
-            role in accessible for role in ("input", "combobox", "textbox")
-        ):
-            score += 6
-        if "search" in accessible and "button" in accessible:
-            score -= 10
         if score > 0:
             candidates.append((score, str(uid)))
     if not candidates:
@@ -262,17 +321,40 @@ def _write_search_control_diagnostics(page_tree: Any, evidence_dir: Path) -> str
     """Persist only structural metadata for interactive controls, never page text."""
     controls = []
     for node in _walk_dicts(page_tree):
-        attrs = (
-            node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
-        )
+        raw_attrs = node.get("attributes")
+        if isinstance(raw_attrs, dict):
+            attrs = raw_attrs
+        elif isinstance(raw_attrs, list):
+            attrs = {
+                str(item.get("name")): item.get("value")
+                for item in raw_attrs
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+        else:
+            attrs = {}
         tag = node.get("tag") or node.get("tagName")
-        role = node.get("role") or node.get("axRole")
+        role = (
+            node.get("role")
+            or node.get("axRole")
+            or node.get("ariaRole")
+            or attrs.get("role")
+        )
         if str(tag).casefold() not in {"input", "textarea", "button"} and str(
             role
-        ).casefold() not in {"textbox", "searchbox", "combobox", "button"}:
+        ).casefold() not in {
+            "textbox",
+            "searchbox",
+            "combobox",
+            "button",
+            "axtextfield",
+            "axsearchfield",
+            "axcombobox",
+        }:
             continue
         item = {
-            "uid": str(node.get("uid") or node.get("nodeId") or "")[:40],
+            "uid": str(
+                node.get("uid") or node.get("nodeUid") or node.get("nodeId") or ""
+            )[:40],
             "tag": str(tag or "")[:40],
             "role": str(role or "")[:60],
             "type": str(node.get("type") or attrs.get("type") or "")[:40],
@@ -293,7 +375,9 @@ def _write_search_control_diagnostics(page_tree: Any, evidence_dir: Path) -> str
     path = Path(evidence_dir) / "youtube-search-controls.json"
     temp = path.with_suffix(".tmp")
     data = json.dumps(
-        {"controls": controls}, sort_keys=True, ensure_ascii=False
+        {"controls": controls, "structure": _shape_summary(page_tree)},
+        sort_keys=True,
+        ensure_ascii=False,
     ).encode("utf-8")
     fd = os.open(temp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "wb") as handle:
@@ -303,6 +387,30 @@ def _write_search_control_diagnostics(page_tree: Any, evidence_dir: Path) -> str
     os.replace(temp, path)
     os.chmod(path, 0o600)
     return path.name
+
+
+def _shape_summary(value: Any, depth: int = 2) -> Any:
+    """Describe JSON structure by keys/counts while omitting page values."""
+    if isinstance(value, dict):
+        summary: dict[str, Any] = {
+            "keys": sorted(str(key)[:80] for key in value.keys())[:40]
+        }
+        if depth > 0:
+            children = {}
+            for key, child in value.items():
+                if isinstance(child, (dict, list)):
+                    children[str(key)[:80]] = _shape_summary(child, depth - 1)
+                    if len(children) >= 12:
+                        break
+            if children:
+                summary["children"] = children
+        return summary
+    if isinstance(value, list):
+        return {
+            "count": len(value),
+            "items": [_shape_summary(item, depth - 1) for item in value[:5]],
+        }
+    return {"type": type(value).__name__}
 
 
 def _extract_search_results(
@@ -471,7 +579,7 @@ def run_youtube_search(
             includeAccessibilityAttributes=True,
             includeURLs=False,
             region="viewport",
-            nodeIds="interactive",
+            nodeIds="allContainers",
         )
         try:
             search_uid = _find_search_node_uid(check_controls)
