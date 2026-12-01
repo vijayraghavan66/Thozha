@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,6 +30,8 @@ _APP_ALIASES = {
     "notes": "com.apple.Notes",
     "textedit": "com.apple.TextEdit",
     "preview": "com.apple.Preview",
+    "intellij idea": "com.jetbrains.intellij",
+    "intellij": "com.jetbrains.intellij",
 }
 _HIGH_IMPACT_TOOLS = re.compile(
     r"\b(send|submit|delete|remove|purchase|buy|pay|payment|transfer|publish|post|"
@@ -98,6 +103,72 @@ def _is_negated_mention(
     return False
 
 
+def _finder_scope_directories(objective: str) -> list[str]:
+    """Resolve only existing owner-named folders inside home or private temp."""
+    raw_paths: list[str] = []
+    patterns = (
+        r"`(/[^`]+)`",
+        r'"(/[^"\n]+)"',
+        r"'(/[^'\n]+)'",
+        r"(?<![A-Za-z0-9])(/(?:private/tmp|tmp|Users/[A-Za-z0-9._-]+)"
+        r"(?:/[A-Za-z0-9._ -]+)*)",
+    )
+    for pattern in patterns:
+        raw_paths.extend(re.findall(pattern, objective))
+    if re.search(r"\bdownloads\b", objective, re.IGNORECASE):
+        raw_paths.append(str(Path.home() / "Downloads"))
+
+    roots: set[str] = set()
+    allowed_bases = (Path.home(), Path("/private/tmp"))
+    for raw in raw_paths[:8]:
+        candidate = Path(raw.rstrip(".,;:!?")).expanduser()
+        if str(candidate).startswith("/tmp/"):
+            candidate = Path("/private") / str(candidate).lstrip("/")
+        if not candidate.is_absolute() or ".." in candidate.parts:
+            continue
+        if any(part.startswith(".") for part in candidate.parts[1:]):
+            continue
+        normalized = Path(os.path.normpath(str(candidate)))
+        if not any(
+            normalized == base or normalized.is_relative_to(base)
+            for base in allowed_bases
+        ):
+            continue
+        try:
+            current = Path(normalized.anchor)
+            symlinked = False
+            for part in normalized.parts[1:]:
+                current /= part
+                if stat.S_ISLNK(current.lstat().st_mode):
+                    symlinked = True
+                    break
+            if symlinked or not normalized.is_dir():
+                continue
+            root_info = normalized.lstat()
+            if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid():
+                continue
+            roots.add(str(normalized))
+        except OSError:
+            continue
+    return sorted(roots)
+
+
+def _path_is_scoped(path: Any, roots: Any) -> bool:
+    if not isinstance(path, str) or not path or not isinstance(roots, list):
+        return False
+    try:
+        candidate = Path(path)
+        if not candidate.is_absolute() or ".." in candidate.parts:
+            return False
+        normalized = Path(os.path.normpath(path))
+        return any(
+            isinstance(root, str) and normalized.is_relative_to(Path(root))
+            for root in roots
+        )
+    except (OSError, ValueError):
+        return False
+
+
 def _extract_youtube_query(objective: str) -> str | None:
     if not re.search(r"\byoutube\b", objective, re.IGNORECASE):
         return None
@@ -118,6 +189,28 @@ def _extract_youtube_query(objective: str) -> str | None:
             and re.search(r"[A-Za-z0-9]", query)
             and not any(ord(char) < 0x20 or ord(char) == 0x7F for char in query)
         ):
+            return query
+    return None
+
+
+def _extract_public_research_query(objective: str) -> str | None:
+    if re.search(r"\b(?:do not|don't|never|avoid)\s+research\b", objective, re.I):
+        return None
+    patterns = (
+        re.compile(r"\bresearch\s+(.+?)\s+(?:in|using|with)\s+safari\b", re.I),
+        re.compile(r"\bresearch\s+(.+?)\s+and\s+compare\s+", re.I),
+    )
+    for pattern in patterns:
+        match = pattern.search(objective)
+        if not match:
+            continue
+        query = re.split(
+            r"\s+(?:and\s+compare|compare|summari[sz]e|save|create)\b|[,;.!?\n]",
+            match.group(1),
+            maxsplit=1,
+            flags=re.I,
+        )[0].strip()
+        if 4 <= len(query) <= 180 and re.search(r"[A-Za-z0-9]", query):
             return query
     return None
 
@@ -171,6 +264,84 @@ def derive_task_authorization_scope(
         "objective_digest": hashlib.sha256(objective.encode("utf-8")).hexdigest(),
         "apps": apps,
     }
+    directories = _finder_scope_directories(objective)
+    filesystem_operations: set[str] = set()
+    if re.search(
+        r"\b(list|show|browse|inspect|find|search|latest|recent)\b", objective, re.I
+    ):
+        filesystem_operations.add("list")
+    if re.search(r"\b(find|search|latest|recent)\b", objective, re.I):
+        filesystem_operations.add("find")
+    if re.search(
+        r"\bopen\b.{0,80}\b(file|pdf|document|readme|summary)\b", objective, re.I
+    ):
+        filesystem_operations.add("open")
+    if re.search(r"\breveal\b.{0,80}\b(file|finder|folder)\b", objective, re.I):
+        filesystem_operations.add("reveal")
+    if re.search(
+        r"\b(create|write|save)\b.{0,100}\b(markdown|summary)\b", objective, re.I
+    ):
+        filesystem_operations.add("write_summary")
+    if directories and filesystem_operations:
+        scope["authorized_filesystem"] = {
+            "directories": directories,
+            "operations": sorted(filesystem_operations),
+            "max_depth": 3,
+        }
+        if "com.apple.finder" in apps:
+            finder_operations: set[str] = set()
+            if re.search(
+                r"\b(show|list|browse|find|search|latest|recent|inspect)\b",
+                objective,
+                re.I,
+            ):
+                finder_operations.add("list")
+            if re.search(r"\b(find|search|latest|recent)\b", objective, re.I):
+                finder_operations.add("find")
+            if re.search(
+                r"\b(open|view)\b.{0,80}\b(file|pdf|document|readme|summary)\b",
+                objective,
+                re.I,
+            ):
+                finder_operations.add("open")
+            if re.search(r"\breveal\b.{0,80}\b(file|finder|folder)\b", objective, re.I):
+                finder_operations.add("reveal")
+            if re.search(
+                r"\b(create|write|save)\b.{0,100}\b(markdown|summary)\b",
+                objective,
+                re.I,
+            ):
+                finder_operations.add("write_summary")
+            if finder_operations:
+                scope["finder"] = {
+                    "directories": directories,
+                    "operations": sorted(finder_operations),
+                    "max_depth": 3,
+                }
+        if "com.jetbrains.intellij" in apps:
+            ide_operations: set[str] = set()
+            if re.search(
+                r"\b(open|attach)\b.{0,100}\b(project|intellij)\b", objective, re.I
+            ):
+                ide_operations.add("open_project")
+            if re.search(
+                r"\b(inspect|examine|structure|project files?)\b", objective, re.I
+            ):
+                ide_operations.add("inspect_project")
+            if re.search(
+                r"\b(project|code|source|compilation|compile|compiler|build)\b"
+                r".{0,100}\b(errors?|issues?|fail|diagnos)\b|"
+                r"\b(errors?|issues?|fail|diagnos)\b.{0,100}"
+                r"\b(project|code|source|compilation|compile|compiler|build)\b",
+                objective,
+                re.I,
+            ):
+                ide_operations.add("diagnose_java")
+            if ide_operations:
+                scope["intellij"] = {
+                    "projects": directories,
+                    "operations": sorted(ide_operations),
+                }
     if re.search(
         r"\b(system info|system information|disk usage|disk space|"
         r"mac version|uptime|diagnostic)\b",
@@ -190,6 +361,22 @@ def derive_task_authorization_scope(
             "domain": "www.youtube.com",
             "operations": ["navigate", "search", "read", "screenshot"],
             "query": query,
+        }
+    research_query = _extract_public_research_query(objective)
+    if research_query and "com.apple.Safari" in scope["apps"]:
+        source_limit = 3
+        source_match = re.search(r"\bcompare\s+(\d+)\s+sources\b", objective, re.I)
+        if source_match:
+            source_limit = max(2, min(5, int(source_match.group(1))))
+        elif re.search(r"\bcompare\s+four\s+sources\b", objective, re.I):
+            source_limit = 4
+        elif re.search(r"\bcompare\s+five\s+sources\b", objective, re.I):
+            source_limit = 5
+        scope["public_research"] = {
+            "query": research_query,
+            "source_limit": source_limit,
+            "search_engine": "www.google.com",
+            "operations": ["search", "navigate", "read", "click", "back", "screenshot"],
         }
     explicit_urls = []
     for raw_url in re.findall(r"https://[^\s\]\)<>]+", objective, re.IGNORECASE)[:8]:
@@ -378,6 +565,43 @@ def classify_mac_operation(
             "the exact public YouTube query is within owner task scope",
             scope_id,
         )
+    if tool == "safari_public_research":
+        if set(arguments) != {"app", "query", "source_limit"}:
+            return PolicyDecision(
+                "DENIED",
+                "public research accepts only Safari, the exact query, "
+                "and a source limit",
+                scope_id,
+            )
+        if (
+            arguments.get("app") != "com.apple.Safari"
+            or "com.apple.Safari" not in allowlisted_apps
+        ):
+            return PolicyDecision(
+                "DENIED", "Safari is not in the exact administrator allowlist", scope_id
+            )
+        research = scope.get("public_research")
+        if not isinstance(research, dict) or "com.apple.Safari" not in scope.get(
+            "apps", []
+        ):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "public research was not authorized in this owner task",
+                scope_id,
+            )
+        if arguments.get("query") != research.get("query") or arguments.get(
+            "source_limit"
+        ) != research.get("source_limit"):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "research query or source limit expands beyond task scope",
+                scope_id,
+            )
+        return PolicyDecision(
+            "ALLOWED_AUTOMATICALLY",
+            "bounded public research matches the owner task",
+            scope_id,
+        )
     if tool == "open_browser_workspace":
         if set(arguments) != {"url"}:
             return PolicyDecision(
@@ -419,6 +643,139 @@ def classify_mac_operation(
         return PolicyDecision(
             "ALLOWED_AUTOMATICALLY",
             "public HTTPS navigation in the isolated task browser profile",
+            scope_id,
+        )
+    if tool in {"finder_list_directory", "finder_find_files"}:
+        finder = scope.get("finder")
+        operation = "list" if tool == "finder_list_directory" else "find"
+        allowed_keys = (
+            {"directory", "limit"}
+            if operation == "list"
+            else {"directory", "name_contains", "extension", "limit"}
+        )
+        if set(arguments) - allowed_keys or not isinstance(
+            arguments.get("directory"), str
+        ):
+            return PolicyDecision(
+                "DENIED", "Finder arguments are outside the bounded schema", scope_id
+            )
+        if not isinstance(finder, dict) or operation not in finder.get(
+            "operations", []
+        ):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "Finder browsing expands beyond the owner-authorized folder scope",
+                scope_id,
+            )
+        if not _path_is_scoped(arguments.get("directory"), finder.get("directories")):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "The requested Finder folder is outside the owner-authorized scope",
+                scope_id,
+            )
+        return PolicyDecision(
+            "ALLOWED_AUTOMATICALLY",
+            "read-only Finder listing within the owner-authorized folder",
+            scope_id,
+        )
+    if tool in {"finder_open_file", "finder_reveal_file"}:
+        finder = scope.get("finder")
+        operation = "open" if tool == "finder_open_file" else "reveal"
+        if set(arguments) != {"path"} or not isinstance(arguments.get("path"), str):
+            return PolicyDecision(
+                "DENIED", "Finder file actions accept only one file path", scope_id
+            )
+        if not isinstance(finder, dict) or operation not in finder.get(
+            "operations", []
+        ):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "Opening or revealing files was not requested in the owner task",
+                scope_id,
+            )
+        if not _path_is_scoped(arguments.get("path"), finder.get("directories")):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "The requested file is outside the owner-authorized folder",
+                scope_id,
+            )
+        if "com.apple.finder" not in allowlisted_apps:
+            return PolicyDecision(
+                "DENIED", "Finder is not in the exact administrator allowlist", scope_id
+            )
+        return PolicyDecision(
+            "ALLOWED_AUTOMATICALLY",
+            "single-file Finder action within the owner-authorized folder",
+            scope_id,
+        )
+    if tool in {"intellij_open_project", "intellij_diagnose_project"}:
+        ide = scope.get("intellij")
+        operation = (
+            "open_project" if tool == "intellij_open_project" else "diagnose_java"
+        )
+        if set(arguments) != {"project_dir"} or not isinstance(
+            arguments.get("project_dir"), str
+        ):
+            return PolicyDecision(
+                "DENIED", "IntelliJ tools accept only one project directory", scope_id
+            )
+        if "com.jetbrains.intellij" not in allowlisted_apps:
+            return PolicyDecision(
+                "DENIED",
+                "IntelliJ IDEA is not in the exact administrator allowlist",
+                scope_id,
+            )
+        if not isinstance(ide, dict) or operation not in ide.get("operations", []):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "IntelliJ project access expands beyond the owner task",
+                scope_id,
+            )
+        if not _path_is_scoped(arguments.get("project_dir"), ide.get("projects")):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "The IntelliJ project is outside the owner-authorized directory",
+                scope_id,
+            )
+        outcome = (
+            "ALLOWED_AUTOMATICALLY"
+            if operation == "open_project"
+            else "ALLOWED_WITH_TASK_SCOPE"
+        )
+        return PolicyDecision(
+            outcome,
+            "IntelliJ action stays within the authorized disposable project",
+            scope_id,
+        )
+    if tool == "finder_write_task_summary":
+        finder = scope.get("finder")
+        if (
+            set(arguments) != {"directory", "content"}
+            or not isinstance(arguments.get("content"), str)
+            or len(arguments["content"]) > 32_000
+        ):
+            return PolicyDecision(
+                "DENIED",
+                "Task summary write exceeds the fixed workspace operation schema",
+                scope_id,
+            )
+        if not isinstance(finder, dict) or "write_summary" not in finder.get(
+            "operations", []
+        ):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "Writing a summary was not requested by the owner",
+                scope_id,
+            )
+        if not _path_is_scoped(arguments.get("directory"), finder.get("directories")):
+            return PolicyDecision(
+                "APPROVAL_REQUIRED",
+                "The summary destination is outside the owner-authorized workspace",
+                scope_id,
+            )
+        return PolicyDecision(
+            "ALLOWED_WITH_TASK_SCOPE",
+            "summary write is limited to the authorized temporary workspace",
             scope_id,
         )
     if tool == "desktop_action" and arguments.get("action") == "launch":

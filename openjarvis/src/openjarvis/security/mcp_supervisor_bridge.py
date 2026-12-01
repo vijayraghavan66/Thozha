@@ -1,8 +1,8 @@
 """Supervisor boundary shared by the Codex client and its local Mac MCP child."""
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import re
 from typing import Any
 
@@ -10,9 +10,12 @@ from openjarvis.tasks.task_workspace import TaskWorkspace
 
 CONTROL_MCP_TOOLS = frozenset({
     "click", "type_text", "press_key", "scroll", "open_app", "open_browser_workspace",
-    "desktop_action", "safari_youtube_search",
+    "desktop_action", "safari_youtube_search", "safari_public_research",
     "desktop_status", "desktop_apps", "desktop_observe", "get_disk_usage",
     "get_system_info", "get_active_app", "capture_screen",
+    "finder_list_directory", "finder_find_files", "finder_open_file",
+    "finder_reveal_file", "finder_write_task_summary", "intellij_open_project",
+    "intellij_diagnose_project",
 })
 _TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -49,7 +52,11 @@ def create_mcp_approval(
         classify_mac_operation,
         record_decision,
     )
-    from openjarvis.tasks.supervisor import LINK_SCOPE_CAPABILITIES, canonical_json, operation_target
+    from openjarvis.tasks.supervisor import (
+        LINK_SCOPE_CAPABILITIES,
+        canonical_json,
+        operation_target,
+    )
 
     if source == "jarvis_link":
         stored_scope = metadata.get("capability_scope")

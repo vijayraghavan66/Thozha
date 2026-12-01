@@ -130,7 +130,8 @@ fun supervisorTaskSnapshotRecords(
             put("transport", "mac_snapshot")
             put("created_at_unix_ms", updatedAt)
             put("updated_at_unix_ms", updatedAt)
-            task.lastEvent.ifBlank { task.currentStep }.takeIf { it.isNotBlank() }?.let { put("summary", it) }
+            task.summary.ifBlank { task.lastEvent.ifBlank { task.currentStep } }
+                .takeIf { it.isNotBlank() }?.let { put("summary", it) }
         }
     }
     .toList()

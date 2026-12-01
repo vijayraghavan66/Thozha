@@ -30,6 +30,13 @@ data class ApprovalDecisionStatus(
 )
 
 object ApprovalDecisionPresentation {
+    fun isActionable(
+        expiresAtUnixMs: Long,
+        nowUnixMs: Long,
+        decision: ApprovalDecisionStatus?,
+        supervisorResolved: Boolean,
+    ): Boolean = expiresAtUnixMs > nowUnixMs && decision == null && !supervisorResolved
+
     /** A rejected approval is a terminal rejection, never a generic execution failure. */
     fun resultingTaskState(decision: String, authoritativeState: String?): String {
         val state = authoritativeState?.trim()?.uppercase().orEmpty()

@@ -431,6 +431,7 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                 updatedAt = task.optString("updated_at", task.optString("created_at", "")),
                 progress = if (task.has("progress") && !task.isNull("progress")) task.optInt("progress") else null,
                 lastEvent = task.optString("last_event", ""),
+                summary = task.optString("summary", "").takeUnless { it == "null" }.orEmpty(),
             )
         }
         if (BuildConfig.DEBUG) {
@@ -620,10 +621,11 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             updatedAt = taskJson.optString("updated_at", taskJson.optString("created_at", "")),
             progress = if (taskJson.has("progress") && !taskJson.isNull("progress")) taskJson.optInt("progress") else null,
             lastEvent = taskJson.optString("last_event", ""),
+            summary = taskJson.optString("summary", json.optString("summary", ""))
+                .takeUnless { it == "null" }.orEmpty(),
         )
         val events = json.optionalArrayOf("events").mapIndexed { index, event ->
             val payload = event.optJSONObject("payload")
-            val type = event.optString("event_type", event.optString("state", event.optString("type", "event")))
             val details = listOf(
                 payload?.optString("to")?.takeIf { !it.isNullOrBlank() }?.let { "State: " + it },
                 payload?.optString("step")?.takeIf { !it.isNullOrBlank() }?.let { "Step: " + it },
@@ -631,10 +633,15 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                 payload?.optString("target")?.takeIf { !it.isNullOrBlank() }?.let { "Target: " + it },
                 payload?.optString("reason")?.takeIf { !it.isNullOrBlank() }?.let { "Reason: " + it },
             ).filterNotNull().joinToString("\n")
+            val eventType = event.optString("event_type", event.optString("state", event.optString("type", "event")))
+            val fallbackLabel = eventType
+                .substringAfterLast('.')
+                .replace('_', ' ')
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
             TaskEvent(
                 id = event.optString("seq", event.optString("id", "event-$index")),
                 at = event.optString("at", event.optString("created_at", "")),
-                state = type,
+                state = event.optString("label").ifBlank { fallbackLabel },
                 message = event.optString("message").ifBlank {
                     event.optString("description").ifBlank { details.ifBlank { "Event recorded." } }
                 },

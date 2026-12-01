@@ -8,6 +8,7 @@ data class JarvisTask(
     val updatedAt: String = "",
     val progress: Int? = null,
     val lastEvent: String = "",
+    val summary: String = "",
 )
 
 data class Approval(

@@ -188,8 +188,11 @@ class JarvisStore(private val app: Context) {
     @Volatile private var lastMacApiProbeAttemptMs = 0L
     @Volatile private var lastMacTaskEventPollMs = 0L
     @Volatile private var lastSupervisorApprovalPollMs = 0L
+    @Volatile private var lastSuccessfulSupervisorApprovalPollMs = 0L
     @Volatile private var lastSupervisorDecisionPollMs = 0L
     @Volatile private var cachedSupervisorApprovalPairs = emptyList<Pair<Approval, ApprovalReview>>()
+    var supervisorResolvedApprovalIds by mutableStateOf<Set<String>>(emptySet())
+        private set
     var notice by mutableStateOf("")
     var now by mutableStateOf(System.currentTimeMillis())
     /** Set by the host activity; asks Android for one runtime permission, on the user's tap only. */
@@ -353,6 +356,20 @@ class JarvisStore(private val app: Context) {
         it.hasPendingTelegramWork || it.queuedOutboxMessages > 0
     } ?: true
 
+    fun isApprovalStateFresh(): Boolean {
+        val syncedAt = lastSuccessfulSupervisorApprovalPollMs
+        return syncedAt > 0L && System.currentTimeMillis() - syncedAt <= APPROVAL_STATE_STALE_AFTER_MS
+    }
+
+    fun isApprovalActionable(review: ApprovalReview): Boolean =
+        isApprovalStateFresh() && review.approvalId in cachedSupervisorApprovalPairs.map { it.first.id } &&
+            ApprovalDecisionPresentation.isActionable(
+            expiresAtUnixMs = review.expiresAtUnixMs,
+            nowUnixMs = now,
+            decision = approvalDecisionStatus(review.approvalId),
+            supervisorResolved = review.approvalId in supervisorResolvedApprovalIds,
+        )
+
     fun shouldRunLinkSync(): Boolean {
         val settings = LinkSettings(app)
         if (settings.mode != com.jarvis.companion.link.LinkMode.TEST_RELAY) return true
@@ -371,6 +388,7 @@ class JarvisStore(private val app: Context) {
         var reachableAt = macApiLastSyncMs
         var apiError = macApiSyncError
         var apiApprovalPairs = cachedSupervisorApprovalPairs
+        var resolvedApprovalIdsSnapshot = supervisorResolvedApprovalIds
         var macTasksSnapshot = macSupervisorTasks
         if (pairedToMac) {
             // Reconcile only requests previously submitted by this phone using their original idempotency keys.
@@ -416,10 +434,37 @@ class JarvisStore(private val app: Context) {
             if (approvalPollTime - lastSupervisorApprovalPollMs >= SUPERVISOR_APPROVAL_POLL_INTERVAL_MS) {
                 lastSupervisorApprovalPollMs = approvalPollTime
                 runCatching { jarvisApi.getApprovalReviews() }
-                    .onSuccess {
-                        apiApprovalPairs = it
-                        cachedSupervisorApprovalPairs = it
-                        if (BuildConfig.DEBUG) android.util.Log.i("JarvisApprovals", "event=supervisor_approvals_received count=${it.size}")
+                    .onSuccess { latest ->
+                        lastSuccessfulSupervisorApprovalPollMs = System.currentTimeMillis()
+                        val currentPending = latest.filter { (approval, _) -> approval.status == "PENDING" }
+                        val latestIds = currentPending.mapTo(mutableSetOf()) { (approval, _) -> approval.id }
+                        val resolvedNow = linkedSetOf<String>()
+                        val stillPending = mutableListOf<Pair<Approval, ApprovalReview>>()
+                        val candidates = linkedMapOf<String, ApprovalReview>()
+                        cachedSupervisorApprovalPairs.forEach { (_, review) ->
+                            candidates[review.approvalId] = review
+                        }
+                        runtime.pendingApprovals().forEach { review ->
+                            candidates.putIfAbsent(review.approvalId, review)
+                        }
+                        candidates.values.filter { it.approvalId !in latestIds }.forEach { review ->
+                            val result = runCatching { jarvisApi.getApproval(review.approvalId) }
+                            val current = result.getOrNull()
+                            when {
+                                current?.status == "PENDING" -> stillPending += current to review
+                                current == null -> {
+                                    val failure = result.exceptionOrNull()
+                                    if ((failure as? ApiException)?.statusCode == 404) resolvedNow += review.approvalId
+                                }
+                                else -> resolvedNow += review.approvalId
+                            }
+                        }
+                        resolvedApprovalIdsSnapshot = resolvedApprovalIdsSnapshot + resolvedNow
+                        apiApprovalPairs = currentPending + stillPending.filterNot { (approval, _) ->
+                            approval.id in resolvedApprovalIdsSnapshot
+                        }
+                        cachedSupervisorApprovalPairs = apiApprovalPairs
+                        if (BuildConfig.DEBUG) android.util.Log.i("JarvisApprovals", "event=supervisor_approvals_received count=${apiApprovalPairs.size} resolved=${resolvedNow.size}")
                     }
                     .onFailure { failure ->
                         if (BuildConfig.DEBUG) android.util.Log.w(
@@ -455,8 +500,23 @@ class JarvisStore(private val app: Context) {
         ensureLocalTaskEventWatches(conversation)
         val pending = runtime.pendingApprovals()
         val combinedApprovals = linkedMapOf<String, ApprovalReview>()
-        pending.forEach { combinedApprovals[it.approvalId] = it }
-        apiApprovalPairs.forEach { (_, review) -> combinedApprovals[review.approvalId] = review }
+        pending.filter { review ->
+            ApprovalDecisionPresentation.isActionable(
+                review.expiresAtUnixMs,
+                now,
+                approvalDecisionStatus(review.approvalId),
+                review.approvalId in resolvedApprovalIdsSnapshot,
+            )
+        }.forEach { combinedApprovals[it.approvalId] = it }
+        apiApprovalPairs.map { it.second }.filter { review ->
+            ApprovalDecisionPresentation.isActionable(
+                review.expiresAtUnixMs,
+                now,
+                approvalDecisionStatus(review.approvalId),
+                review.approvalId in resolvedApprovalIdsSnapshot,
+            )
+        }
+            .forEach { combinedApprovals[it.approvalId] = it }
         val directApprovalMap = apiApprovalPairs.associate { (approval, _) -> approval.id to approval }
         val updatesSnapshot = runtime.recentUpdates()
         val taskRegistrySnapshot = runtime.taskRegistry()
@@ -494,6 +554,7 @@ class JarvisStore(private val app: Context) {
             localAiSnapshot = localAi.status()
             approvals = combinedApprovals.values.toList()
             supervisorApprovals = directApprovalMap
+            supervisorResolvedApprovalIds = resolvedApprovalIdsSnapshot
             reconcileRuntimeDecisionStates(pending, runtimeDecisionStates)
             reconcileSupervisorDecisionResults(supervisorDecisionStates)
             reconcileApprovalDecisions(updatesSnapshot)
@@ -1744,7 +1805,9 @@ class JarvisStore(private val app: Context) {
 
     fun approvalDecisionStatus(approvalId: String): ApprovalDecisionStatus? = approvalDecisions[approvalId]
 
-    fun hasSupervisorApproval(approvalId: String): Boolean = supervisorApprovals.containsKey(approvalId)
+    fun hasSupervisorApproval(approvalId: String): Boolean =
+        isApprovalStateFresh() && approvalId !in supervisorResolvedApprovalIds &&
+            supervisorApprovals[approvalId]?.status == "PENDING"
 
     fun refreshApprovalDecisionStatus() = syncNow()
 
@@ -1996,6 +2059,7 @@ class JarvisStore(private val app: Context) {
         const val MAC_API_PROBE_INTERVAL_MS = 15_000L
         const val MAC_TASK_EVENT_POLL_INTERVAL_MS = 15_000L
         const val SUPERVISOR_APPROVAL_POLL_INTERVAL_MS = 15_000L
+        const val APPROVAL_STATE_STALE_AFTER_MS = 45_000L
         const val SUPERVISOR_DECISION_POLL_INTERVAL_MS = 15_000L
     }
 

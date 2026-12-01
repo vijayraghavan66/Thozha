@@ -62,6 +62,28 @@ try {
       focusRestored: opened.focusRestored === true,
       elapsedMs: Date.now() - startedAt,
     };
+  } else if (operation === 'open_project') {
+    if (typeof app !== 'string' || typeof args.url !== 'string' || !args.url.startsWith('file:///')) throw new Error('a scoped local project URL is required');
+    const opened = await computer.request('open', {app, url: args.url, foregroundAuthorized: true});
+    result = {
+      opened: opened.opened === true,
+      app,
+      pid: opened.pid,
+      foregroundActive: opened.foregroundActive === true,
+      foregroundChanged: opened.foregroundChanged === true,
+      userInterrupted: opened.userInterrupted === true,
+      keyboardFocusVerified: opened.keyboardFocusVerified === true,
+      keyboardFocusUnchanged: opened.keyboardFocusUnchanged ?? null,
+      elapsedMs: Date.now() - startedAt,
+    };
+  } else if (operation === 'finder_file') {
+    if (!['open', 'reveal'].includes(args.mode) || typeof args.path !== 'string' || !Array.isArray(args.authorizedRoots)) throw new Error('a scoped Finder file request is required');
+    const nativeMethod = args.mode === 'open' ? 'openFile' : 'revealFile';
+    result = await computer.request(nativeMethod, {
+      path: args.path,
+      authorizedRoots: args.authorizedRoots,
+      foregroundAuthorized: true,
+    });
   } else if (operation === 'observe') {
     if (typeof app !== 'string') throw new Error('app bundle identifier is required');
     result = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500}));

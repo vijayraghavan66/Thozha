@@ -64,7 +64,7 @@ fun HomeOverviewScreen(
         .flatMap { it.rows }
         .sortedByDescending { updatedAtByRequest[it.requestId] ?: 0L }
         .take(3)
-    val actionableApprovals = store.approvals.count { it.expiresAtUnixMs > store.now }
+    val actionableApprovals = store.approvals.count(store::isApprovalActionable)
 
     Column(Modifier.fillMaxSize()) {
         Row(

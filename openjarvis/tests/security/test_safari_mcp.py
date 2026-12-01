@@ -114,6 +114,120 @@ class FakeSafariMCPClient:
         self.closed = True
 
 
+class FakePublicResearchMCPClient(FakeSafariMCPClient):
+    sources = {
+        "1": (
+            "https://developer.apple.com/documentation/appkit/nsworkspace",
+            "Apple NSWorkspace",
+        ),
+        "2": (
+            "https://plugins.jetbrains.com/docs/intellij/intellij-platform.html",
+            "IntelliJ Platform",
+        ),
+        "3": (
+            "https://developer.mozilla.org/en-US/docs/Web/Accessibility",
+            "Accessibility overview",
+        ),
+    }
+
+    def __init__(self, *, response_timeout=20):
+        super().__init__(response_timeout=response_timeout)
+        self.current_url = safari_mcp.PUBLIC_SEARCH_HOME
+        self.history = [self.current_url]
+        self.history_index = 0
+
+    def _push(self, url):
+        del self.history[self.history_index + 1 :]
+        self.history.append(url)
+        self.history_index = len(self.history) - 1
+        self.current_url = url
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == "navigate_to_url":
+            self._push(arguments["url"])
+            return {"content": [{"type": "text", "text": "opened"}]}
+        if name == "page_info":
+            if self.current_url.rstrip("/") == "https://www.google.com":
+                data = {"url": self.current_url, "title": "Google"}
+            elif "/search?" in self.current_url:
+                data = {"url": self.current_url, "title": "Google Search"}
+            else:
+                data = {
+                    "url": self.current_url,
+                    "title": self.sources.get(self.current_url, ("Public source", ""))[
+                        1
+                    ],
+                }
+            return {"content": [{"type": "text", "text": json.dumps(data)}]}
+        if name == "get_page_content":
+            path = arguments["savePath"]
+            if ".public-search-controls" in path:
+                data = {
+                    "nodes": [
+                        {
+                            "uid": "search",
+                            "tag": "input",
+                            "role": "searchbox",
+                            "attributes": {"name": "q", "aria-label": "Search"},
+                        }
+                    ]
+                }
+            elif ".public-search-results" in path:
+                data = {
+                    "nodes": [
+                        {"uid": uid, "tag": "a", "title": title, "url": url}
+                        for uid, (url, title) in self.sources.items()
+                    ]
+                }
+            else:
+                data = {
+                    "nodes": [
+                        {
+                            "role": "AXStaticText",
+                            "text": (
+                                "Native Accessibility APIs expose application "
+                                "windows and UI elements. Read only the authorized "
+                                "project and preserve focus."
+                            ),
+                        }
+                    ]
+                }
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            return {"content": [{"type": "text", "text": "written"}]}
+        if name == "page_interactions":
+            interaction = arguments["interactions"][0]
+            if interaction["type"] == "type":
+                assert interaction["node"] == "search"
+                assert interaction["value"] == "macOS Accessibility automation"
+                self._push(
+                    "https://www.google.com/search?q=macOS+Accessibility+automation"
+                )
+            elif interaction["type"] == "click":
+                self._push(self.sources[interaction["node"]][0])
+            elif interaction["type"] == "scroll":
+                assert interaction["scrollDelta"]["y"] == 640
+            elif interaction["type"] == "keyPress":
+                if interaction["value"] == "Meta+ArrowLeft" and self.history_index > 0:
+                    self.history_index -= 1
+                elif interaction[
+                    "value"
+                ] == "Meta+ArrowRight" and self.history_index + 1 < len(self.history):
+                    self.history_index += 1
+                self.current_url = self.history[self.history_index]
+            else:
+                raise AssertionError(f"Unexpected interaction: {interaction['type']}")
+            return {"content": [{"type": "text", "text": "interacted"}]}
+        if name == "wait_for_navigation":
+            return {"content": [{"type": "text", "text": "loaded"}]}
+        if name == "screenshot":
+            with open(arguments["savePath"], "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\n" + b"fake screenshot")
+            return {"content": [{"type": "text", "text": arguments["savePath"]}]}
+        raise AssertionError(f"Unexpected Safari MCP tool: {name}")
+
+
 def test_safari_mcp_tool_allowlist_excludes_broad_tab_and_script_access():
     assert safari_mcp.ALLOWED_TOOLS == {
         "navigate_to_url",
@@ -141,6 +255,18 @@ def test_youtube_navigation_is_restricted_to_https_youtube_hosts():
     ):
         with pytest.raises(safari_mcp.SafariMCPError):
             safari_mcp._youtube_url(url)
+
+
+def test_public_research_rejects_credentials_private_hosts_and_auth_urls():
+    for url in (
+        "http://example.com/",
+        "https://user:secret@example.com/",
+        "https://127.0.0.1/",
+        "https://private.example/login",
+        "https://example.com/?access_token=secret",
+    ):
+        with pytest.raises(safari_mcp.SafariMCPError):
+            safari_mcp._public_research_url(url)
 
 
 def test_search_interaction_uses_the_real_accessible_dom_node():
@@ -357,6 +483,56 @@ def test_real_workflow_navigates_types_submits_verifies_and_captures(
         "capture_results_evidence",
     ]
     safari_mcp.close_task_session("task-safari-acceptance")
+    assert fake.closed is True
+
+
+def test_public_research_clicks_and_reads_three_real_source_pages(
+    monkeypatch, tmp_path
+):
+    fake = FakePublicResearchMCPClient()
+    monkeypatch.setattr(safari_mcp, "SafariMCPClient", lambda **_kwargs: fake)
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: {"frontmostApp": "com.apple.Safari"},
+    )
+    progress = []
+
+    result = safari_mcp.run_public_research(
+        query="macOS Accessibility automation",
+        source_limit=3,
+        task_id="task-public-research",
+        safari_session_id="safari_research_test",
+        evidence_dir=tmp_path,
+        progress=progress.append,
+    )
+
+    assert result["source_count"] == 3
+    assert [source["title"] for source in result["sources"]] == [
+        "Apple NSWorkspace",
+        "IntelliJ Platform",
+        "Accessibility overview",
+    ]
+    assert all(
+        "Accessibility APIs" in source["excerpt"] for source in result["sources"]
+    )
+    assert result["search_url"].startswith("https://www.google.com/search?")
+    interactions = [
+        args["interactions"][0]["type"]
+        for name, args in fake.calls
+        if name == "page_interactions"
+    ]
+    assert interactions.count("type") == 1
+    assert interactions.count("click") == 3
+    assert interactions.count("scroll") == 3
+    assert interactions.count("keyPress") == 5
+    assert len(result["history_actions"]) == 5
+    assert (
+        stat.S_IMODE((tmp_path / "public-research-results.png").stat().st_mode) == 0o600
+    )
+    assert progress[0] == "open_agent_owned_safari_window"
+    assert progress[-1] == "return_to_public_results"
+    safari_mcp.close_task_session("task-public-research")
     assert fake.closed is True
 
 

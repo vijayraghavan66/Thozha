@@ -28,6 +28,49 @@ DEVICE_A = "a" * 32
 DEVICE_B = "b" * 32
 
 
+def test_supervisor_task_event_is_projected_as_human_readable_mac_progress():
+    event = supervisor_routes._safe_supervisor_task_event(
+        {
+            "seq": 4,
+            "event_type": "mac.desktop.safari_search_completed",
+            "created_at": "2026-11-30T13:30:00Z",
+            "payload": {
+                "app": "com.apple.Safari",
+                "success": True,
+                "result_count": 2,
+                "page_title": "public page title",
+                "operation_digest": "private-operation-digest",
+            },
+        }
+    )
+
+    assert event["label"] == "Safari search completed; 2 video result(s) verified"
+    assert event["message"] == event["label"]
+    assert event["payload"]["app"] == "com.apple.Safari"
+    assert "page_title" not in event["payload"]
+    assert "operation_digest" not in event["payload"]
+
+
+def test_structured_task_result_is_rendered_without_raw_json():
+    summary = supervisor_routes._client_friendly_result_text(
+        json.dumps(
+            {
+                "status": "completed",
+                "summary": "Found the compilation error.",
+                "tests": {"tests_ran": 4, "failures": 0, "errors": 0},
+                "modified_files": ["src/Main.java"],
+                "metadata": {"operation_digest": "secret"},
+            }
+        )
+    )
+
+    assert "Status: completed." in summary
+    assert "Found the compilation error." in summary
+    assert "Tests: 4 run, 0 failures, 0 errors." in summary
+    assert "src/Main.java" in summary
+    assert "operation_digest" not in summary
+
+
 class FakeRunner:
     def __init__(self):
         self.wakes = 0
@@ -226,7 +269,10 @@ def test_readiness_does_not_call_credential_presence_authenticated(web_client):
     )
     payload = client.get("/v1/web/supervisor/readiness").json()
     assert payload["status"] == "degraded"
-    assert payload["components"]["authentication"]["codex_sdk"] == "credential_present_unverified"
+    assert (
+        payload["components"]["authentication"]["codex_sdk"]
+        == "credential_present_unverified"
+    )
     assert payload["components"]["engine"] == {
         "state": "unknown",
         "reason": "codex_auth_not_verified_this_process",

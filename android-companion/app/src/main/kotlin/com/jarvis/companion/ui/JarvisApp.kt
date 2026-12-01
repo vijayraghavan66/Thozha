@@ -98,7 +98,7 @@ fun JarvisApp(store: JarvisStore) {
     var promptApprovalId by remember { mutableStateOf<String?>(null) }
     val promptableApprovalIds = store.approvals
         .asSequence()
-        .filter { it.expiresAtUnixMs > store.now && store.approvalDecisionStatus(it.approvalId) == null }
+        .filter(store::isApprovalActionable)
         .map { it.approvalId }
         .toList()
     LaunchedEffect(promptableApprovalIds, dismissedApprovalId) {

@@ -193,6 +193,156 @@ def test_negated_apps_and_websites_do_not_enter_task_authorization_scope(tmp_pat
     store.close()
 
 
+def test_finder_and_intellij_scopes_are_bound_to_owner_named_directories(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path.parent)
+    finder_dir = tmp_path / "finder fixture"
+    project_dir = tmp_path / "java fixture"
+    finder_dir.mkdir()
+    project_dir.mkdir()
+    owner = "device:" + ("a" * 32)
+
+    finder = derive_task_authorization_scope(
+        f"Open Finder, find the latest PDF, and open the named file in TextEdit "
+        f"from `{finder_dir}`",
+        owner_actor=owner,
+        source="jarvis_link",
+    )
+    assert finder is not None
+    finder_scope = finder[0]["finder"]
+    assert finder_scope["directories"] == [str(finder_dir)]
+    assert finder_scope["operations"] == ["find", "list", "open"]
+
+    ide = derive_task_authorization_scope(
+        f"Open IntelliJ IDEA, inspect this disposable project, and diagnose "
+        f"the compilation error in `{project_dir}`",
+        owner_actor=owner,
+        source="jarvis_link",
+    )
+    assert ide is not None
+    ide_scope = ide[0]["intellij"]
+    assert ide_scope["projects"] == [str(project_dir)]
+    assert ide_scope["operations"] == [
+        "diagnose_java",
+        "inspect_project",
+        "open_project",
+    ]
+
+
+def test_public_research_scope_binds_exact_topic_source_count_and_workspace(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path.parent)
+    workspace = tmp_path / "research-fixture"
+    workspace.mkdir()
+    objective = (
+        "Research macOS Accessibility automation in Safari, compare three sources, "
+        f"create a Markdown summary in `{workspace}`, and reveal the summary "
+        "file in Finder."
+    )
+    derived = derive_task_authorization_scope(
+        objective,
+        owner_actor="device:" + "a" * 32,
+        source="jarvis_link",
+    )
+
+    assert derived is not None
+    scope, _scope_id = derived
+    assert scope["public_research"] == {
+        "query": "macOS Accessibility automation",
+        "source_limit": 3,
+        "search_engine": "www.google.com",
+        "operations": ["search", "navigate", "read", "click", "back", "screenshot"],
+    }
+    assert scope["finder"]["operations"] == ["reveal", "write_summary"]
+    assert scope["finder"]["directories"] == [str(workspace)]
+
+
+def test_finder_and_intellij_tools_are_limited_to_authorized_project_paths(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path.parent)
+    root = tmp_path / "app-use-fixture"
+    root.mkdir()
+    store, task_ref = _link_task(
+        tmp_path,
+        f"Open Finder, list and find files, open the README.txt in TextEdit, "
+        f"create a Markdown summary, and reveal the file in Finder; open "
+        f"IntelliJ IDEA and diagnose the project compilation error at `{root}`",
+    )
+    task = store.get_task(task_ref["task_id"])
+    allowlist = frozenset(
+        {"com.apple.finder", "com.apple.TextEdit", "com.jetbrains.intellij"}
+    )
+
+    assert (
+        classify_mac_operation(
+            task,
+            tool="finder_list_directory",
+            arguments={"directory": str(root)},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_AUTOMATICALLY"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="finder_open_file",
+            arguments={"path": str(root / "README.txt")},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_AUTOMATICALLY"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="finder_reveal_file",
+            arguments={"path": str(root / "README.txt")},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_AUTOMATICALLY"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="finder_write_task_summary",
+            arguments={"directory": str(root), "content": "summary"},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_WITH_TASK_SCOPE"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="finder_list_directory",
+            arguments={"directory": str(tmp_path.parent)},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "APPROVAL_REQUIRED"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="intellij_diagnose_project",
+            arguments={"project_dir": str(root)},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_WITH_TASK_SCOPE"
+    )
+    store.close()
+
+
 def test_sensitive_and_unknown_operations_never_become_automatic(tmp_path):
     store, task_ref = _link_task(
         tmp_path, "Open Safari and search YouTube for Avengers Doomsday trailer"

@@ -852,7 +852,7 @@ final class Computer {
             } catch let error as Failure { focus.cancel(); throw error }
             catch { focus.cancel(); try fail("OPEN_FAILED","Could not reopen the allowlisted app window: \(error.localizedDescription)") }
         }
-        if activateOnly || (foregroundAuthorized && runningTarget != nil) {
+        if activateOnly || (foregroundAuthorized && runningTarget != nil && request["url"] == nil) {
             guard foregroundAuthorized else { try fail("FOREGROUND_APPROVAL_REQUIRED", "Foreground activation requires the exact Supervisor-approved foreground action.") }
             guard let app = runningTarget else {
                 try fail("APP_NOT_RUNNING", "The approved app is not running. Approve an explicit launch before foreground interaction.")
@@ -949,6 +949,137 @@ final class Computer {
         } catch let error as Failure { focus.cancel(); throw error }
         catch { focus.cancel(); try fail("OPEN_FAILED","Could not open \(bundle): \(error.localizedDescription)") }
     }
+    func scopedFileURL(_ request: [String:Any]) throws -> URL {
+        let rawPath = try string(request,"path")
+        guard rawPath.hasPrefix("/"), !rawPath.contains("\\"), !rawPath.contains("\0"),
+              rawPath.utf8.count <= 1024,
+              !rawPath.split(separator:"/").contains(".."),
+              !rawPath.split(separator:"/").contains(where: { $0.hasPrefix(".") }) else {
+            try fail("INVALID_FILE_PATH","Only visible absolute file paths without traversal are accepted.")
+        }
+        let fileURL = URL(fileURLWithPath:rawPath).standardizedFileURL
+        guard fileURL.path == rawPath else { try fail("INVALID_FILE_PATH","The path must be canonical.") }
+        let roots = request["authorizedRoots"] as? [String] ?? []
+        guard roots.contains(where: { root in
+            let normalized = URL(fileURLWithPath:root).standardizedFileURL.path
+            return normalized == fileURL.path || fileURL.path.hasPrefix(normalized + "/")
+        }) else {
+            try fail("FILE_OUT_OF_SCOPE","The file is outside the owner-authorized directory.")
+        }
+        guard fileURL.resolvingSymlinksInPath().standardizedFileURL.path == fileURL.path else {
+            try fail("SYMLINK_REJECTED","Symlinked files and directories are not accessible.")
+        }
+        let attributes: [FileAttributeKey:Any]
+        do { attributes = try FileManager.default.attributesOfItem(atPath:fileURL.path) }
+        catch { try fail("FILE_NOT_FOUND","The authorized file or folder no longer exists.") }
+        let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              fileSize <= 100 * 1024 * 1024 else {
+            try fail("FILE_TYPE_REJECTED","Only bounded regular files can be opened.")
+        }
+        let forbidden = ["key", "pem", "p12", "pfx", "mobileconfig", "env"]
+        let ext = fileURL.pathExtension.lowercased()
+        if !ext.isEmpty && forbidden.contains(ext) {
+            try fail("SENSITIVE_FILE_BLOCKED","Sensitive credential and configuration files are excluded.")
+        }
+        return fileURL
+    }
+    func openFile(_ request: [String:Any]) async throws -> [String:Any] {
+        let started = Date()
+        let fileURL = try scopedFileURL(request)
+        guard FileManager.default.fileExists(atPath:fileURL.path) else { try fail("FILE_NOT_FOUND","The authorized file no longer exists.") }
+        let appURL: URL
+        guard let resolved = NSWorkspace.shared.urlForApplication(toOpen:fileURL),
+              let bundle = Bundle(url:resolved)?.bundleIdentifier,
+              access(bundle) == "full" else {
+            try fail("DEFAULT_APP_NOT_ALLOWED","The file's default application is not in the exact administrator allowlist.")
+        }
+        appURL = resolved
+        let targetPID = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundle && !$0.isTerminated })?.processIdentifier
+        try overlay.ensureNotPaused(targetPID.flatMap { NSRunningApplication(processIdentifier:$0) })
+        let before = try await waitForForegroundIdle(bundle:bundle,targetPid:targetPID)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.addsToRecentItems = false
+        do {
+            let app = try await NSWorkspace.shared.open([fileURL],withApplicationAt:appURL,configuration:configuration)
+            focus.expect(app.processIdentifier)
+            let deadline = Date().addingTimeInterval(3)
+            while !app.isActive && Date() < deadline && !focus.wasInterrupted() {
+                try? await Task.sleep(nanoseconds:50_000_000)
+            }
+            if focus.wasInterrupted() {
+                focus.cancel()
+                try fail("USER_INTERRUPTED","User activity changed during file opening. No further actions were taken.")
+            }
+            guard app.isActive else {
+                focus.cancel()
+                try fail("DEFAULT_APP_ACTIVATION_UNVERIFIED","The default application did not become active.")
+            }
+            let outcome = await focus.finish(settleMs:150)
+            let after = focus.captureCurrent()
+            guard !outcome.interrupted && after.pid == app.processIdentifier else {
+                try fail("USER_INTERRUPTED","Foreground changed while opening the file. No further actions were taken.")
+            }
+            overlay.track(app,action:"Opening authorized file")
+            let focusVerified = before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured
+            return [
+                "opened":true,
+                "fileName":fileURL.lastPathComponent,
+                "app":bundle,
+                "pid":app.processIdentifier,
+                "foregroundActive":after.pid == app.processIdentifier,
+                "foregroundChanged":before.pid != after.pid,
+                "keyboardFocusVerified":focusVerified,
+                "keyboardFocusUnchanged":focusVerified ? before.sameFocus(as:after) : NSNull(),
+                "userInterrupted":outcome.interrupted,
+                "elapsedMs":Int(Date().timeIntervalSince(started) * 1000),
+            ]
+        } catch let error as Failure { focus.cancel(); throw error }
+        catch { focus.cancel(); try fail("DEFAULT_APP_OPEN_FAILED","Could not open the authorized file in its default application.") }
+    }
+    func revealFile(_ request: [String:Any]) async throws -> [String:Any] {
+        let started = Date()
+        let fileURL = try scopedFileURL(request)
+        guard FileManager.default.fileExists(atPath:fileURL.path), access("com.apple.finder") == "full" else {
+            try fail("FINDER_NOT_ALLOWED","Finder is not available in the exact administrator allowlist.")
+        }
+        let targetPID = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.finder" && !$0.isTerminated })?.processIdentifier
+        try overlay.ensureNotPaused(targetPID.flatMap { NSRunningApplication(processIdentifier:$0) })
+        let before = try await waitForForegroundIdle(bundle:"com.apple.finder",targetPid:targetPID)
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+        let deadline = Date().addingTimeInterval(3)
+        var finder = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.finder" && !$0.isTerminated })
+        while (finder?.isActive != true) && Date() < deadline && !focus.wasInterrupted() {
+            try? await Task.sleep(nanoseconds:50_000_000)
+            finder = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.finder" && !$0.isTerminated })
+        }
+        if focus.wasInterrupted() {
+            focus.cancel()
+            try fail("USER_INTERRUPTED","User activity changed during Finder reveal. No further actions were taken.")
+        }
+        guard let finder, finder.isActive else {
+            focus.cancel()
+            try fail("FINDER_ACTIVATION_UNVERIFIED","Finder did not become active.")
+        }
+        focus.expect(finder.processIdentifier)
+        let outcome = await focus.finish(settleMs:150)
+        let after = focus.captureCurrent()
+        guard !outcome.interrupted && after.pid == finder.processIdentifier else {
+            try fail("USER_INTERRUPTED","Foreground changed while revealing the file. No further actions were taken.")
+        }
+        overlay.track(finder,action:"Revealing authorized file in Finder")
+        return [
+            "opened":true,
+            "fileName":fileURL.lastPathComponent,
+            "app":"com.apple.finder",
+            "pid":finder.processIdentifier,
+            "foregroundActive":after.pid == finder.processIdentifier,
+            "foregroundChanged":before.pid != after.pid,
+            "userInterrupted":outcome.interrupted,
+            "elapsedMs":Int(Date().timeIntervalSince(started) * 1000),
+        ]
+    }
     // The request being handled; requests are serialized, so there is at most one.
     var note: Note?
     func handle(_ request: [String: Any]) async throws -> [String: Any] {
@@ -1004,6 +1135,8 @@ final class Computer {
             }
             return ["apps": apps.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
         case "open": return try await open(request)
+        case "openFile": return try await openFile(request)
+        case "revealFile": return try await revealFile(request)
         default: break
         }
         guard ["observe", "screenshot", "readText", "settle", "checkInteraction", "click", "clickPoint", "setValue", "performAction", "pressKey", "typeText", "scroll"].contains(method) else { try fail("UNKNOWN_METHOD", method) }

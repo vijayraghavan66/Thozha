@@ -327,7 +327,16 @@ private fun ApprovalList(store: JarvisStore, showHeader: Boolean, onSelect: (App
                             Spacer(Modifier.height(4.dp))
                             BasicText(review.target, style = JarvisType.Caption.copy(color = JarvisColor.TextMuted), maxLines = 2)
                             Spacer(Modifier.height(10.dp))
-                            StatusPill(remainingLabel(review.expiresAtUnixMs, store.now), if (review.expiresAtUnixMs > store.now) TaskTone.WAITING else TaskTone.FAILED)
+                            val actionable = store.isApprovalActionable(review)
+                            StatusPill(
+                                when {
+                                    actionable -> remainingLabel(review.expiresAtUnixMs, store.now)
+                                    !store.isApprovalStateFresh() -> "Status not confirmed"
+                                    review.expiresAtUnixMs <= store.now -> "Expired"
+                                    else -> "No longer pending"
+                                },
+                                if (actionable) TaskTone.WAITING else TaskTone.UNKNOWN,
+                            )
                         }
                     }
                 }
@@ -372,13 +381,14 @@ private fun ApprovalDecisionCard(status: ApprovalDecisionStatus, store: JarvisSt
 @Composable
 private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: () -> Unit) {
     val expired = review.expiresAtUnixMs <= store.now
+    val approvalActionable = store.isApprovalActionable(review)
     val decisionStatus = store.approvalDecisionStatus(review.approvalId)
     val decisionBlocksTap = ApprovalDecisionPresentation.blocksAnotherTap(decisionStatus)
     val goalAction = store.goalActionForApproval(review.approvalId)
     val bookingDetails = store.bookingDetailsForApproval(review.approvalId)
     val bookingApprovalAllowed = com.jarvis.companion.presentation.GoalApprovalPresentation.canApprove(
         goalAction, bookingDetails, review.expiresAtUnixMs, store.now, review.operation,
-    )
+    ) && approvalActionable
     Column(Modifier.fillMaxSize().padding(horizontal = JarvisSpace.Page)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconAction(JarvisIcons.Back, "Back to approvals", onClick = onBack)
@@ -420,6 +430,15 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
         }
         if (expired) {
             BasicText("This approval expired. The Mac will not run it.", style = JarvisType.Section.copy(color = JarvisColor.Failed))
+            Spacer(Modifier.height(16.dp))
+        } else if (!approvalActionable) {
+            BasicText(
+                if (!store.isApprovalStateFresh()) "The Supervisor status is stale. Refreshing is required before any decision can be sent."
+                else "The Supervisor no longer reports this operation as pending. No decision can be sent.",
+                style = JarvisType.Caption.copy(color = JarvisColor.Waiting),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextAction("Refresh Supervisor status", filled = false) { store.refreshLocal() }
             Spacer(Modifier.height(16.dp))
         } else if (decisionStatus?.phase == com.jarvis.companion.presentation.ApprovalDecisionPhase.DELIVERY_FAILED) {
             BasicText(

@@ -23,7 +23,12 @@ from fastapi.responses import JSONResponse, Response
 
 from openjarvis.server.fcm_notifications import FCMRegistrationStore
 from openjarvis.server.performance import PERF_LOGGER
-from openjarvis.tasks.supervisor import LINK_SCOPE_CAPABILITIES, bounded_result_text, get_supervisor_store, utc_now
+from openjarvis.tasks.supervisor import (
+    LINK_SCOPE_CAPABILITIES,
+    bounded_result_text,
+    get_supervisor_store,
+    utc_now,
+)
 
 router = APIRouter(prefix="/v1/jarvis", tags=["jarvis-supervisor"])
 logger = logging.getLogger(__name__)
@@ -43,6 +48,24 @@ _TASK_CLIENT_EVENT_TYPES = frozenset({
     "development.authorization_refused", "development.tool_failed", "development.artifact_export_started",
     "development.artifact_export_completed", "workspace.patch_exported", "workspace.patch_import_started",
     "workspace.patch_applied", "workspace.guest_cleanup_completed", "workspace.guest_cleanup_pending",
+    "authorization.scope.created", "authorization.decision",
+    "mac.desktop.started", "mac.desktop.completed", "mac.desktop.failed",
+    "mac.desktop.safari_search_started", "mac.desktop.safari_search_progress",
+    "mac.desktop.safari_search_completed", "mac.desktop.safari_search_failed",
+    "mac.desktop.browser_started", "mac.desktop.browser_completed",
+    "mac.desktop.browser_failed", "mac.desktop.dispatch_started",
+    "mac.desktop.dispatch_completed", "mac.desktop.dispatch_failed",
+    "mac.read_only_tool.started", "mac.read_only_tool.completed",
+    "mac.read_only_tool.failed", "mac_control.authorization_required",
+    "mac.finder.list_started", "mac.finder.list_completed", "mac.finder.list_failed",
+    "mac.finder.open_started", "mac.finder.open_completed", "mac.finder.open_failed",
+    "mac.finder.reveal_started", "mac.finder.reveal_completed", "mac.finder.reveal_failed",
+    "mac.finder.summary_started", "mac.finder.summary_failed",
+    "mac.intellij.project_started", "mac.intellij.project_opened", "mac.intellij.project_failed", "mac.intellij.diagnostic_started",
+    "mac.intellij.diagnostic_completed", "mac.intellij.diagnostic_failed",
+    "mac.safari.research_started", "mac.safari.research_progress",
+    "mac.safari.research_completed", "mac.safari.research_failed",
+    "finder.summary_written",
 })
 
 
@@ -194,7 +217,7 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
     safe: dict[str, Any] = {}
     string_fields = (
         "from", "to", "step", "state", "decision", "approval_id", "operation", "error_code",
-        "tool", "status", "result_digest",
+        "tool", "status", "result_digest", "file_name", "default_app",
     )
     for key in string_fields:
         value = payload.get(key)
@@ -204,7 +227,10 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
         value = payload.get(key)
         if isinstance(value, bool):
             safe[key] = value
-    for key in ("tests_ran", "failures", "errors", "files", "bytes", "duration_ms", "attempt"):
+    for key in (
+        "tests_ran", "failures", "errors", "files", "bytes", "duration_ms",
+        "attempt", "item_count", "diagnostic_count", "source_count", "history_steps",
+    ):
         value = payload.get(key)
         if isinstance(value, int) and 0 <= value <= 1_000_000:
             safe[key] = value
@@ -218,9 +244,26 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
         value = payload.get(key)
         if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
             safe[key] = value
+    result_count = payload.get("result_count")
+    if isinstance(result_count, int) and not isinstance(result_count, bool) and 0 <= result_count <= 100:
+        safe["result_count"] = result_count
+    action = payload.get("action")
+    if isinstance(action, str) and action in {"launch", "click", "type_text", "press_key", "scroll", "open"}:
+        safe["action"] = action
+    app = payload.get("app")
+    if isinstance(app, str) and re.fullmatch(r"[A-Za-z0-9._-]{3,255}", app):
+        safe["app"] = app
+    screenshot = payload.get("screenshot_artifact")
+    if isinstance(screenshot, str):
+        name = Path(screenshot).name
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name):
+            safe["screenshot_artifact"] = name
+    kind_name = kind if isinstance(kind, str) else "task.event"
     return {
         "seq": int(event.get("seq") or 0),
-        "event_type": kind if isinstance(kind, str) and len(kind) <= 80 else "task.event",
+        "event_type": kind_name if len(kind_name) <= 80 else "task.event",
+        "label": _task_event_label(kind_name, payload),
+        "message": _task_event_label(kind_name, payload),
         "created_at": str(event.get("created_at") or "")[:40],
         "payload": safe,
     }
@@ -238,7 +281,10 @@ def _supervisor_task_summary(store: Any, task: dict[str, Any]) -> str:
             if scope == '["development"]':
                 return _link_result_for_client(store, task_id, scope, state, raw, last_error=run.get("last_error"))[:1000]
             if state == "COMPLETED":
-                return bounded_result_text(raw)[:1000] if raw else "Task completed."
+                native_summary = _native_task_result_summary(store, task_id, state)
+                if native_summary:
+                    return native_summary[:1000]
+                return _client_friendly_result_text(raw) if raw else "Task completed."
         if state == "REJECTED":
             return "Approval rejected. The operation was not run."
         if state == "FAILED" and run.get("last_error") == "approval_expired":
@@ -300,6 +346,207 @@ def _safe_error_label(value: Any) -> str | None:
         and ".." not in value
     ):
         return value
+    return None
+
+
+def _client_friendly_result_text(value: str) -> str:
+    """Replace serialized result blobs with bounded prose fields the UI can render."""
+    text = bounded_result_text(value)
+    if not text.lstrip().startswith(("{", "[")):
+        return text
+    try:
+        decoded = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return "Task completed with structured output."
+    if isinstance(decoded, list):
+        return f"Task completed with {len(decoded)} structured result(s)."
+    if not isinstance(decoded, dict):
+        return "Task completed with structured output."
+
+    parts: list[str] = []
+    for key, label in (
+        ("summary", "Summary"),
+        ("message", "Result"),
+        ("answer", "Answer"),
+        ("page_title", "Page"),
+    ):
+        item = decoded.get(key)
+        if isinstance(item, str) and item.strip():
+            safe = re.sub(r"[\x00-\x1f\x7f]+", " ", item).strip()[:360]
+            parts.append(f"{label}: {safe}")
+    tests = decoded.get("tests")
+    if isinstance(tests, dict):
+        ran = tests.get("tests_ran")
+        failures = tests.get("failures")
+        errors = tests.get("errors")
+        if all(isinstance(item, int) and not isinstance(item, bool) and item >= 0 for item in (ran, failures, errors)):
+            parts.append(f"Tests: {ran} run, {failures} failures, {errors} errors.")
+    files = _safe_workspace_event_paths(decoded.get("modified_files") or decoded.get("files"))
+    if files:
+        parts.append("Modified files: " + ", ".join(files[:12]) + ".")
+    artifacts = decoded.get("artifacts")
+    if isinstance(artifacts, list):
+        names = [
+            re.sub(r"[\x00-\x1f\x7f]+", " ", item).strip()[:120]
+            for item in artifacts
+            if isinstance(item, str) and item.strip()
+        ][:12]
+        if names:
+            parts.append("Artifacts: " + ", ".join(names) + ".")
+    status = decoded.get("status")
+    if isinstance(status, str) and status.strip():
+        parts.insert(0, "Status: " + re.sub(r"[\x00-\x1f\x7f]+", " ", status).strip()[:80] + ".")
+    return " ".join(parts)[:1000] if parts else "Task completed with structured output."
+
+
+def _task_event_label(kind: str, payload: dict[str, Any]) -> str:
+    """Map supervisor and native-tool events to concise, user-facing labels."""
+    if kind == "task.state":
+        state = str(payload.get("to") or payload.get("state") or "").upper()
+        return {
+            "RUNNING": "Task started",
+            "VERIFYING": "Checking the result",
+            "COMPLETED": "Task completed",
+            "FAILED": "Task failed",
+            "CANCELLED": "Task cancelled",
+            "WAITING_APPROVAL": "Waiting for approval",
+            "PAUSED": "Task paused",
+        }.get(state, "Task updated")
+    if kind == "authorization.decision":
+        decision = str(payload.get("decision") or "").upper()
+        return {
+            "ALLOWED_AUTOMATICALLY": "Allowed automatically within task scope",
+            "ALLOWED_WITH_TASK_SCOPE": "Allowed within the approved task workspace",
+            "APPROVAL_REQUIRED": "Waiting for owner approval",
+            "DENIED": "Blocked by the authorization policy",
+        }.get(decision, "Authorization decision recorded")
+    if kind == "mac.desktop.safari_search_started":
+        return "Safari opened a task-owned YouTube window"
+    if kind == "mac.desktop.safari_search_progress":
+        return {
+            "open_agent_owned_safari_window": "Opening the task-owned Safari window",
+            "verify_youtube_loaded": "YouTube loaded in Safari",
+            "enter_and_submit_search": "Submitting the approved search query",
+            "verify_video_results": "Checking real YouTube results",
+            "capture_results_evidence": "Saving the results screenshot",
+        }.get(str(payload.get("step") or ""), "Safari is working")
+    if kind == "mac.desktop.safari_search_completed":
+        count = payload.get("result_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return f"Safari search completed; {max(0, count)} video result(s) verified"
+        return "Safari search completed"
+    if kind == "mac.desktop.safari_search_failed":
+        code = _safe_error_label(payload.get("error_code"))
+        return f"Safari search failed safely ({code})" if code else "Safari search failed safely"
+    if kind == "mac.finder.list_completed":
+        count = payload.get("item_count")
+        return f"Finder listed {max(0, count)} authorized item(s)" if isinstance(count, int) else "Finder listed the authorized folder"
+    if kind == "mac.finder.list_started":
+        return "Listing the owner-authorized Finder folder"
+    if kind == "mac.finder.list_failed":
+        return "Finder folder listing failed safely"
+    if kind == "mac.finder.open_started":
+        return "Opening the owner-authorized file in its default app"
+    if kind == "mac.finder.open_completed":
+        name = payload.get("file_name")
+        return f"Opened {name} in its default app" if isinstance(name, str) else "Opened the authorized file in its default app"
+    if kind == "mac.finder.reveal_completed":
+        name = payload.get("file_name")
+        return f"Revealed {name} in Finder" if isinstance(name, str) else "Revealed the authorized file in Finder"
+    if kind == "mac.finder.reveal_started":
+        return "Revealing the owner-authorized file in Finder"
+    if kind == "mac.finder.open_failed":
+        return "The authorized file could not be opened or verified"
+    if kind == "mac.finder.reveal_failed":
+        return "The file could not be revealed or verified in Finder"
+    if kind == "mac.finder.summary_started":
+        return "Writing the approved Markdown summary to the temporary folder"
+    if kind == "mac.finder.summary_failed":
+        return "The summary could not be written to the authorized folder"
+    if kind == "mac.intellij.project_started":
+        return "Opening the disposable project in IntelliJ IDEA"
+    if kind == "mac.intellij.project_opened":
+        return "Opened the disposable project in IntelliJ IDEA"
+    if kind == "mac.intellij.project_failed":
+        return "The IntelliJ project window could not be opened or verified"
+    if kind == "mac.intellij.diagnostic_started":
+        return "Checking the scoped Java project for compilation errors"
+    if kind == "mac.intellij.diagnostic_completed":
+        count = payload.get("diagnostic_count")
+        return f"Compilation check found {max(0, count)} diagnostic(s)" if isinstance(count, int) else "Compilation check completed"
+    if kind == "mac.safari.research_started":
+        return "Safari started public-source research"
+    if kind == "mac.safari.research_progress":
+        step = str(payload.get("step") or "")
+        if step.startswith("open_public_source_"):
+            return "Opening a source selected from public search results"
+        if step.startswith("scroll_public_source_"):
+            return "Scrolling the public source to read more"
+        if step == "return_to_public_results":
+            return "Returning to the task-owned search results"
+        return "Reading a public research source"
+    if kind == "mac.safari.research_completed":
+        count = payload.get("source_count")
+        return f"Safari research completed with {max(0, count)} source(s)" if isinstance(count, int) else "Safari research completed"
+    if kind == "finder.summary_written":
+        name = payload.get("file_name")
+        return f"Saved the task summary as {name}" if isinstance(name, str) else "Saved the task summary in its authorized workspace"
+    if kind == "development.tests_completed":
+        ran, failures, errors = (payload.get(key) for key in ("tests_ran", "failures", "errors"))
+        if all(isinstance(item, int) and not isinstance(item, bool) for item in (ran, failures, errors)):
+            return f"Tests: {max(0, ran)} run, {max(0, failures)} failures, {max(0, errors)} errors"
+        return "Project tests completed"
+    if kind == "development.file_written":
+        paths = _safe_workspace_event_paths([payload.get("path")])
+        return f"Updated {paths[0]}" if paths else "Updated an approved project file"
+    return "Task activity updated."
+
+
+def _native_task_result_summary(store: Any, task_id: str, state: str) -> str | None:
+    """Prefer concise summaries derived from completed native-tool audit events."""
+    if state != "COMPLETED":
+        return None
+    try:
+        events = store.events_after(task_id, 0, 200)
+    except Exception:
+        return None
+    for event in reversed(events):
+        kind = event.get("event_type")
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if kind == "mac.desktop.safari_search_completed":
+            count = payload.get("result_count")
+            title = payload.get("page_title")
+            result = "Safari searched YouTube and verified its results page."
+            if isinstance(count, int) and not isinstance(count, bool):
+                result = f"Safari searched YouTube and verified {max(0, count)} video result(s)."
+            if isinstance(title, str) and title.strip():
+                safe_title = re.sub(r"[\x00-\x1f\x7f]+", " ", title).strip()[:180]
+                result += " Page: " + safe_title + "."
+            return result
+        if kind == "mac.finder.open_completed":
+            name = payload.get("file_name")
+            app = payload.get("default_app")
+            if isinstance(name, str) and isinstance(app, str):
+                return f"Opened {name} in its default application ({app}) and verified the app window."
+            return "Opened the authorized file in its default application."
+        if kind == "mac.finder.reveal_completed":
+            name = payload.get("file_name")
+            return f"Revealed {name} in Finder." if isinstance(name, str) else "Revealed the authorized file in Finder."
+        if kind == "mac.intellij.diagnostic_completed":
+            first = (payload.get("diagnostics") or [None])[0]
+            first = first if isinstance(first, dict) else {}
+            relative = first.get("file")
+            line = first.get("line")
+            diagnostic = first.get("message")
+            if isinstance(relative, str) and isinstance(line, int) and isinstance(diagnostic, str):
+                safe_message = re.sub(r"[\x00-\x1f\x7f]+", " ", diagnostic).strip()[:240]
+                return f"IntelliJ project check: {relative}:{line}: {safe_message}"
+            return "IntelliJ project diagnostics completed; see the task timeline for the compiler result."
+        if kind == "finder.summary_written":
+            name = payload.get("file_name")
+            sources = payload.get("source_count")
+            if isinstance(name, str) and isinstance(sources, int):
+                return f"Researched {max(0, sources)} public sources and saved the summary as {name}."
     return None
 
 
@@ -521,7 +768,7 @@ def _link_result_for_client(
     last_error: str | None = None,
 ) -> str:
     if scope != '["development"]' or state not in {"COMPLETED", "FAILED", "CANCELLED"}:
-        return result
+        return _client_friendly_result_text(result) if state == "COMPLETED" else bounded_result_text(result)
     evidence = _development_result_evidence(store, task_id, state, last_error=last_error)
     # For failed/cancelled tasks the durable lifecycle and event records are
     # authoritative. Suppress model prose that may claim success or uncertain
@@ -644,6 +891,7 @@ def _configured_master_key() -> str:
     if not expected:
         try:
             import tomllib
+
             from openjarvis.core.paths import get_config_dir
 
             config = tomllib.loads((get_config_dir() / "config.toml").read_text())
@@ -770,6 +1018,7 @@ def _local_server_origin(request: Request) -> str:
 def _pairing_server_identity(store: Any) -> tuple[Any, bytes, str]:
     """Load/create a stable P-256 signing identity with owner-only file mode."""
     import base64
+
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -1010,6 +1259,7 @@ def create_signed_pairing_qr(
         raise HTTPException(status_code=422, detail="Unsupported pairing transport")
     private_key, public_der, server_fingerprint = _pairing_server_identity(store)
     import base64
+
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -1057,8 +1307,8 @@ def _local_wifi_pairing_parameters(store: Any) -> dict[str, str]:
         local_gateway_loopback_port,
         read_wifi_ssid,
         validate_wifi_bind_host,
-        wifi_interface_ipv4_address,
         verify_local_gateway_tls_listener,
+        wifi_interface_ipv4_address,
     )
 
     try:
@@ -1292,6 +1542,7 @@ async def local_gateway_identity(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="Local companion identity is unavailable") from exc
 
     import base64
+
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -1323,7 +1574,11 @@ async def local_gateway_address(request: Request) -> dict[str, Any]:
 
     store = get_supervisor_store()
     private_key, public_der, server_fingerprint = _pairing_server_identity(store)
-    from openjarvis.server.companion_wifi import ensure_local_gateway_tls_identity, local_gateway_hostname, wifi_interface_ipv4_address
+    from openjarvis.server.companion_wifi import (
+        ensure_local_gateway_tls_identity,
+        local_gateway_hostname,
+        wifi_interface_ipv4_address,
+    )
 
     interface = os.environ.get("JARVIS_COMPANION_WIFI_INTERFACE", "en0").strip()
     try:
@@ -1341,6 +1596,7 @@ async def local_gateway_address(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="Local companion Wi-Fi address is unavailable") from exc
 
     import base64
+
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -1745,7 +2001,7 @@ async def get_link_task_status(idempotency_key: str, request: Request) -> dict[s
             last_error=record.get("last_error"),
         )
     elif state == "COMPLETED":
-        summary = result_text
+        summary = _native_task_result_summary(store, record["task_id"], state) or _client_friendly_result_text(result_text)
     else:
         summary = _link_task_progress_summary(store, record["task_id"], str(state), task)
     if state == "EXPIRED":
@@ -2387,7 +2643,10 @@ async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, 
             logger.warning("Codex process cleanup after cancellation failed (%s)", type(exc).__name__)
         capability_revoked = 0
         try:
-            from openjarvis.tasks.dev_capability import CapabilityStore, capability_db_path
+            from openjarvis.tasks.dev_capability import (
+                CapabilityStore,
+                capability_db_path,
+            )
 
             capability_path = Path(capability_db_path())
             task = store.get_task(record["task_id"]) or {}
@@ -2424,7 +2683,10 @@ async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, 
             owner_actor = metadata.get("owner_actor", "")
             guest_workspace_present = registry.has_task_workspace(task_id, owner_actor)
             if guest_workspace_present:
-                from openjarvis.tasks.remote_dev_worker import RemoteMcpWorkerClient, RemoteWorkerConfig
+                from openjarvis.tasks.remote_dev_worker import (
+                    RemoteMcpWorkerClient,
+                    RemoteWorkerConfig,
+                )
                 config_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG", "")
                 config = RemoteWorkerConfig.load(config_path)
                 RemoteMcpWorkerClient(config, task_id=task_id).cancel_task()
@@ -2546,7 +2808,10 @@ async def download_task_artifact(task_id: str, artifact_id: str, request: Reques
     trace = _perf_trace_id(request, str(link_run.get("idempotency_key") or ""))
     if not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
         raise HTTPException(status_code=404, detail="Artifact not found")
-    from openjarvis.tasks.artifact_store import ArtifactIntegrityError, ArtifactNotFoundError
+    from openjarvis.tasks.artifact_store import (
+        ArtifactIntegrityError,
+        ArtifactNotFoundError,
+    )
 
     try:
         _perf_log(trace, "artifact_download_read_start", route="artifact_download", task_id=task_id[:8])
@@ -2904,6 +3169,10 @@ async def _decide_approval_for_actor(
             allowed_mcp_tools = {
                 "click", "type_text", "press_key", "scroll", "open_app",
                 "open_browser_workspace", "desktop_action", "safari_youtube_search",
+                "safari_public_research",
+                "finder_list_directory", "finder_find_files", "finder_open_file",
+                "finder_reveal_file", "finder_write_task_summary",
+                "intellij_open_project", "intellij_diagnose_project",
                 "desktop_status", "desktop_apps", "desktop_observe", "get_disk_usage",
                 "get_system_info", "get_active_app", "capture_screen",
             }
@@ -2927,8 +3196,13 @@ async def _decide_approval_for_actor(
             # the task-scoped MCP child can recover only this exact approved plan.
             capabilities = None
             try:
-                from openjarvis.tasks.dev_capability import CapabilityStore, capability_db_path
-                from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
+                from openjarvis.tasks.dev_capability import (
+                    CapabilityStore,
+                    capability_db_path,
+                )
+                from openjarvis.tasks.dev_capability_adapter import (
+                    DevelopmentCapabilityMCPAdapter,
+                )
 
                 owner_actor = metadata.get("owner_actor", "")
                 workspace_root = Path(os.environ.get("JARVIS_DEV_WORKSPACE") or (
@@ -3083,7 +3357,10 @@ async def _decide_approval_for_actor(
         if is_link_task:
             if continuation_objective:
                 from openjarvis.server.models import ChatCompletionRequest, ChatMessage
-                from openjarvis.server.routes import _response_content, _run_supervised_agent
+                from openjarvis.server.routes import (
+                    _response_content,
+                    _run_supervised_agent,
+                )
 
                 follow_up = ChatCompletionRequest(
                     model=getattr(request.app.state, "model", "gpt-6-luna"),

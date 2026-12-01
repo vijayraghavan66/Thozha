@@ -28,7 +28,7 @@ private enum class TaskPanel(val label: String) { ACTIVITY("Activity"), GOALS("G
 fun TasksScreen(store: JarvisStore) {
     var panel by remember { mutableStateOf(TaskPanel.ACTIVITY) }
     val reduced = LocalReducedMotion.current
-    val actionableApprovals = store.approvals.count { it.expiresAtUnixMs > store.now }
+    val actionableApprovals = store.approvals.count(store::isApprovalActionable)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = JarvisSpace.Page, vertical = 14.dp),

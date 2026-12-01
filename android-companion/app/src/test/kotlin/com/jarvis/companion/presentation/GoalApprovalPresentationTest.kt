@@ -77,6 +77,18 @@ class GoalApprovalPresentationTest {
         assertTrue(ApprovalDecisionPresentation.blocksAnotherTap(rejected))
     }
 
+    @Test
+    fun approvalBadgesRequireFreshPendingSupervisorState(): Unit {
+        assertTrue(ApprovalDecisionPresentation.isActionable(2_000, 1_000, null, false))
+        assertFalse(ApprovalDecisionPresentation.isActionable(1_000, 1_000, null, false))
+        assertFalse(ApprovalDecisionPresentation.isActionable(2_000, 1_000, null, true))
+        val rejected = ApprovalDecisionStatus(
+            approvalId = "e".repeat(32), taskId = "f".repeat(32), decision = "reject",
+            phase = ApprovalDecisionPhase.REJECTED, updatedAtUnixMs = 900,
+        )
+        assertFalse(ApprovalDecisionPresentation.isActionable(2_000, 1_000, rejected, false))
+    }
+
     private fun completeDetails() = BookingApprovalDetails(
         title = "Avengers: Doomsday", venue = "EGA Cinemas", location = "Kilpauk, Chennai",
         date = "2026-12-18", showtime = "09:30", seats = listOf("F12", "F13"),

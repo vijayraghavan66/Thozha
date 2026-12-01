@@ -7,8 +7,8 @@ import hashlib
 import json
 import os
 import re
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -901,8 +901,24 @@ def _approval_handler(mode: str):
         "desktop_status",
         "desktop_apps",
         "desktop_observe",
+        "finder_list_directory",
+        "finder_find_files",
+        "intellij_diagnose_project",
     }
-    control_tools = {"click", "type_text", "press_key", "scroll", "open_browser_workspace", "desktop_action", "safari_youtube_search"}
+    control_tools = {
+        "click",
+        "type_text",
+        "press_key",
+        "scroll",
+        "open_browser_workspace",
+        "desktop_action",
+        "safari_youtube_search",
+        "safari_public_research",
+        "finder_open_file",
+        "finder_reveal_file",
+        "finder_write_task_summary",
+        "intellij_open_project",
+    }
     if open_app_mcp_enabled():
         control_tools.add("open_app")
     try:
@@ -1052,9 +1068,19 @@ def _approval_handler(mode: str):
                     f"{decision.reason}"
                 )
             if tool == "safari_youtube_search":
-                from openjarvis.mac_desktop_mcp import _safari_youtube_search_validation_error
+                from openjarvis.mac_desktop_mcp import (
+                    _safari_youtube_search_validation_error,
+                )
 
                 validation_error = _safari_youtube_search_validation_error(arguments)
+                if validation_error:
+                    return refusal(validation_error)
+            if tool == "safari_public_research":
+                from openjarvis.mac_desktop_mcp import (
+                    _safari_public_research_validation_error,
+                )
+
+                validation_error = _safari_public_research_validation_error(arguments)
                 if validation_error:
                     return refusal(validation_error)
             if tool == "open_app" and not open_app_mcp_enabled():
@@ -1074,8 +1100,19 @@ def _approval_handler(mode: str):
                 if validation_error:
                     return refusal(validation_error)
             if tool in read_only_tools:
-                if tool != "desktop_observe" and arguments:
+                if tool not in {
+                    "desktop_observe",
+                    "finder_list_directory",
+                    "finder_find_files",
+                    "intellij_diagnose_project",
+                } and arguments:
                     return refusal("Read-only Mac tools do not accept arguments.")
+                if tool in {
+                    "finder_list_directory",
+                    "finder_find_files",
+                    "intellij_diagnose_project",
+                } and mode != "control":
+                    return refusal("Finder and IntelliJ tools require a scoped assistant task.")
                 if tool == "desktop_observe":
                     from openjarvis.mac_desktop_mcp import _mac_control_allowed_apps
 

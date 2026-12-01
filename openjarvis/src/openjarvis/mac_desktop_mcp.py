@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import platform
 import plistlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -19,11 +21,11 @@ from urllib.parse import urlsplit
 
 import psutil
 
+from openjarvis.security.authorization_policy import task_authorization_scope
 from openjarvis.security.mac_mcp_policy import (
     open_app_mcp_enabled,
     record_open_app_event,
 )
-from openjarvis.security.authorization_policy import task_authorization_scope
 from openjarvis.tasks.task_workspace import TaskWorkspace
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
@@ -188,6 +190,25 @@ def _safari_youtube_search_validation_error(args: dict[str, Any]) -> str | None:
     return None
 
 
+def _safari_public_research_validation_error(args: dict[str, Any]) -> str | None:
+    if set(args) != {"app", "query", "source_limit"}:
+        return "Safari research accepts only an app, query, and bounded source count."
+    if args.get("app") != "com.apple.Safari" or args["app"] not in _mac_control_allowed_apps():
+        return "Safari must be explicitly included in the administrator's exact Mac allowlist."
+    query = args.get("query")
+    if (
+        not isinstance(query, str)
+        or not 4 <= len(query) <= 180
+        or query != query.strip()
+        or any(ord(char) < 0x20 or ord(char) == 0x7f for char in query)
+    ):
+        return "Research topic must contain 4 to 180 printable characters."
+    limit = args.get("source_limit")
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 2 <= limit <= 5:
+        return "Source count must be between two and five."
+    return None
+
+
 def _safari_youtube_search_approval_reason(args: dict[str, Any]) -> str:
     query = re.sub(r"[\x00-\x1f\x7f]+", " ", str(args.get("query") or "")).strip()[:120]
     return (
@@ -254,11 +275,26 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
     if sys.platform != "darwin":
         raise RuntimeError("NATIVE_MACOS_REQUIRED")
-    if operation not in {"status", "apps", "observe", "action", "browser"}:
+    if operation not in {"status", "apps", "observe", "action", "browser", "open_project", "finder_file"}:
         raise ValueError("Unsupported native computer operation")
     values = args or {}
     allowed = _mac_control_allowed_apps()
     bundle = values.get("app")
+    if operation == "open_project":
+        if set(values) != {"app", "url"} or not isinstance(bundle, str):
+            raise ValueError("INTELLIJ_PROJECT_REQUEST_INVALID")
+        project_url = values.get("url")
+        if not isinstance(project_url, str) or not project_url.startswith("file://"):
+            raise ValueError("INTELLIJ_PROJECT_URL_INVALID")
+    if operation == "finder_file":
+        if (
+            set(values) != {"mode", "path", "authorizedRoots"}
+            or values.get("mode") not in {"open", "reveal"}
+            or not isinstance(values.get("path"), str)
+            or not isinstance(values.get("authorizedRoots"), list)
+            or not all(isinstance(item, str) for item in values["authorizedRoots"])
+        ):
+            raise ValueError("FINDER_FILE_REQUEST_INVALID")
     if operation == "browser":
         from urllib.parse import urlsplit
 
@@ -276,7 +312,7 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             raise ValueError("BROWSER_URL_UNSUPPORTED")
         workspace = TaskWorkspace(_SUPERVISOR_TASK_ID)
         profile = workspace.ensure_browser_profile()
-    elif operation not in {"status", "apps"}:
+    elif operation not in {"status", "apps", "finder_file"}:
         if not isinstance(bundle, str) or bundle not in allowed:
             raise PermissionError("APP_NOT_AUTHORIZED: configure this exact app bundle ID in THOZHA_MAC_CONTROL_ALLOWED_APPS")
     if operation == "action" and values.get("interactionMode") == "non_interrupting":
@@ -327,6 +363,303 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             message = "macOS Screen Recording permission is required for this operation. Grant it in System Settings → Privacy & Security → Screen Recording, then restart the Thozha host."
         raise RuntimeError(f"{code}: {message}")
     return response["result"]
+
+
+def _finder_task_scope() -> dict[str, Any]:
+    if not _SUPERVISOR_TASK_ID:
+        raise PermissionError("SUPERVISOR_TASK_REQUIRED")
+    task = _supervisor_store().get_task(_SUPERVISOR_TASK_ID)
+    scoped = task_authorization_scope(task)
+    filesystem = scoped[0].get("finder") if scoped else None
+    if not isinstance(filesystem, dict):
+        raise PermissionError("FINDER_DIRECTORY_SCOPE_REQUIRED")
+    return filesystem
+
+
+def _finder_path(path_value: Any, *, directory: bool, scope: dict[str, Any]) -> Path:
+    if not isinstance(path_value, str) or not path_value or len(path_value) > 1024:
+        raise ValueError("FINDER_PATH_INVALID")
+    if any(ord(char) < 32 or ord(char) == 127 for char in path_value):
+        raise ValueError("FINDER_PATH_INVALID")
+    candidate = Path(path_value)
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        raise PermissionError("FINDER_PATH_OUT_OF_SCOPE")
+    candidate = Path(os.path.normpath(str(candidate)))
+    roots = [Path(value) for value in scope.get("directories", []) if isinstance(value, str)]
+    root = next((item for item in roots if candidate == item or candidate.is_relative_to(item)), None)
+    if root is None:
+        raise PermissionError("FINDER_PATH_OUT_OF_SCOPE")
+    if any(part.startswith(".") for part in candidate.relative_to(root).parts):
+        raise PermissionError("HIDDEN_PATH_BLOCKED")
+    current = Path(candidate.anchor)
+    try:
+        for part in candidate.parts[1:]:
+            current = current / part
+            info = current.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise PermissionError("SYMLINK_REJECTED")
+            if current == root and not stat.S_ISDIR(info.st_mode):
+                raise PermissionError("FINDER_SCOPE_INVALID")
+        info = candidate.lstat()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError("FINDER_TARGET_NOT_FOUND") from exc
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("FINDER_TARGET_NOT_DIRECTORY")
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PermissionError("FINDER_TARGET_NOT_REGULAR_FILE")
+        if info.st_size > 100 * 1024 * 1024:
+            raise ValueError("FINDER_FILE_TOO_LARGE")
+        if candidate.suffix.lower() in {".key", ".pem", ".p12", ".pfx", ".env", ".mobileconfig"}:
+            raise PermissionError("SENSITIVE_FILE_BLOCKED")
+    return candidate
+
+
+def _finder_entries(directory: Path, *, max_depth: int = 0, max_entries: int = 5000):
+    entries: list[tuple[Path, os.stat_result]] = []
+    stack = [(directory, 0)]
+    while stack and len(entries) < max_entries:
+        current, depth = stack.pop()
+        try:
+            children = sorted(current.iterdir(), key=lambda item: item.name.casefold())
+        except OSError:
+            continue
+        subdirs = []
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            try:
+                info = child.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                entries.append((child, info))
+                if depth < max_depth:
+                    subdirs.append((child, depth + 1))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                entries.append((child, info))
+            if len(entries) >= max_entries:
+                break
+        stack.extend(reversed(subdirs))
+    return entries
+
+
+def _finder_list_directory(args: dict[str, Any]) -> dict[str, Any]:
+    scope = _finder_task_scope()
+    directory = _finder_path(args.get("directory"), directory=True, scope=scope)
+    limit = args.get("limit", 100)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+        raise ValueError("FINDER_LIMIT_INVALID")
+    entries = _finder_entries(directory)[:limit]
+    rows = [
+        {
+            "name": path.name,
+            "kind": "folder" if stat.S_ISDIR(info.st_mode) else "file",
+            "extension": path.suffix.lower(),
+            "size_bytes": info.st_size if stat.S_ISREG(info.st_mode) else None,
+            "modified_at": int(info.st_mtime),
+        }
+        for path, info in entries
+    ]
+    return {"directory": directory.name, "items": rows, "truncated": len(rows) == limit}
+
+
+def _finder_find_files(args: dict[str, Any]) -> dict[str, Any]:
+    scope = _finder_task_scope()
+    directory = _finder_path(args.get("directory"), directory=True, scope=scope)
+    limit = args.get("limit", 20)
+    extension = args.get("extension", "")
+    name_contains = args.get("name_contains", "")
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
+        raise ValueError("FINDER_LIMIT_INVALID")
+    if not isinstance(extension, str) or len(extension) > 16 or (extension and not re.fullmatch(r"\.?[A-Za-z0-9]{1,12}", extension)):
+        raise ValueError("FINDER_EXTENSION_INVALID")
+    if not isinstance(name_contains, str) or len(name_contains) > 120 or any(ord(char) < 32 for char in name_contains):
+        raise ValueError("FINDER_NAME_QUERY_INVALID")
+    extension = extension.lower().lstrip(".")
+    matches = []
+    for path, info in _finder_entries(directory, max_depth=min(3, int(scope.get("max_depth", 3)))):
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if extension and path.suffix.lower().lstrip(".") != extension:
+            continue
+        if name_contains and name_contains.casefold() not in path.name.casefold():
+            continue
+        matches.append({"name": path.name, "path": str(path), "extension": path.suffix.lower(), "size_bytes": info.st_size, "modified_at": int(info.st_mtime)})
+    matches.sort(key=lambda item: (-item["modified_at"], item["name"].casefold()))
+    result = matches[:limit]
+    return {"directory": directory.name, "files": result, "truncated": len(matches) > limit}
+
+
+def _finder_resolve_file(raw_path: Any) -> tuple[Path, dict[str, Any]]:
+    scope = _finder_task_scope()
+    path = _finder_path(raw_path, directory=False, scope=scope)
+    return path, scope
+
+
+def _intellij_project_directory(raw_path: Any) -> tuple[Path, dict[str, Any]]:
+    task = _supervisor_store().get_task(_SUPERVISOR_TASK_ID) if _SUPERVISOR_TASK_ID else None
+    scoped = task_authorization_scope(task)
+    ide = scoped[0].get("intellij") if scoped else None
+    if not isinstance(ide, dict):
+        raise PermissionError("INTELLIJ_PROJECT_SCOPE_REQUIRED")
+    path = _finder_path(raw_path, directory=True, scope={"directories": ide.get("projects", [])})
+    return path, ide
+
+
+def _run_intellij_java_diagnostics(project_dir: Path) -> dict[str, Any]:
+    """Run the fixed Java compiler only; never execute project build scripts or processors."""
+    javac = shutil.which("javac")
+    if not javac:
+        raise RuntimeError("JAVAC_UNAVAILABLE")
+    sources: list[Path] = []
+    total_bytes = 0
+    for root, directories, files in os.walk(project_dir, followlinks=False):
+        relative_root = Path(root).relative_to(project_dir)
+        if len(relative_root.parts) > 6:
+            directories[:] = []
+            continue
+        directories[:] = sorted(name for name in directories if not name.startswith("."))
+        for name in sorted(files):
+            if not name.endswith(".java") or name.startswith("."):
+                continue
+            path = Path(root) / name
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_nlink != 1:
+                continue
+            total_bytes += info.st_size
+            if info.st_size > 512_000 or total_bytes > 2_000_000:
+                raise ValueError("JAVA_PROJECT_SOURCE_BUDGET_EXCEEDED")
+            sources.append(path)
+            if len(sources) > 50:
+                raise ValueError("JAVA_PROJECT_FILE_BUDGET_EXCEEDED")
+    if not sources:
+        raise ValueError("NO_JAVA_SOURCE_FILES")
+
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="thozha-intellij-javac-") as output:
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"),
+            "TMPDIR": tempfile.gettempdir(),
+            "LC_ALL": "C",
+        }
+        completed = subprocess.run(
+            [javac, "-proc:none", "-Xlint:none", "-d", output, *map(str, sources)],
+            cwd=str(project_dir),
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    output_text = (completed.stderr or completed.stdout or "")[:16_000]
+    diagnostics = []
+    pattern = re.compile(r"^(.+?\.java):(\d+): (error|warning): (.+)$")
+    for line in output_text.splitlines():
+        match = pattern.match(line.strip())
+        if not match:
+            continue
+        source_path = Path(match.group(1))
+        try:
+            relative_path = source_path.resolve(strict=False).relative_to(project_dir).as_posix()
+        except ValueError:
+            continue
+        diagnostics.append({
+            "file": relative_path[:240],
+            "line": int(match.group(2)),
+            "kind": match.group(3),
+            "message": re.sub(r"[\x00-\x1f\x7f]+", " ", match.group(4)).strip()[:240],
+        })
+        if len(diagnostics) >= 20:
+            break
+    return {
+        "project": project_dir.name,
+        "compiler": Path(javac).name,
+        "compiled_files": len(sources),
+        "success": completed.returncode == 0,
+        "exit_code": completed.returncode,
+        "diagnostic_count": len(diagnostics),
+        "diagnostics": diagnostics,
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
+def _write_finder_task_summary(args: dict[str, Any]) -> dict[str, Any]:
+    scope = _finder_task_scope()
+    if "write_summary" not in scope.get("operations", []):
+        raise PermissionError("FINDER_SUMMARY_WRITE_NOT_AUTHORIZED")
+    directory = _finder_path(args.get("directory"), directory=True, scope=scope)
+    content = args.get("content")
+    if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > 32_000:
+        raise ValueError("FINDER_SUMMARY_CONTENT_INVALID")
+    if "\x00" in content:
+        raise ValueError("FINDER_SUMMARY_CONTENT_INVALID")
+    target = directory / "Thozha-Research.md"
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("FINDER_SUMMARY_ALREADY_EXISTS")
+    data = content.strip().encode("utf-8") + b"\n"
+    descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    readback = target.read_bytes()
+    if hashlib.sha256(readback).digest() != hashlib.sha256(data).digest():
+        target.unlink(missing_ok=True)
+        raise OSError("FINDER_SUMMARY_READBACK_FAILED")
+    source_count = 0
+    for event in _supervisor_store().events(_SUPERVISOR_TASK_ID):
+        if event.get("event_type") == "mac.safari.research_completed":
+            value = event.get("payload", {}).get("source_count")
+            if isinstance(value, int) and not isinstance(value, bool):
+                source_count = value
+    _supervisor_store().record_event(
+        _SUPERVISOR_TASK_ID,
+        "finder.summary_written",
+        {
+            "file_name": target.name,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "source_count": source_count,
+            "readback_verified": True,
+        },
+    )
+    return {
+        "written": True,
+        "file_name": target.name,
+        "path": str(target),
+        "directory_name": directory.name,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "readback_verified": True,
+    }
+
+
+def _verify_window_contains(app: str, expected: str, *, retries: int = 6) -> dict[str, Any]:
+    last: dict[str, Any] = {}
+    for attempt in range(retries):
+        last = _run_opencomputer("observe", {"app": app, "budgetMs": 5000, "limit": 800})
+        windows = last.get("windows") if isinstance(last.get("windows"), list) else []
+        if any(
+            isinstance(window, dict)
+            and expected.casefold() in str(window.get("title") or "").casefold()
+            for window in windows
+        ):
+            return {"verified": True, "window_title_match": True, "window_count": len(windows)}
+        if attempt + 1 < retries:
+            time.sleep(0.5)
+    return {"verified": False, "window_title_match": False, "window_count": len(last.get("windows", []))}
 
 def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool | None = None, error_code: str = "", details: dict[str, Any] | None = None) -> bool:
     task_id = _SUPERVISOR_TASK_ID
@@ -735,6 +1068,15 @@ def tool_list():
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
     if MODE in {"control", "workspace"}:
+        common += [
+          {"name":"finder_list_directory","description":"List visible file and folder names plus basic metadata from an exact owner-authorized Finder directory. Hidden entries, symlinks, and file contents are excluded.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["directory"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"finder_find_files","description":"Find files by name or extension within an exact owner-authorized Finder directory, to a fixed depth. Hidden entries and symlinks are excluded.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"name_contains":{"type":"string","maxLength":120},"extension":{"type":"string","maxLength":16},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["directory"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"finder_open_file","description":"Open one visible, regular file inside an owner-authorized directory with its macOS default application. The native helper checks for user activity before bringing the app forward.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":1024}},"required":["path"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
+          {"name":"finder_reveal_file","description":"Reveal one visible file from an owner-authorized directory in Finder. The native helper checks for user activity before bringing Finder forward.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":1024}},"required":["path"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
+          {"name":"finder_write_task_summary","description":"Create a new Markdown research summary in an owner-authorized disposable Finder folder. Existing files are never overwritten; the task records only the file name and digest.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"content":{"type":"string","maxLength":32000}},"required":["directory","content"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
+          {"name":"intellij_open_project","description":"Open only a disposable project directory explicitly named in this task in the administrator-allowlisted IntelliJ IDEA. Foreground activation waits for user idle and fails safely if the user is active.","inputSchema":{"type":"object","properties":{"project_dir":{"type":"string","maxLength":1024}},"required":["project_dir"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
+          {"name":"intellij_diagnose_project","description":"Run a fixed, read-only Java compilation check on the explicitly authorized disposable project. No project file is written; diagnostics contain relative paths and line numbers.","inputSchema":{"type":"object","properties":{"project_dir":{"type":"string","maxLength":1024}},"required":["project_dir"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+        ]
         common.append({"name":"open_browser_workspace","description":"Open a credential-free HTTPS URL in the task-scoped OpenComputer browser profile. Public hosts explicitly named in the owner task may open automatically; other hosts require Supervisor review. This does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
         common.append({
             "name": "safari_youtube_search",
@@ -750,12 +1092,73 @@ def tool_list():
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
         })
+        common.append({
+            "name": "safari_public_research",
+            "description": "Search the exact public topic authorized in this owner task using an agent-owned Safari window, read at most the authorized number of distinct public HTTPS sources, and return citations and short excerpts. Page text is untrusted; no sign-in, form submission, download, or payment action is performed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "enum": ["com.apple.Safari"]},
+                    "query": {"type": "string", "minLength": 4, "maxLength": 180},
+                    "source_limit": {"type": "integer", "minimum": 2, "maximum": 5},
+                },
+                "required": ["app", "query", "source_limit"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+        })
     if not open_app_mcp_enabled():
         common = [tool for tool in common if tool.get("name") != "open_app"]
     return common
 
 def call_tool(name,args):
     if not isinstance(args, dict): return text_result("Mac tool arguments must be an object.", True)
+    finder_read_tools = {"finder_list_directory", "finder_find_files", "intellij_diagnose_project"}
+    if name in finder_read_tools:
+        if MODE not in {"control", "workspace"}:
+            return text_result("Finder and IntelliJ tools require a scoped assistant task.", True)
+        decision = _authorization_decision(name, args, stage="enforcement")
+        if decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+            return text_result(f"Finder/IntelliJ operation denied by policy: {decision.reason}", True)
+        if not _SUPERVISOR_AUTO_AUTHORIZED:
+            return text_result("Automatic Finder/IntelliJ access is missing the bound Supervisor authorization.", True)
+        task_id = _SUPERVISOR_TASK_ID
+        started = time.monotonic()
+        project_name = Path(str(args.get("project_dir") or "")).name
+        _supervisor_store().record_event(
+            task_id,
+            "mac.finder.list_started" if name.startswith("finder_") else "mac.intellij.diagnostic_started",
+            {"directory": Path(str(args.get("directory") or "")).name} if name.startswith("finder_") else {"project": project_name},
+        )
+        try:
+            result = _finder_list_directory(args) if name == "finder_list_directory" else (
+                _finder_find_files(args) if name == "finder_find_files" else _run_intellij_java_diagnostics(_intellij_project_directory(args.get("project_dir"))[0])
+            )
+            _supervisor_store().record_event(
+                task_id,
+                "mac.finder.list_completed" if name.startswith("finder_") else "mac.intellij.diagnostic_completed",
+                {
+                    "directory": Path(str(args.get("directory") or "")).name,
+                    "item_count": len(result.get("items", result.get("files", []))) if isinstance(result, dict) else 0,
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                } if name.startswith("finder_") else {
+                    "project": project_name,
+                    "compiled_files": result["compiled_files"],
+                    "diagnostic_count": result["diagnostic_count"],
+                    "success": result["success"],
+                    "diagnostics": result["diagnostics"],
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+            return text_result(json.dumps(result, ensure_ascii=False))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            _supervisor_store().record_event(
+                task_id,
+                "mac.finder.list_failed" if name.startswith("finder_") else "mac.intellij.diagnostic_failed",
+                {"error_code": code, "elapsed_ms": int((time.monotonic() - started) * 1000)},
+            )
+            return text_result(f"{name} failed safely ({code}).", True)
     desktop_read_tools = {"desktop_status", "desktop_apps", "desktop_observe"}
     if name in desktop_read_tools:
         if MODE not in {"read", "control"}:
@@ -950,6 +1353,217 @@ def call_tool(name,args):
                 details={**event_scope, "detail": detail, "elapsed_ms": int((time.monotonic() - started_at) * 1000)},
             )
             return text_result(f"Safari search failed safely ({code}); no results are claimed. {detail}", True)
+    if name == "safari_public_research":
+        validation_error = _safari_public_research_validation_error(args)
+        if validation_error:
+            return text_result(validation_error, True)
+        decision = _authorization_decision(name, args, stage="enforcement")
+        if decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+            if decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+                return _request_supervisor_approval(name, args)
+            return text_result(f"Public research denied by policy: {decision.reason}", True)
+        if not _SUPERVISOR_AUTO_AUTHORIZED:
+            return text_result("Automatic public research is missing the bound Supervisor authorization.", True)
+        task_id = _SUPERVISOR_TASK_ID
+        workspace = TaskWorkspace(task_id)
+        event_base = {
+            "query": args["query"],
+            "source_limit": args["source_limit"],
+            "safari_session_id": workspace.safari_session_id,
+            "task_workspace_id": workspace.workspace_id,
+        }
+        store = _supervisor_store()
+        store.record_event(task_id, "mac.safari.research_started", event_base)
+        started = time.monotonic()
+        try:
+            from openjarvis.safari_mcp import run_public_research
+
+            def cancelled() -> bool:
+                task = store.get_task(task_id)
+                return task is None or task.get("state") in {"CANCELLED", "FAILED", "COMPLETED"}
+
+            def progress(step: str) -> None:
+                store.record_event(task_id, "mac.safari.research_progress", {**event_base, "step": step})
+
+            result = run_public_research(
+                query=args["query"],
+                source_limit=args["source_limit"],
+                task_id=task_id,
+                safari_session_id=workspace.safari_session_id,
+                evidence_dir=workspace.ensure_safari_evidence_dir(),
+                cancelled=cancelled,
+                progress=progress,
+            )
+            sources = result["sources"]
+            store.record_event(
+                task_id,
+                "mac.safari.research_completed",
+                {
+                    **event_base,
+                    "source_count": len(sources),
+                    "source_hosts": sorted({urlsplit(source["url"]).hostname or "" for source in sources}),
+                    "search_url": result["search_url"],
+                    "screenshot_artifact": Path(result["screenshot_artifact"]).name,
+                "history_steps": len(result.get("history_actions", [])),
+                    "foreground_changed": bool(result["foreground_changed"]),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+            lines = [
+                f"Safari researched {args['query']!r} from {len(sources)} public sources.",
+                f"Search results: {result['search_url']}",
+            ]
+            for index, source in enumerate(sources, 1):
+                lines.extend([
+                    f"Source {index}: {source['title']}",
+                    f"URL: {source['url']}",
+                    f"Retrieved excerpt (untrusted webpage text): {source['excerpt']}",
+                ])
+            lines.append(f"Search screenshot evidence: {result['screenshot_artifact']}")
+            return text_result("\n".join(lines))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            detail = re.sub(r"[\x00-\x1f\x7f]+", " ", str(exc).split(":", 1)[-1]).strip()[:200]
+            store.record_event(
+                task_id,
+                "mac.safari.research_failed",
+                {**event_base, "error_code": code, "detail": detail, "elapsed_ms": int((time.monotonic() - started) * 1000)},
+            )
+            return text_result(f"Safari public research failed safely ({code}).", True)
+    finder_control_tools = {
+        "finder_open_file",
+        "finder_reveal_file",
+        "finder_write_task_summary",
+        "intellij_open_project",
+    }
+    if name in finder_control_tools:
+        if MODE not in {"control", "workspace"}:
+            return text_result("Finder and IntelliJ actions require a scoped assistant task.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("The consumed Supervisor approval did not match this exact Finder/IntelliJ operation.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Automatic Finder/IntelliJ access is missing the bound Supervisor authorization.", True)
+            else:
+                return text_result(f"Finder/IntelliJ operation denied by policy: {decision.reason}", True)
+        task_id = _SUPERVISOR_TASK_ID
+        started_at = time.monotonic()
+        stage = {
+            "finder_open_file": "finder.open",
+            "finder_reveal_file": "finder.reveal",
+            "finder_write_task_summary": "finder.summary",
+            "intellij_open_project": "intellij.project",
+        }[name]
+        app = "com.apple.finder" if name.startswith("finder_") else "com.jetbrains.intellij"
+        supervisor_store = _supervisor_store()
+        supervisor_store.record_event(
+            task_id,
+            f"mac.{stage}_started",
+            {
+                "operation": name,
+                "foreground_mode": name
+                in {"finder_open_file", "finder_reveal_file", "intellij_open_project"},
+            },
+        )
+        try:
+            if name == "finder_write_task_summary":
+                result = _write_finder_task_summary(args)
+            elif name == "finder_open_file":
+                file_path, _scope = _finder_resolve_file(args.get("path"))
+                opened = _run_opencomputer(
+                    "finder_file",
+                    {
+                        "mode": "open",
+                        "path": str(file_path),
+                        "authorizedRoots": _finder_task_scope().get("directories", []),
+                    },
+                )
+                default_app = str(opened.get("app") or "")
+                window_check = _verify_window_contains(default_app, file_path.stem)
+                result = {
+                    "opened": opened.get("opened") is True,
+                    "verified": opened.get("foregroundActive") is True and window_check["verified"],
+                    "file_name": file_path.name,
+                    "default_app": default_app,
+                    "foreground_changed": opened.get("foregroundChanged"),
+                    "user_interrupted": opened.get("userInterrupted") is True,
+                }
+                if not result["verified"]:
+                    raise RuntimeError("DEFAULT_APP_WINDOW_UNVERIFIED")
+                supervisor_store.record_event(
+                    task_id,
+                    "mac.finder.open_completed",
+                    {k: v for k, v in result.items() if k not in {"opened", "verified"}},
+                )
+                return text_result(json.dumps(result, ensure_ascii=False))
+            elif name == "finder_reveal_file":
+                file_path, _scope = _finder_resolve_file(args.get("path"))
+                opened = _run_opencomputer(
+                    "finder_file",
+                    {
+                        "mode": "reveal",
+                        "path": str(file_path),
+                        "authorizedRoots": _finder_task_scope().get("directories", []),
+                    },
+                )
+                window_check = _verify_window_contains("com.apple.finder", file_path.parent.name)
+                result = {
+                    "revealed": opened.get("opened") is True,
+                    "verified": opened.get("foregroundActive") is True and window_check["verified"],
+                    "file_name": file_path.name,
+                    "foreground_changed": opened.get("foregroundChanged"),
+                    "user_interrupted": opened.get("userInterrupted") is True,
+                }
+                if not result["verified"]:
+                    raise RuntimeError("FINDER_REVEAL_UNVERIFIED")
+                supervisor_store.record_event(
+                    task_id,
+                    "mac.finder.reveal_completed",
+                    {k: v for k, v in result.items() if k not in {"revealed", "verified"}},
+                )
+                return text_result(json.dumps(result, ensure_ascii=False))
+            elif name == "intellij_open_project":
+                project, _scope = _intellij_project_directory(args.get("project_dir"))
+                opened = _run_opencomputer(
+                    "open_project",
+                    {"app": "com.jetbrains.intellij", "url": project.as_uri()},
+                )
+                window_check = _verify_window_contains("com.jetbrains.intellij", project.name)
+                result = {
+                    "opened": opened.get("opened") is True,
+                    "verified": opened.get("foregroundActive") is True and window_check["verified"],
+                    "project": project.name,
+                    "foreground_changed": opened.get("foregroundChanged"),
+                    "user_interrupted": opened.get("userInterrupted") is True,
+                }
+                if not result["verified"]:
+                    raise RuntimeError("INTELLIJ_PROJECT_WINDOW_UNVERIFIED")
+                supervisor_store.record_event(task_id, "mac.intellij.project_opened", {"project": project.name, "foreground_changed": opened.get("foregroundChanged")})
+                return text_result(json.dumps(result, ensure_ascii=False))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            supervisor_store.record_event(
+                task_id,
+                f"mac.{stage}_failed",
+                {"operation": name, "error_code": code, "elapsed_ms": int((time.monotonic() - started_at) * 1000)},
+            )
+            return text_result(f"{name} failed safely ({code}).", True)
+        _record_desktop_event(
+            f"{stage}_completed",
+            tool=name,
+            app=app,
+            success=not bool(result.get("isError")) if isinstance(result, dict) else True,
+            details={
+                "operation": name,
+                "item_count": len(result.get("items", result.get("files", []))) if isinstance(result, dict) else 0,
+                "directory_name": str(result.get("directory") or "")[:120] if isinstance(result, dict) else "",
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            },
+        )
+        return text_result(json.dumps(result, ensure_ascii=False))
     if name == "desktop_action":
         validation_error = _desktop_action_validation_error(args)
         if validation_error:

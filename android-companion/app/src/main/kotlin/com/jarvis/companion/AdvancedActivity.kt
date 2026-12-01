@@ -559,6 +559,7 @@ class AdvancedActivity : ComponentActivity() {
             addView(text(task.state.uppercase(), 11, stateColor(task.state), bold = true).apply {
                 setPadding(0, dp(8), 0, dp(10))
             })
+            if (task.summary.isNotBlank()) addView(labelValue("RESULT SUMMARY", task.summary))
             if (task.currentStep.isNotBlank()) addView(labelValue("CURRENT STEP", task.currentStep))
             if (task.updatedAt.isNotBlank()) addView(labelValue("LAST UPDATED", task.updatedAt))
             if (task.progress != null) addView(labelValue("SERVER REPORTED PROGRESS", task.progress.coerceIn(0, 100).toString() + "%"))
