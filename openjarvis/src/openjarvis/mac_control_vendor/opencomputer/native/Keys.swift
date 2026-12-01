@@ -65,3 +65,50 @@ enum Keys {
         }
     }
 }
+
+enum Pointer {
+    static func post(_ point: CGPoint, button: String?, count: Int = 1) throws {
+        let source = CGEventSource(stateID: .privateState)
+        guard let source else { try fail("INPUT_UNAVAILABLE", "Could not create a private mouse event source.") }
+        let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
+        guard let move else { try fail("INPUT_UNAVAILABLE", "Could not create a mouse movement event.") }
+        move.post(tap: .cghidEventTap)
+        guard let button else { return }
+        let mouseButton: CGMouseButton = button == "right" ? .right : .left
+        let down: CGEventType = button == "right" ? .rightMouseDown : .leftMouseDown
+        let up: CGEventType = button == "right" ? .rightMouseUp : .leftMouseUp
+        let clicks = min(2, max(1, count))
+        for index in 1...clicks {
+            guard let press = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: point, mouseButton: mouseButton),
+                  let release = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: point, mouseButton: mouseButton) else {
+                try fail("INPUT_UNAVAILABLE", "Could not create a mouse click event.")
+            }
+            press.setIntegerValueField(.mouseEventClickState, value: Int64(index))
+            release.setIntegerValueField(.mouseEventClickState, value: Int64(index))
+            press.post(tap: .cghidEventTap)
+            usleep(12_000)
+            release.post(tap: .cghidEventTap)
+            usleep(12_000)
+        }
+    }
+
+    static func drag(from start: CGPoint, to end: CGPoint) throws {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left),
+              let release = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) else {
+            try fail("INPUT_UNAVAILABLE", "Could not create the guarded drag events.")
+        }
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+        down.post(tap: .cghidEventTap)
+        defer { release.post(tap: .cghidEventTap) }
+        for step in 1...16 {
+            let fraction = CGFloat(step) / 16
+            let point = CGPoint(
+                x: start.x + (end.x - start.x) * fraction,
+                y: start.y + (end.y - start.y) * fraction
+            )
+            CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(8_000)
+        }
+    }
+}

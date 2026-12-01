@@ -66,7 +66,7 @@ enum CardButton {
     case takeOver, resume
     var title: String {
         switch self {
-        case .takeOver: return "Take over"
+        case .takeOver: return "Stop"
         case .resume: return "Resume"
         }
     }

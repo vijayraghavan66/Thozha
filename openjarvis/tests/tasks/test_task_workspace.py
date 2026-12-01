@@ -63,3 +63,13 @@ def test_safari_evidence_is_private_and_separate_per_task(tmp_path):
     assert stat.S_IMODE(first.stat().st_mode) == 0o700
     assert stat.S_IMODE(first.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(first.parent.parent.stat().st_mode) == 0o700
+
+
+def test_computer_use_observations_are_private_and_separate_per_task(tmp_path):
+    first = TaskWorkspace("task-one").ensure_computer_use_dir(tmp_path)
+    second = TaskWorkspace("task-two").ensure_computer_use_dir(tmp_path)
+
+    assert first != second
+    assert first.name == "ComputerUse"
+    assert stat.S_IMODE(first.stat().st_mode) == 0o700
+    assert stat.S_IMODE(first.parent.stat().st_mode) == 0o700

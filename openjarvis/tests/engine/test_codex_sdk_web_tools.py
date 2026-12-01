@@ -17,7 +17,7 @@ from openjarvis.engine import codex_sdk
 from openjarvis.tasks.supervisor import SupervisorStore
 
 
-def test_configured_codex_python_preserves_venv_launcher_symlink(
+def test_configured_codex_python_without_dependencies_falls_back_to_project_venv(
     tmp_path, monkeypatch
 ):
     from pathlib import Path
@@ -27,7 +27,15 @@ def test_configured_codex_python_preserves_venv_launcher_symlink(
     launcher.symlink_to(sys.executable)
     monkeypatch.setenv("OPENJARVIS_PYTHON", str(launcher))
 
-    assert codex_sdk._resolve_codex_python() == launcher
+    expected = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    assert codex_sdk._resolve_codex_python() == expected
+
+
+def test_intellij_read_only_diagnosis_uses_mac_tools_not_vm_development():
+    instructions = codex_sdk._INSTRUCTIONS
+    assert "jarvis_mac.intellij_inspect_project" in instructions
+    assert "jarvis_mac.intellij_diagnose_project" in instructions
+    assert "Do not use `jarvis_dev` for this Mac application task." in instructions
 
 
 def test_cancel_active_codex_task_stops_its_app_server_and_dev_mcp_children(monkeypatch):
@@ -300,6 +308,7 @@ def test_mac_read_scope_enables_only_fixed_mac_bridge_and_disables_shell(
     assert "features.shell_tool=false" in overrides
     assert "features.unified_exec=false" in overrides
     assert "features.unified_exec_tty=false" in overrides
+    assert not any("JARVIS_SUPERVISOR_AUTO_AUTHORIZED" in value for value in overrides)
 
     from openjarvis.tasks.supervisor import bind_task
     from openjarvis.tasks import supervisor
@@ -343,6 +352,33 @@ def test_supervised_assistant_mcp_receives_its_task_store_path(tmp_path, monkeyp
         overrides = set(codex_sdk._config_overrides("control"))
     assert any(f"JARVIS_SUPERVISOR_TASK_ID=\"{task_id}\"" in value for value in overrides)
     assert any("JARVIS_SUPERVISOR_DB" in value and task_db in value for value in overrides)
+    assert (
+        'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_AUTO_AUTHORIZED="1"'
+        in overrides
+    )
+
+
+def test_mac_mcp_child_receives_exact_admin_app_allowlist(monkeypatch):
+    monkeypatch.setenv(
+        "THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.finder,com.apple.Safari"
+    )
+    monkeypatch.delenv("THOZHA_MAC_BACKGROUND_AX_APPS", raising=False)
+    monkeypatch.delenv("THOZHA_MAC_BACKGROUND_AX_APP_PATHS", raising=False)
+
+    overrides = set(codex_sdk._config_overrides("control"))
+
+    assert (
+        'mcp_servers.jarvis_mac.env.THOZHA_MAC_CONTROL_ALLOWED_APPS='
+        '"com.apple.finder,com.apple.Safari"'
+    ) in overrides
+    assert (
+        'mcp_servers.jarvis_mac.env.THOZHA_MAC_BACKGROUND_AX_APPS=""'
+        in overrides
+    )
+    assert (
+        'mcp_servers.jarvis_mac.env.THOZHA_MAC_BACKGROUND_AX_APP_PATHS=""'
+        in overrides
+    )
 
 
 def test_read_only_link_scope_enables_only_fixed_disk_tool(tmp_path, monkeypatch):

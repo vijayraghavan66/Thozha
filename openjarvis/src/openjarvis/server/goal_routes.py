@@ -7,12 +7,14 @@ accepts caller-supplied approval outcomes.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -291,6 +293,19 @@ def _default_goal_executor(app: Any):
         if state == "COMPLETED":
             from openjarvis.goals.models import sanitize_public_summary
 
+            missing_evidence = _missing_supervisor_tool_evidence(
+                supervisor, child_task_id, task
+            )
+            if missing_evidence:
+                labels = ", ".join(missing_evidence[:8])
+                return GoalStepResult(
+                    GoalDisposition.NEEDS_REVIEW,
+                    "The supervised assistant returned a final response, but the "
+                    f"Supervisor has no verified execution evidence for: {labels}. "
+                    "This goal is not marked completed.",
+                    checkpoint=checkpoint,
+                    error_code="SUPERVISOR_TOOL_EVIDENCE_MISSING",
+                )
             result_text = str(run.get("result_text") or run.get("result_summary") or "Assistant task completed.")
             safe_result = sanitize_public_summary(result_text, limit=8_000)
             checkpoint["final_result"] = safe_result
@@ -335,6 +350,205 @@ def _default_goal_executor(app: Any):
         )
 
     return execute
+
+
+def _missing_supervisor_tool_evidence(
+    supervisor: Any, task_id: str, task: dict[str, Any]
+) -> list[str]:
+    """Require tool-generated evidence before completing an app-use goal."""
+    from openjarvis.security.authorization_policy import task_authorization_scope
+
+    scoped = task_authorization_scope(task)
+    if scoped is None:
+        return []
+    scope, _scope_id = scoped
+    events = supervisor.events(task_id)
+    completed: set[str] = set()
+    for event in events:
+        event_type = event.get("event_type")
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        if event_type == "mac.finder.list_completed":
+            operation = payload.get("operation")
+            if operation in {"finder_list_directory", "finder_find_files"}:
+                completed.add("finder:search")
+        elif event_type == "mac.finder.open_completed":
+            completed.add("finder:open")
+        elif (
+            event_type == "mac.finder.reveal_completed"
+            and payload.get("selection_verified") is True
+        ):
+            completed.add("finder:reveal")
+        elif event_type == "finder.summary_written" and payload.get("readback_verified") is True:
+            completed.add("finder:write_summary")
+        elif event_type == "mac.intellij.project_opened":
+            completed.add("intellij:open_project")
+        elif event_type == "mac.intellij.inspection_completed":
+            completed.add("intellij:inspect_project")
+        elif event_type == "mac.intellij.diagnostic_completed":
+            completed.add("intellij:diagnose_java")
+        elif event_type == "mac.safari.research_completed":
+            required = scope.get("public_research")
+            required_count = required.get("source_limit") if isinstance(required, dict) else 0
+            source_count = payload.get("source_count")
+            source_hosts = payload.get("source_hosts")
+            if (
+                isinstance(source_count, int)
+                and not isinstance(source_count, bool)
+                and isinstance(required_count, int)
+                and source_count >= required_count
+                and isinstance(source_hosts, list)
+                and len({host for host in source_hosts if isinstance(host, str)})
+                >= required_count
+            ):
+                completed.add("safari:public_research")
+        elif event_type == "mac.desktop.safari_search_completed":
+            result_count = payload.get("result_count")
+            if (
+                payload.get("success") is True
+                and isinstance(result_count, int)
+                and not isinstance(result_count, bool)
+                and result_count > 0
+            ):
+                completed.add("safari:youtube_search")
+
+    required: set[str] = set()
+    finder = scope.get("finder")
+    if isinstance(finder, dict):
+        raw_operations = finder.get("operations")
+        operations = {
+            operation
+            for operation in raw_operations
+            if isinstance(operation, str)
+        } if isinstance(raw_operations, list) else set()
+        if operations & {"list", "find"}:
+            required.add("finder:search")
+        required.update(
+            f"finder:{op}"
+            for op in operations
+            if op in {"open", "reveal", "write_summary"}
+        )
+    intellij = scope.get("intellij")
+    if isinstance(intellij, dict):
+        raw_operations = intellij.get("operations")
+        operations = {
+            operation
+            for operation in raw_operations
+            if isinstance(operation, str)
+        } if isinstance(raw_operations, list) else set()
+        required.update(
+            f"intellij:{op}"
+            for op in operations
+            if op in {"open_project", "inspect_project", "diagnose_java"}
+        )
+    if isinstance(scope.get("public_research"), dict):
+        required.add("safari:public_research")
+    if isinstance(scope.get("public_browser"), dict):
+        required.add("safari:youtube_search")
+
+    public_search = scope.get("public_search")
+    if isinstance(public_search, dict) and isinstance(public_search.get("query"), str):
+        required.add("chrome:public_search")
+        expected_query_digest = hashlib.sha256(public_search["query"].encode("utf-8")).hexdigest()
+        browser_open_seq = 0
+        query_input_seq = 0
+        query_submit_seq = 0
+        result_observed = False
+        for event in events:
+            event_type = event.get("event_type")
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            seq = int(event.get("seq") or 0)
+            if (
+                event_type == "mac.desktop.browser_completed"
+                and payload.get("app") == "agent-browser"
+                and payload.get("success") is True
+                and isinstance(payload.get("browser_session_id"), str)
+            ):
+                browser_open_seq = max(browser_open_seq, seq)
+            elif (
+                event_type == "mac.desktop.dispatch_completed"
+                and payload.get("app") == "agent-browser"
+                and payload.get("action") == "launch"
+                and payload.get("verified") is True
+            ):
+                browser_open_seq = max(browser_open_seq, seq)
+            elif (
+                event_type == "mac.desktop.dispatch_completed"
+                and payload.get("app") == "agent-browser"
+                and payload.get("success") is True
+                and payload.get("query_verified") is True
+                and payload.get("query_exact") is True
+                and payload.get("public_search_query_sha256") == expected_query_digest
+            ):
+                if payload.get("public_search_phase") == "query_input":
+                    query_input_seq = max(query_input_seq, seq)
+                elif payload.get("public_search_phase") == "query_submit":
+                    query_submit_seq = max(query_submit_seq, seq)
+            elif (
+                event_type == "mac.desktop.visual_observed"
+                and payload.get("app") == "agent-browser"
+                and isinstance(payload.get("page_url"), str)
+                and (urlsplit(payload["page_url"]).hostname or "").lower() in {"google.com", "www.google.com"}
+                and isinstance(payload.get("accessibility_link_count"), int)
+                and payload.get("accessibility_link_count", 0) > 0
+                and seq > query_submit_seq > query_input_seq > browser_open_seq > 0
+            ):
+                result_observed = True
+        if browser_open_seq and query_input_seq and query_submit_seq and result_observed:
+            completed.add("chrome:public_search")
+
+    if scope.get("chrome_devtools") is True and scope.get("browser_fixture") is True:
+        required.add("chrome:devtools_diagnosis")
+        fixture_seq = 0
+        devtools_seq = 0
+        diagnosis_observed = False
+        for event in events:
+            event_type = event.get("event_type")
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            seq = int(event.get("seq") or 0)
+            if (
+                event_type == "mac.desktop.computer_use_fixture_created"
+                and payload.get("app") == "agent-browser"
+                and payload.get("success") is True
+                and isinstance(payload.get("fixture_id"), str)
+            ):
+                fixture_seq = max(fixture_seq, seq)
+            elif (
+                event_type == "mac.desktop.dispatch_completed"
+                and payload.get("app") == "agent-browser"
+                and payload.get("action") == "press_key"
+                and payload.get("key") in {"cmd+alt+i", "F12"}
+                and payload.get("verified") is True
+            ):
+                devtools_seq = max(devtools_seq, seq)
+            elif (
+                event_type == "mac.desktop.visual_observed"
+                and payload.get("app") == "agent-browser"
+                and isinstance(payload.get("page_url"), str)
+                and urlsplit(payload["page_url"]).scheme == "file"
+                and payload.get("console_reference_error_observed") is True
+                and payload.get("console_source_line_observed") is True
+                and seq > devtools_seq > fixture_seq > 0
+            ):
+                diagnosis_observed = True
+        if fixture_seq and devtools_seq and diagnosis_observed:
+            completed.add("chrome:devtools_diagnosis")
+
+    labels = {
+        "finder:search": "Finder directory or file search",
+        "finder:open": "Finder file open",
+        "finder:reveal": "Finder file reveal",
+        "finder:write_summary": "verified summary artifact",
+        "intellij:open_project": "IntelliJ project open",
+        "intellij:inspect_project": "IntelliJ project inspection",
+        "intellij:diagnose_java": "IntelliJ Java diagnosis",
+        "safari:public_research": "Safari public research",
+        "safari:youtube_search": "YouTube search results",
+        "chrome:public_search": "verified isolated Chrome public search and result observation",
+        "chrome:devtools_diagnosis": "Chrome DevTools JavaScript error and source-line diagnosis",
+    }
+    return [labels[key] for key in sorted(required - completed)]
 
 
 def _device_owner(request: Request) -> str:

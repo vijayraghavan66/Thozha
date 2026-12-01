@@ -22,7 +22,8 @@ from openjarvis.goals.models import (
 )
 from openjarvis.goals.store import GoalStore
 from openjarvis.server.app import create_app
-from openjarvis.server.goal_routes import _default_goal_executor
+from openjarvis.server import goal_routes
+from openjarvis.server.goal_routes import _default_goal_executor, _missing_supervisor_tool_evidence
 from openjarvis.tasks.supervisor import SupervisorStore, operation_digest
 
 
@@ -34,6 +35,102 @@ def _run_key(goal_id: str, checkpoint_version: int, step_index: int) -> str:
     return hashlib.sha256(
         f"goal:{goal_id}:checkpoint:{checkpoint_version}:step:{step_index}".encode()
     ).hexdigest()
+
+
+def test_public_search_goal_requires_exact_input_submit_and_result_observation(tmp_path):
+    store = SupervisorStore(str(tmp_path / "search-evidence.db"))
+    objective = (
+        "Search Google for macOS Accessibility API. Open Chrome and use computer use "
+        "to inspect the screen and leave real search results visible."
+    )
+    task_ref = store.create_link_task(
+        objective,
+        capability_scope=["assistant"],
+        idempotency_key="public-search-evidence-0001",
+        owner_actor="device:" + "a" * 32,
+    )
+    store.start_link_task(
+        task_ref["task_id"],
+        objective_digest=task_ref["objective_digest"],
+        objective_text_digest=task_ref["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task_ref["idempotency_key"],
+    )
+    task_id = task_ref["task_id"]
+    task = store.get_task(task_id)
+    missing = _missing_supervisor_tool_evidence(store, task_id, task)
+    assert "verified isolated Chrome public search and result observation" in missing
+
+    browser_session = "browser_test"
+    query_hash = hashlib.sha256("macOS Accessibility API".encode()).hexdigest()
+    store.record_event(task_id, "mac.desktop.browser_completed", {
+        "operation": "open_browser_workspace", "app": "agent-browser",
+        "success": True, "browser_session_id": browser_session,
+    })
+    store.record_event(task_id, "mac.desktop.dispatch_completed", {
+        "operation": "desktop_action", "app": "agent-browser", "action": "type_text",
+        "success": True, "query_verified": True, "query_exact": True,
+        "public_search_phase": "query_input", "public_search_query_sha256": query_hash,
+    })
+    store.record_event(task_id, "mac.desktop.dispatch_completed", {
+        "operation": "desktop_action", "app": "agent-browser", "action": "press_key",
+        "success": True, "query_verified": True, "query_exact": True,
+        "public_search_phase": "query_submit", "public_search_query_sha256": query_hash,
+    })
+    store.record_event(task_id, "mac.desktop.visual_observed", {
+        "operation": "computer_use_observe", "app": "agent-browser",
+        "success": True, "page_url": "https://www.google.com/search",
+        "accessibility_link_count": 8,
+    })
+    assert "verified isolated Chrome public search and result observation" not in _missing_supervisor_tool_evidence(
+        store, task_id, store.get_task(task_id)
+    )
+    store.close()
+
+
+def test_devtools_goal_requires_fixture_shortcut_and_console_line_evidence(tmp_path):
+    store = SupervisorStore(str(tmp_path / "devtools-evidence.db"))
+    objective = (
+        "Create a disposable local webpage with a deliberate JavaScript error. "
+        "Open Chrome DevTools and investigate the console error with computer use."
+    )
+    task_ref = store.create_link_task(
+        objective,
+        capability_scope=["assistant"],
+        idempotency_key="devtools-evidence-0001",
+        owner_actor="device:" + "a" * 32,
+    )
+    store.start_link_task(
+        task_ref["task_id"],
+        objective_digest=task_ref["objective_digest"],
+        objective_text_digest=task_ref["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task_ref["idempotency_key"],
+    )
+    task_id = task_ref["task_id"]
+    task = store.get_task(task_id)
+    assert "Chrome DevTools JavaScript error and source-line diagnosis" in _missing_supervisor_tool_evidence(store, task_id, task)
+    store.record_event(task_id, "mac.desktop.computer_use_fixture_created", {
+        "operation": "computer_use_create_fixture", "app": "agent-browser",
+        "success": True, "fixture_id": "fixture_1234",
+    })
+    store.record_event(task_id, "mac.desktop.dispatch_completed", {
+        "operation": "desktop_action", "app": "agent-browser", "action": "launch",
+        "success": True, "verified": True,
+    })
+    store.record_event(task_id, "mac.desktop.dispatch_completed", {
+        "operation": "desktop_action", "app": "agent-browser", "action": "press_key",
+        "key": "cmd+alt+i", "success": True, "verified": True,
+    })
+    store.record_event(task_id, "mac.desktop.visual_observed", {
+        "operation": "computer_use_observe", "app": "agent-browser",
+        "success": True, "page_url": "file:///tmp/task/BrowserFixtures/fixture_1234/index.html",
+        "console_reference_error_observed": True, "console_source_line_observed": True,
+    })
+    assert "Chrome DevTools JavaScript error and source-line diagnosis" not in _missing_supervisor_tool_evidence(
+        store, task_id, store.get_task(task_id)
+    )
+    store.close()
 
 
 def _fixture_app(tmp_path, monkeypatch, *, booking_incomplete: bool = False):
@@ -626,5 +723,192 @@ def test_default_goal_adapter_queues_link_once_and_projects_actual_result(tmp_pa
         assert final.checkpoint["final_result"] == "Fixture result: all checks passed."
         assert final.summary == "Fixture result: all checks passed."
     finally:
+        goals.close()
+        supervisor.close()
+
+
+def test_default_goal_adapter_requires_supervisor_finder_evidence_before_completion(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "finder-fixture"
+    folder.mkdir()
+    (folder / "README.txt").write_text("disposable", encoding="utf-8")
+    owner = "device:" + "e" * 32
+    supervisor = SupervisorStore(str(tmp_path / "supervisor.db"))
+    goals = GoalStore(tmp_path / "goals.db")
+
+    class Runner:
+        is_running = True
+
+        def wake(self):
+            pass
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(supervisor_store=supervisor, link_task_runner=Runner())
+    )
+    executor = _default_goal_executor(app)
+    objective = (
+        f"Open Finder, find README.txt, open the file and reveal it in Finder "
+        f"from `{folder}`."
+    )
+    try:
+        now = utc_now()
+        goal, _ = goals.create_goal(
+            GoalCreate(
+                owner_actor=owner,
+                idempotency_key="finder-evidence-goal-0001",
+                title="Verify Finder artifact",
+                objective=objective,
+                deadline_at=now + timedelta(minutes=10),
+                next_wake_at=now,
+            ),
+            now=now,
+        )
+        key = "finder-evidence-link-task-0001"
+        child = supervisor.create_link_task(
+            objective,
+            capability_scope=["assistant"],
+            idempotency_key=key,
+            owner_actor=owner,
+            goal_id=goal.goal_id,
+        )
+        child_id = child["task_id"]
+        supervisor.start_link_task(
+            child_id,
+            objective_digest=child["objective_digest"],
+            objective_text_digest=child["objective_digest"],
+            capability_scope=["assistant"],
+            idempotency_key=key,
+        )
+        supervisor.finish_link_task(
+            child_id,
+            result_text="README.txt was opened and revealed in Finder.",
+        )
+        context = GoalStepContext(
+            goal=replace(
+                goal.to_execution_view(),
+                checkpoint={"link_task_id": child_id, "link_idempotency_key": key},
+            ),
+            plan=GoalStepPlan(
+                "link.monitor",
+                GoalActionKind.READ_ONLY,
+                "Verify Finder evidence",
+                10,
+            ),
+            idempotency_key="b" * 64,
+            timeout_seconds=10,
+            cancel_event=asyncio.Event(),
+            owner_actor=owner,
+        )
+
+        unverified = asyncio.run(executor(context))
+
+        assert unverified.disposition == GoalDisposition.NEEDS_REVIEW
+        assert unverified.error_code == "SUPERVISOR_TOOL_EVIDENCE_MISSING"
+        assert "Finder file open" in unverified.summary
+        assert "not marked completed" in unverified.summary
+
+        for event_type, payload in (
+            ("mac.finder.list_completed", {"operation": "finder_list_directory"}),
+            ("mac.finder.list_completed", {"operation": "finder_find_files"}),
+            ("mac.finder.open_completed", {"file_name": "README.txt"}),
+            (
+                "mac.finder.reveal_completed",
+                {
+                    "file_name": "README.txt",
+                    "selection_verified": True,
+                    "selected_node_count": 1,
+                },
+            ),
+        ):
+            supervisor.record_event(child_id, event_type, payload)
+
+        verified = asyncio.run(executor(context))
+
+        assert verified.disposition == GoalDisposition.COMPLETED
+        assert verified.checkpoint["final_result"] == "README.txt was opened and revealed in Finder."
+    finally:
+        goals.close()
+        supervisor.close()
+
+
+def test_owner_confirmed_resume_wakes_needs_review_goal(tmp_path, monkeypatch):
+    from starlette.requests import Request
+    from openjarvis.goals.engine import GoalEngine
+
+    owner = "device:" + "c" * 32
+    supervisor = SupervisorStore(str(tmp_path / "supervisor.db"))
+    goals = GoalStore(tmp_path / "goals.db")
+    now = utc_now()
+    goal, _created = goals.create_goal(
+        GoalCreate(
+            owner_actor=owner,
+            idempotency_key="resume-needs-review-goal-0001",
+            title="Resume verified state",
+            objective="Check a disposable fixture after review.",
+            deadline_at=now + timedelta(minutes=10),
+            next_wake_at=now,
+        ),
+        now=now,
+    )
+    with goals._tx() as db:
+        db.execute(
+            "UPDATE goals SET status=? WHERE goal_id=?",
+            ("needs_review", goal.goal_id),
+        )
+
+    async def unused_planner(_view):
+        raise AssertionError("resume test must not execute the planner")
+
+    async def unused_executor(_context):
+        raise AssertionError("resume test must not execute the step")
+
+    engine = GoalEngine(
+        goals, planner=unused_planner, executor=unused_executor, worker_id="test"
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            goal_store=goals,
+            goal_engine=engine,
+            supervisor_store=supervisor,
+        )
+    )
+    body = json.dumps(
+        {"event_id": "resume-needs-review-event-0001", "confirmed_state": True}
+    ).encode("utf-8")
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": f"/v1/jarvis/goals/{goal.goal_id}/resume",
+            "raw_path": b"",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 1234),
+            "server": ("127.0.0.1", 18557),
+            "app": app,
+        },
+        receive=receive,
+    )
+    previous_owner_resolver = goal_routes._device_owner
+    monkeypatch.setattr(goal_routes, "_device_owner", lambda _request: owner)
+    try:
+        result = asyncio.run(goal_routes.resume_goal(goal.goal_id, request))
+
+        assert result["resumed"] is True
+        assert result["goal"]["status"] == "active"
+        assert goals.get_goal(goal.goal_id, owner).status.value == "active"
+    finally:
+        monkeypatch.setattr(goal_routes, "_device_owner", previous_owner_resolver)
         goals.close()
         supervisor.close()

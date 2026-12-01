@@ -90,6 +90,27 @@ class TaskWorkspace:
         self._check_private_directory(evidence)
         return evidence
 
+    def ensure_computer_use_dir(self, base_dir: Path | None = None) -> Path:
+        """Create owner-only storage for short-lived, task-bound UI observations."""
+        workspace_root = self.browser_profile_path(base_dir).parent
+        workspace_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._check_private_directory(workspace_root)
+        evidence = workspace_root / "ComputerUse"
+        evidence.mkdir(mode=0o700, exist_ok=True)
+        self._check_private_directory(evidence)
+        return evidence
+
+    def browser_fixture_dir(self, base_dir: Path | None = None) -> Path:
+        """Return the deterministic task-local root for disposable browser fixtures."""
+        return self.browser_profile_path(base_dir).parent / "ComputerUse" / "BrowserFixtures"
+
+    def ensure_browser_fixture_dir(self, base_dir: Path | None = None) -> Path:
+        root = self.ensure_computer_use_dir(base_dir)
+        fixtures = root / "BrowserFixtures"
+        fixtures.mkdir(mode=0o700, exist_ok=True)
+        self._check_private_directory(fixtures)
+        return fixtures
+
     @staticmethod
     def _check_private_directory(path: Path) -> None:
         info = path.lstat()

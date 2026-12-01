@@ -9,7 +9,7 @@ import CryptoKit
 // first), so `opencomputer log --verify` notices a line changed or removed inside a file.
 @MainActor
 final class ActionLog {
-    static let methods: Set<String> = ["configure","release","open","observe","screenshot","readText","click","clickPoint","setValue","performAction","pressKey","typeText","scroll"]
+    static let methods: Set<String> = ["configure","release","open","observe","screenshot","readText","identifyPoint","click","clickPoint","mouseMove","mouseClickPoint","mouseDragPoints","setValue","performAction","pressKey","typeText","scroll"]
     private var handle: FileHandle?
     private var previous = ""
     private(set) var path: String?

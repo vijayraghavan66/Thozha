@@ -9,6 +9,7 @@ import platform
 import plistlib
 import re
 import shutil
+import secrets
 import stat
 import struct
 import subprocess
@@ -17,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import psutil
 
@@ -29,7 +30,6 @@ from openjarvis.security.mac_mcp_policy import (
 from openjarvis.tasks.task_workspace import TaskWorkspace
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
-CLICLICK = shutil.which("cliclick") or "/opt/homebrew/bin/cliclick"
 SENSITIVE = re.compile(r"\b(send|submit|delete|remove|purchase|buy|pay|transfer|publish|post|share|approve|confirm|place order)\b", re.I)
 _SUPERVISOR_APPROVAL_CONSUMED = os.environ.get("JARVIS_SUPERVISOR_APPROVED_OPERATION") == "1"
 _SUPERVISOR_APPROVAL_USED = False
@@ -166,7 +166,7 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     if action == "press_key":
         if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "key", "interactionMode"}:
             return "Key press accepts only a bounded key and selector."
-        if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"}:
+        if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right", "PageDown", "PageUp", "Home", "End", "F12", "cmd+alt+i", "cmd+l", "cmd+f"}:
             return "Key is outside the supported bounded key set."
     return None
 
@@ -275,7 +275,7 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
     if sys.platform != "darwin":
         raise RuntimeError("NATIVE_MACOS_REQUIRED")
-    if operation not in {"status", "apps", "observe", "action", "browser", "open_project", "finder_file"}:
+    if operation not in {"status", "apps", "observe", "action", "browser", "visual_observe", "visual_action", "open_project", "finder_file"}:
         raise ValueError("Unsupported native computer operation")
     values = args or {}
     allowed = _mac_control_allowed_apps()
@@ -302,7 +302,9 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             raise PermissionError("TASK_WORKSPACE_REQUIRED")
         url = values.get("url", "about:blank")
         parsed_url = urlsplit(url) if isinstance(url, str) else None
-        if (
+        if parsed_url is not None and parsed_url.scheme == "file":
+            url = _scoped_browser_fixture_url(url)
+        elif (
             parsed_url is None
             or parsed_url.scheme not in {"http", "https"}
             or not parsed_url.hostname
@@ -329,15 +331,17 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
     child_env = os.environ.copy()
     child_env.update({
         "OPENCOMPUTER_NATIVE": str(helper),
-        "OPENCOMPUTER_APPS": (
-            "agent-browser" if operation == "browser" else bundle if isinstance(bundle, str) else ",".join(sorted(allowed))
+            "OPENCOMPUTER_APPS": (
+            "agent-browser" if operation == "browser" or bundle == "agent-browser" else bundle if isinstance(bundle, str) else ",".join(sorted(allowed))
         ),
         "OPENCOMPUTER_BACKGROUND_APPS": ",".join(sorted(_mac_control_background_apps())),
         "OPENCOMPUTER_BACKGROUND_APP_PATHS": json.dumps(_mac_control_background_app_paths(), separators=(",", ":")),
-        "OPENCOMPUTER_OVERLAY": "0",
+        "OPENCOMPUTER_OVERLAY": "1" if operation == "visual_action" else "0",
         "OPENCOMPUTER_LOG": "0",
     })
-    if operation == "browser":
+    if operation == "browser" or bundle == "agent-browser":
+        if operation != "browser":
+            profile = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_browser_profile()
         child_env["OPENCOMPUTER_AGENT_PROFILE"] = str(profile)
     request = {"operation": operation, "args": values, "nativePath": str(helper)}
     try:
@@ -363,6 +367,185 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             message = "macOS Screen Recording permission is required for this operation. Grant it in System Settings → Privacy & Security → Screen Recording, then restart the Thozha host."
         raise RuntimeError(f"{code}: {message}")
     return response["result"]
+
+
+def _computer_use_observation_file(observation_id: str) -> Path:
+    if not _SUPERVISOR_TASK_ID or not re.fullmatch(r"[0-9a-f]{48}", observation_id):
+        raise PermissionError("COMPUTER_USE_OBSERVATION_INVALID")
+    return TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_computer_use_dir() / f"{observation_id}.json"
+
+
+def _browser_fixture_root(task_id: str | None = None, *, require_scope: bool = True) -> Path:
+    task_id = task_id or _SUPERVISOR_TASK_ID
+    if not task_id:
+        raise PermissionError("SUPERVISOR_TASK_REQUIRED")
+    task = _supervisor_store().get_task(task_id)
+    scoped = task_authorization_scope(task)
+    if require_scope and (scoped is None or scoped[0].get("browser_fixture") is not True):
+        raise PermissionError("BROWSER_FIXTURE_OUT_OF_SCOPE")
+    return TaskWorkspace(task_id).browser_fixture_dir()
+
+
+def _scoped_browser_fixture_url(raw_url: str, task_id: str | None = None) -> str:
+    try:
+        parsed = urlsplit(raw_url)
+        if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
+            raise ValueError
+        raw_root = _browser_fixture_root(task_id)
+        if any(path.is_symlink() for path in (raw_root, raw_root.parent, raw_root.parent.parent, raw_root.parent.parent.parent)):
+            raise ValueError
+        root = raw_root.resolve(strict=False)
+        raw_path = Path(unquote(parsed.path))
+        if any(path.is_symlink() for path in (raw_path, raw_path.parent, raw_path.parent.parent, raw_path.parent.parent.parent)):
+            raise ValueError
+        candidate = raw_path.resolve(strict=True)
+        info = candidate.stat()
+        if (
+            not candidate.is_file()
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+            or candidate.name != "index.html"
+            or candidate.parent.parent != root
+            or not candidate.parent.name.startswith("fixture_")
+        ):
+            raise ValueError
+        return candidate.as_uri()
+    except (OSError, ValueError, PermissionError) as exc:
+        raise PermissionError("BROWSER_FIXTURE_URL_INVALID") from exc
+
+
+def _create_browser_fixture() -> dict[str, Any]:
+    if not _SUPERVISOR_TASK_ID:
+        raise PermissionError("SUPERVISOR_TASK_REQUIRED")
+    task = _supervisor_store().get_task(_SUPERVISOR_TASK_ID)
+    scoped = task_authorization_scope(task)
+    if (
+        task is None
+        or task.get("state") != "RUNNING"
+        or scoped is None
+        or scoped[0].get("browser_fixture") is not True
+        or scoped[0].get("chrome_devtools") is not True
+    ):
+        raise PermissionError("BROWSER_FIXTURE_OUT_OF_SCOPE")
+    root = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_browser_fixture_dir()
+    fixture_id = secrets.token_hex(8)
+    directory = root / f"fixture_{fixture_id}"
+    directory.mkdir(mode=0o700)
+    TaskWorkspace._check_private_directory(directory)
+    files = {
+        "index.html": """<!doctype html>
+<html><head><meta charset=\"utf-8\"><title>Thozha Disposable DevTools Fixture</title>
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self' file:; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';\"></head>
+<body><h1>Disposable local JavaScript fixture</h1><script src=\"app.js\"></script></body></html>
+""",
+        "app.js": """function triggerFixtureError() {
+  return missingFixtureVariable.toLowerCase();
+}
+triggerFixtureError();
+""",
+    }
+    digests: dict[str, str] = {}
+    for name, content in files.items():
+        path = directory / name
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        data = content.encode("utf-8")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        digests[name] = hashlib.sha256(data).hexdigest()
+    return {
+        "fixture_id": fixture_id,
+        "page_url": (directory / "index.html").as_uri(),
+        "source_file": str(directory / "app.js"),
+        "source": files["app.js"],
+        "sha256": digests,
+    }
+
+
+def _store_computer_use_observation(app: str, pid: int, picture: dict[str, Any]) -> str:
+    observation_id = secrets.token_hex(24)
+    target = _computer_use_observation_file(observation_id)
+    record = {
+        "task_id": _SUPERVISOR_TASK_ID,
+        "app": app,
+        "pid": pid,
+        "window_id": picture.get("windowId"),
+        "window_title": picture.get("windowTitle"),
+        "display_id": picture.get("displayId"),
+        "width": picture.get("width"),
+        "height": picture.get("height"),
+        "scale": picture.get("scale"),
+        "page_url": picture.get("pageURL", ""),
+        "created_at": time.time(),
+    }
+    if (
+        not isinstance(record["window_id"], int)
+        or not isinstance(record["window_title"], str)
+        or not isinstance(record["display_id"], int)
+        or not isinstance(record["width"], int)
+        or not isinstance(record["height"], int)
+        or not isinstance(record["scale"], (int, float))
+    ):
+        raise RuntimeError("COMPUTER_USE_OBSERVATION_INCOMPLETE")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, separators=(",", ":"))
+    return observation_id
+
+
+def _store_computer_use_screenshot(data: bytes, *, phase: str) -> tuple[str, str]:
+    if phase not in {"before", "after"} or not _SUPERVISOR_TASK_ID:
+        raise PermissionError("COMPUTER_USE_EVIDENCE_SCOPE_INVALID")
+    digest = hashlib.sha256(data).hexdigest()
+    root = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_computer_use_dir()
+    evidence = root / "Evidence"
+    evidence.mkdir(mode=0o700, exist_ok=True)
+    TaskWorkspace._check_private_directory(evidence)
+    target = evidence / f"{phase}-{digest[:24]}.png"
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError:
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise PermissionError("COMPUTER_USE_EVIDENCE_COLLISION")
+    else:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    cutoff = time.time() - 30 * 24 * 60 * 60
+    artifacts: list[tuple[float, Path]] = []
+    for item in evidence.iterdir():
+        try:
+            info = item.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and item.suffix == ".png":
+                if info.st_mtime < cutoff:
+                    item.unlink()
+                else:
+                    artifacts.append((info.st_mtime, item))
+        except OSError:
+            continue
+    for _mtime, item in sorted(artifacts)[:-100]:
+        item.unlink(missing_ok=True)
+    return str(target), digest
+
+
+def _consume_computer_use_observation(observation_id: str, app: str) -> dict[str, Any]:
+    target = _computer_use_observation_file(observation_id)
+    fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        os.close(fd)
+        raise PermissionError("COMPUTER_USE_OBSERVATION_UNSAFE")
+    with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        record = json.load(handle)
+    if (
+        record.get("task_id") != _SUPERVISOR_TASK_ID
+        or record.get("app") != app
+        or not isinstance(record.get("created_at"), (int, float))
+        or time.time() - float(record["created_at"]) > 12
+    ):
+        raise PermissionError("STALE_OBSERVATION")
+    target.unlink()
+    return record
 
 
 def _finder_task_scope() -> dict[str, Any]:
@@ -500,6 +683,16 @@ def _finder_resolve_file(raw_path: Any) -> tuple[Path, dict[str, Any]]:
     return path, scope
 
 
+def _native_canonical_finder_path(path: str | Path) -> str:
+    """Map the authorized macOS /private/tmp alias to Foundation's /tmp form."""
+    value = str(path)
+    if value == "/private/tmp":
+        return "/tmp"
+    if value.startswith("/private/tmp/"):
+        return "/tmp" + value[len("/private/tmp") :]
+    return value
+
+
 def _intellij_project_directory(raw_path: Any) -> tuple[Path, dict[str, Any]]:
     task = _supervisor_store().get_task(_SUPERVISOR_TASK_ID) if _SUPERVISOR_TASK_ID else None
     scoped = task_authorization_scope(task)
@@ -508,6 +701,38 @@ def _intellij_project_directory(raw_path: Any) -> tuple[Path, dict[str, Any]]:
         raise PermissionError("INTELLIJ_PROJECT_SCOPE_REQUIRED")
     path = _finder_path(raw_path, directory=True, scope={"directories": ide.get("projects", [])})
     return path, ide
+
+
+def _intellij_inspect_project(args: dict[str, Any]) -> dict[str, Any]:
+    project, scope = _intellij_project_directory(args.get("project_dir"))
+    limit = args.get("limit", 120)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+        raise ValueError("INTELLIJ_INSPECT_LIMIT_INVALID")
+    entries = _finder_entries(
+        project,
+        max_depth=min(4, int(scope.get("max_depth", 4))),
+        max_entries=limit + 1,
+    )
+    rows = [
+        {
+            "path": path.relative_to(project).as_posix(),
+            "kind": "folder" if stat.S_ISDIR(info.st_mode) else "file",
+            "extension": path.suffix.lower(),
+            "size_bytes": info.st_size if stat.S_ISREG(info.st_mode) else None,
+        }
+        for path, info in entries[:limit]
+    ]
+    java_files = sum(
+        1 for path, info in entries if stat.S_ISREG(info.st_mode) and path.suffix.lower() == ".java"
+    )
+    return {
+        "project": project.name,
+        "items": rows,
+        "item_count": len(rows),
+        "java_file_count": java_files,
+        "truncated": len(entries) > limit,
+        "contents_read": False,
+    }
 
 
 def _run_intellij_java_diagnostics(project_dir: Path) -> dict[str, Any]:
@@ -649,7 +874,14 @@ def _write_finder_task_summary(args: dict[str, Any]) -> dict[str, Any]:
 def _verify_window_contains(app: str, expected: str, *, retries: int = 6) -> dict[str, Any]:
     last: dict[str, Any] = {}
     for attempt in range(retries):
-        last = _run_opencomputer("observe", {"app": app, "budgetMs": 5000, "limit": 800})
+        try:
+            last = _run_opencomputer(
+                "observe", {"app": app, "budgetMs": 5000, "limit": 800}
+            )
+        except RuntimeError as exc:
+            if str(exc).split(":", 1)[0] != "NO_WINDOW":
+                raise
+            last = {}
         windows = last.get("windows") if isinstance(last.get("windows"), list) else []
         if any(
             isinstance(window, dict)
@@ -660,6 +892,42 @@ def _verify_window_contains(app: str, expected: str, *, retries: int = 6) -> dic
         if attempt + 1 < retries:
             time.sleep(0.5)
     return {"verified": False, "window_title_match": False, "window_count": len(last.get("windows", []))}
+
+
+def _finder_selected_file_evidence(file_path: Path, nodes: Any) -> dict[str, Any]:
+    """Verify Finder's AX selected state for the exact revealed test file."""
+    if not isinstance(nodes, list):
+        return {"verified": False, "selected_node_count": 0}
+    name = file_path.name.casefold()
+    stem = file_path.stem.casefold()
+    selected = []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("selected") is not True:
+            continue
+        labels = [
+            node.get(key)
+            for key in ("title", "label", "value", "identifier", "description")
+        ]
+        if any(
+            isinstance(value, str)
+            and (value.casefold() == name or value.casefold() == stem)
+            for value in labels
+        ):
+            selected.append(node)
+    return {"verified": len(selected) == 1, "selected_node_count": len(selected)}
+
+
+def _verify_finder_selected_file(file_path: Path) -> dict[str, Any]:
+    observed = _run_opencomputer(
+        "observe", {"app": "com.apple.finder", "budgetMs": 5000, "limit": 1500}
+    )
+    evidence = _finder_selected_file_evidence(file_path, observed.get("nodes"))
+    windows = observed.get("windows") if isinstance(observed.get("windows"), list) else []
+    return {
+        **evidence,
+        "window_count": len(windows),
+        "file_name": file_path.name,
+    }
 
 def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool | None = None, error_code: str = "", details: dict[str, Any] | None = None) -> bool:
     task_id = _SUPERVISOR_TASK_ID
@@ -1031,6 +1299,7 @@ def tool_list():
           {"name":"desktop_status","description":"Read macOS Accessibility/Screen Recording permission status and the foreground app only when it is in the administrator allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"desktop_apps","description":"List only running applications explicitly allowed by the administrator's exact bundle-ID allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"desktop_observe","description":"Read accessible windows and structured controls only when the app is both administrator-allowlisted and named in the owner task scope. Selectors can use exact role, label, or identifier.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","maxLength":200}},"required":["app"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"computer_use_observe","description":"Observe one owner-scoped, administrator-allowlisted application window using its native Accessibility tree and a window-only screenshot. The image is returned to the task model for this explicitly requested computer-use task; unrelated windows and the full desktop are excluded. The returned short-lived observation ID is required for coordinate input.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","minLength":1,"maxLength":200}},"required":["app","windowTitle"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"get_active_app","description":"Read the frontmost Mac app and window title.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"capture_screen","description":"Capture the current screen for visual analysis; screenshot is sent to GPT-6 Luna.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
@@ -1038,7 +1307,7 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an administrator-allowlisted app explicitly named in the owner task without another prompt. A task-scoped credential-free HTTPS URL may open in Safari only when its host is within the owner-authored task scope. Clicks, text entry, key presses, app restarts, sensitive actions, and scope expansions require one exact Supervisor approval. Foreground mode shows an interruption warning and may change the active app, keyboard focus, or Space. Non-interrupting mode supports only a direct Accessibility button action in a separately allowlisted background app; it never sends global pointer or keyboard events.",
+            "description": "Launch an administrator-allowlisted app explicitly named in the owner task. For Chrome, use only the isolated task-browser alias agent-browser; never target com.google.Chrome or the personal profile. The Supervisor classifies each actual operation: exact owner-scoped public-search input and reviewed reversible operations may be automatic; sensitive actions, app restarts, and scope expansions require exact approval. Prefer exact Accessibility selectors. Foreground mode may change the active app or keyboard focus and is guarded by native user-activity checks. Non-interrupting mode supports only direct Accessibility button actions in separately allowlisted background apps; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -1052,7 +1321,7 @@ def tool_list():
                 "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "text": {"type": "string", "maxLength": 1000},
-                "key": {"type": "string", "enum": ["Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right"]},
+                "key": {"type": "string", "enum": ["Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right", "PageDown", "PageUp", "Home", "End", "F12", "cmd+alt+i", "cmd+l", "cmd+f"]},
                 "context": {"type": "string", "maxLength": 100},
                 "windowTitle": {"type": "string", "maxLength": 200},
               },
@@ -1061,12 +1330,11 @@ def tool_list():
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
           },
-          {"name":"click","description":"Click a visible coordinate. Include target label and reason; high-impact actions require phone approval.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","right","double"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["x","y","target","reason"],"additionalProperties":False}},
-          {"name":"type_text","description":"Type into the focused field. Never type passwords, one-time codes, API keys, or payment details.","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"target":{"type":"string"},"reason":{"type":"string"}},"required":["text","target","reason"],"additionalProperties":False}},
-          {"name":"press_key","description":"Press one supported key. Enter always requires phone approval.","inputSchema":{"type":"object","properties":{"key":{"type":"string","enum":["enter","tab","esc","space","delete","arrow-up","arrow-down","arrow-left","arrow-right"]},"target":{"type":"string"},"reason":{"type":"string"}},"required":["key","target","reason"],"additionalProperties":False}},
-          {"name":"scroll","description":"Scroll a bounded amount in a currently scoped app. The Supervisor applies the task's risk policy before dispatch.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":8},"target":{"type":"string"}},"required":["direction","target"],"additionalProperties":False}},
+          {"name":"computer_use_action","description":"Perform one bounded foreground action in the exact app window identified by a fresh computer_use_observe result. Supports move, click, double-click, right-click, AX scrolling and drag. Accessible element IDs, roles and labels are verified against a fresh native observation and hit target before input. Pointer input requires the target app already foreground and the native user-activity guard; the visible native Stop control pauses further actions. Drag is approval-gated. This tool never activates an app or window itself. A fresh observation is required for each action.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"observation_id":{"type":"string","pattern":"^[0-9a-f]{48}$"},"action":{"type":"string","enum":["move","click","double_click","right_click","scroll","drag"]},"x":{"type":"integer","minimum":0,"maximum":4000},"y":{"type":"integer","minimum":0,"maximum":4000},"target_id":{"type":"integer","minimum":0,"maximum":5000},"target_role":{"type":"string","maxLength":100},"target_label":{"type":"string","maxLength":200},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":8},"end_x":{"type":"integer","minimum":0,"maximum":4000},"end_y":{"type":"integer","minimum":0,"maximum":4000},"end_target_id":{"type":"integer","minimum":0,"maximum":5000},"end_target_role":{"type":"string","maxLength":100},"end_target_label":{"type":"string","maxLength":200}},"required":["app","observation_id","action","x","y","target_id","target_role","target_label"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":True,"idempotentHint":False,"openWorldHint":False}},
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
+    if MODE in {"control", "workspace"}:
+        common.append({"name":"computer_use_create_fixture","description":"Create one fixed harmless local webpage with a deliberate JavaScript ReferenceError in the private task workspace. Available only for an owner-scoped Chrome DevTools diagnosis. It writes no arbitrary model-supplied code and loads no external resources.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}})
     if MODE in {"control", "workspace"}:
         common += [
           {"name":"finder_list_directory","description":"List visible file and folder names plus basic metadata from an exact owner-authorized Finder directory. Hidden entries, symlinks, and file contents are excluded.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["directory"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
@@ -1075,9 +1343,10 @@ def tool_list():
           {"name":"finder_reveal_file","description":"Reveal one visible file from an owner-authorized directory in Finder. The native helper checks for user activity before bringing Finder forward.","inputSchema":{"type":"object","properties":{"path":{"type":"string","maxLength":1024}},"required":["path"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
           {"name":"finder_write_task_summary","description":"Create a new Markdown research summary in an owner-authorized disposable Finder folder. Existing files are never overwritten; the task records only the file name and digest.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"content":{"type":"string","maxLength":32000}},"required":["directory","content"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
           {"name":"intellij_open_project","description":"Open only a disposable project directory explicitly named in this task in the administrator-allowlisted IntelliJ IDEA. Foreground activation waits for user idle and fails safely if the user is active.","inputSchema":{"type":"object","properties":{"project_dir":{"type":"string","maxLength":1024}},"required":["project_dir"],"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}},
+          {"name":"intellij_inspect_project","description":"List a bounded, read-only project tree for an explicitly authorized IntelliJ project. Hidden entries, symlinks, hard links and file contents are excluded.","inputSchema":{"type":"object","properties":{"project_dir":{"type":"string","maxLength":1024},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["project_dir"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"intellij_diagnose_project","description":"Run a fixed, read-only Java compilation check on the explicitly authorized disposable project. No project file is written; diagnostics contain relative paths and line numbers.","inputSchema":{"type":"object","properties":{"project_dir":{"type":"string","maxLength":1024}},"required":["project_dir"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
-        common.append({"name":"open_browser_workspace","description":"Open a credential-free HTTPS URL in the task-scoped OpenComputer browser profile. Public hosts explicitly named in the owner task may open automatically; other hosts require Supervisor review. This does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
+        common.append({"name":"open_browser_workspace","description":"Open a credential-free HTTPS URL in the task-scoped OpenComputer browser profile. Public hosts explicitly named in the owner task may open automatically; other hosts require Supervisor review. A local file URL is accepted only for the exact fixed DevTools fixture generated within this owner task. This does not use the personal Chrome profile.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":2048}},"required":["url"],"additionalProperties":False}})
         common.append({
             "name": "safari_youtube_search",
             "description": "Use Apple's Safari MCP server to open an agent-owned Safari window, navigate only to YouTube, search with the exact query from this owner-authored task, and return verified results. The exact in-scope public search can run automatically; broader navigation or queries require Supervisor review. This does not list, switch, modify, or close existing Safari tabs.",
@@ -1112,8 +1381,19 @@ def tool_list():
     return common
 
 def call_tool(name,args):
+    if name in {"click", "type_text", "press_key", "scroll"}:
+        return text_result(
+            "Legacy global input is disabled. Use task-scoped computer_use_observe "
+            "and computer_use_action or a verified desktop_action instead.",
+            True,
+        )
     if not isinstance(args, dict): return text_result("Mac tool arguments must be an object.", True)
-    finder_read_tools = {"finder_list_directory", "finder_find_files", "intellij_diagnose_project"}
+    finder_read_tools = {
+        "finder_list_directory",
+        "finder_find_files",
+        "intellij_inspect_project",
+        "intellij_diagnose_project",
+    }
     if name in finder_read_tools:
         if MODE not in {"control", "workspace"}:
             return text_result("Finder and IntelliJ tools require a scoped assistant task.", True)
@@ -1125,49 +1405,93 @@ def call_tool(name,args):
         task_id = _SUPERVISOR_TASK_ID
         started = time.monotonic()
         project_name = Path(str(args.get("project_dir") or "")).name
+        is_finder = name.startswith("finder_")
+        is_inspection = name == "intellij_inspect_project"
+        start_event = (
+            "mac.finder.list_started"
+            if is_finder
+            else "mac.intellij.inspection_started"
+            if is_inspection
+            else "mac.intellij.diagnostic_started"
+        )
         _supervisor_store().record_event(
             task_id,
-            "mac.finder.list_started" if name.startswith("finder_") else "mac.intellij.diagnostic_started",
-            {"directory": Path(str(args.get("directory") or "")).name} if name.startswith("finder_") else {"project": project_name},
+            start_event,
+            {"operation": name, "directory": Path(str(args.get("directory") or "")).name}
+            if is_finder
+            else {"operation": name, "project": project_name},
         )
         try:
-            result = _finder_list_directory(args) if name == "finder_list_directory" else (
-                _finder_find_files(args) if name == "finder_find_files" else _run_intellij_java_diagnostics(_intellij_project_directory(args.get("project_dir"))[0])
-            )
-            _supervisor_store().record_event(
-                task_id,
-                "mac.finder.list_completed" if name.startswith("finder_") else "mac.intellij.diagnostic_completed",
-                {
+            if name == "finder_list_directory":
+                result = _finder_list_directory(args)
+            elif name == "finder_find_files":
+                result = _finder_find_files(args)
+            elif name == "intellij_inspect_project":
+                result = _intellij_inspect_project(args)
+            else:
+                project, _scope = _intellij_project_directory(args.get("project_dir"))
+                result = _run_intellij_java_diagnostics(project)
+            if is_finder:
+                event_type = "mac.finder.list_completed"
+                payload = {
+                    "operation": name,
                     "directory": Path(str(args.get("directory") or "")).name,
-                    "item_count": len(result.get("items", result.get("files", []))) if isinstance(result, dict) else 0,
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                } if name.startswith("finder_") else {
+                    "item_count": len(result.get("items", result.get("files", []))),
+                }
+            elif is_inspection:
+                event_type = "mac.intellij.inspection_completed"
+                payload = {
+                    "operation": name,
+                    "project": project_name,
+                    "item_count": result["item_count"],
+                    "java_file_count": result["java_file_count"],
+                    "truncated": result["truncated"],
+                    "contents_read": result["contents_read"],
+                }
+            else:
+                event_type = "mac.intellij.diagnostic_completed"
+                payload = {
+                    "operation": name,
                     "project": project_name,
                     "compiled_files": result["compiled_files"],
                     "diagnostic_count": result["diagnostic_count"],
                     "success": result["success"],
                     "diagnostics": result["diagnostics"],
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                },
-            )
+                }
+            payload["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            _supervisor_store().record_event(task_id, event_type, payload)
             return text_result(json.dumps(result, ensure_ascii=False))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
+            failed_event = (
+                "mac.finder.list_failed"
+                if is_finder
+                else "mac.intellij.inspection_failed"
+                if is_inspection
+                else "mac.intellij.diagnostic_failed"
+            )
             _supervisor_store().record_event(
                 task_id,
-                "mac.finder.list_failed" if name.startswith("finder_") else "mac.intellij.diagnostic_failed",
-                {"error_code": code, "elapsed_ms": int((time.monotonic() - started) * 1000)},
+                failed_event,
+                {
+                    "operation": name,
+                    "error_code": code,
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                },
             )
             return text_result(f"{name} failed safely ({code}).", True)
-    desktop_read_tools = {"desktop_status", "desktop_apps", "desktop_observe"}
+    desktop_read_tools = {"desktop_status", "desktop_apps", "desktop_observe", "computer_use_observe"}
     if name in desktop_read_tools:
         if MODE not in {"read", "control"}:
             return text_result("This task has no native desktop observation capability.", True)
         if name != "desktop_observe" and args:
             return text_result("This read-only desktop tool does not accept arguments.", True)
-        if name == "desktop_observe":
-            if not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", str(args.get("app") or "")) or set(args) - {"app", "pid", "windowTitle"}:
+        if name in {"desktop_observe", "computer_use_observe"}:
+            allowed_fields = {"app", "pid", "windowTitle"}
+            if not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", str(args.get("app") or "")) or set(args) - allowed_fields:
                 return text_result("Invalid app bundle identifier or observe arguments.", True)
+            if name == "computer_use_observe" and (set(args) < {"app", "windowTitle"} or not isinstance(args.get("windowTitle"), str) or not args["windowTitle"].strip()):
+                return text_result("Visual computer use requires one exact window title.", True)
             if "pid" in args and (not isinstance(args["pid"], int) or isinstance(args["pid"], bool) or args["pid"] < 1):
                 return text_result("Process ID must be a positive integer.", True)
             if "windowTitle" in args and (not isinstance(args["windowTitle"], str) or len(args["windowTitle"]) > 200):
@@ -1189,7 +1513,7 @@ def call_tool(name,args):
         app = str(args.get("app") or "")
         _record_desktop_event("started", tool=name, app=app)
         try:
-            result = _run_opencomputer({"desktop_status":"status", "desktop_apps":"apps", "desktop_observe":"observe"}[name], args)
+            result = _run_opencomputer({"desktop_status":"status", "desktop_apps":"apps", "desktop_observe":"observe", "computer_use_observe":"visual_observe"}[name], args)
             scoped = task_authorization_scope(_supervisor_store().get_task(_SUPERVISOR_TASK_ID)) if _SUPERVISOR_TASK_ID else None
             scoped_apps = set(scoped[0].get("apps", [])) if scoped else set()
             if name == "desktop_status":
@@ -1199,12 +1523,188 @@ def call_tool(name,args):
                     result["frontmostApp"] = "outside task scope"
             elif name == "desktop_apps":
                 result["apps"] = [item for item in result.get("apps", []) if item.get("bundleId") in scoped_apps]
+            if name == "computer_use_observe":
+                picture = result.get("picture") if isinstance(result, dict) else None
+                state = result.get("state") if isinstance(result, dict) else None
+                if not isinstance(picture, dict) or not isinstance(state, dict):
+                    raise RuntimeError("VISUAL_OBSERVATION_INCOMPLETE")
+                observation_id = _store_computer_use_observation(app, int(state.get("pid") or 0), picture)
+                image_data = base64.b64decode(picture["data"], validate=True)
+                screenshot_artifact, screenshot_digest = _store_computer_use_screenshot(image_data, phase="before")
+                nodes = state.get("nodes", [])
+                links = [node for node in nodes if isinstance(node, dict) and node.get("role") == "AXLink" and str(node.get("label") or "").strip()]
+                ocr_lines = picture.get("lines", []) if isinstance(picture.get("lines"), list) else []
+                ocr_text = "\n".join(str(line.get("text") or "") for line in ocr_lines if isinstance(line, dict))
+                observation_url = str(picture.get("pageURL") or "")
+                observed_text = "\n".join(
+                    str(node.get(key) or "")
+                    for node in nodes if isinstance(node, dict)
+                    for key in ("label", "title", "value", "description")
+                )
+                all_observed_text = observed_text + "\n" + ocr_text
+                console_reference_error = bool(re.search(r"ReferenceError|missingFixtureVariable", all_observed_text, re.I))
+                console_source_line = bool(re.search(r"app\.js(?::|\s+line\s+)2\b", all_observed_text, re.I))
+                details = {
+                    "observation_id_sha256": hashlib.sha256(observation_id.encode()).hexdigest(),
+                    "window_id": picture["windowId"],
+                    "window_title": picture["windowTitle"],
+                    "display_id": picture["displayId"],
+                    "pixel_width": picture["width"],
+                    "pixel_height": picture["height"],
+                    "scale": picture["scale"],
+                    "page_url": observation_url,
+                    "screenshot_sha256": screenshot_digest,
+                    "screenshot_artifact": Path(screenshot_artifact).name,
+                    "accessibility_node_count": len(nodes),
+                    "accessibility_link_count": len(links),
+                    "ocr_line_count": len(ocr_lines),
+                    "console_reference_error_observed": console_reference_error,
+                    "console_source_line_observed": console_source_line,
+                }
+                _record_desktop_event("visual_observed", tool=name, app=app, success=True, details=details)
+                content = [
+                    {"type": "text", "text": json.dumps({"observation_id": observation_id, "app": app, "pid": state.get("pid"), "window_title": picture["windowTitle"], "window_id": picture["windowId"], "display_id": picture["displayId"], "width": picture["width"], "height": picture["height"], "scale": picture["scale"], "page_url": observation_url, "screenshot_artifact": screenshot_artifact, "ocr_lines": ocr_lines, "diagnostic_evidence": {"console_reference_error_observed": console_reference_error, "console_source_line_observed": console_source_line}, "accessibility": nodes, "windows": state.get("windows", [])}, ensure_ascii=False)},
+                    {"type": "image", "mimeType": "image/png", "data": picture["data"]},
+                ]
+                return {"content": content, "isError": False}
             _record_desktop_event("completed", tool=name, app=app, success=True, details={"elapsed_ms": int(result.get("elapsedMs", 0)) if isinstance(result, dict) else 0})
             return text_result(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
             _record_desktop_event("failed", tool=name, app=app, success=False, error_code=code)
             return text_result(f"Native desktop observation failed ({code}). {exc}", True)
+    if name == "computer_use_create_fixture":
+        if args or MODE != "control":
+            return text_result("The disposable browser fixture requires a scoped assistant task and accepts no caller-supplied files.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("Consumed Supervisor approval did not match this fixture operation.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome == "DENIED":
+                return text_result(f"Browser fixture creation denied by policy: {decision.reason}", True)
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Fixture creation is missing the bound Supervisor task authorization.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED":
+                return _request_supervisor_approval(name, args)
+            else:
+                return text_result(f"Browser fixture creation was not authorized: {decision.reason}", True)
+        try:
+            fixture = _create_browser_fixture()
+            evidence = {"fixture_id": fixture["fixture_id"], "page_file": "index.html", "source_file": "app.js", "file_sha256": fixture["sha256"]}
+            _record_desktop_event("computer_use_fixture_created", tool=name, app="agent-browser", success=True, details=evidence)
+            return text_result(json.dumps(fixture, ensure_ascii=False))
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            _record_desktop_event("computer_use_fixture_failed", tool=name, app="agent-browser", success=False, error_code=code)
+            return text_result(f"Disposable browser fixture creation failed safely ({code}).", True)
+    if name == "computer_use_action":
+        base = {"app", "observation_id", "action", "x", "y", "target_id", "target_role", "target_label"}
+        action_name = args.get("action")
+        extras = {
+            "scroll": {"direction", "amount"},
+            "drag": {"end_x", "end_y", "end_target_id", "end_target_role", "end_target_label"},
+        }
+        expected = base | extras.get(action_name, set())
+        if set(args) != expected or action_name not in {"move", "click", "double_click", "right_click", "scroll", "drag"}:
+            return text_result("Computer-use action failed strict schema validation.", True)
+        coordinates = ("x", "y") + (("end_x", "end_y") if action_name == "drag" else ())
+        if any(not isinstance(args.get(key), int) or isinstance(args.get(key), bool) or not 0 <= args[key] <= 4000 for key in coordinates):
+            return text_result("Coordinates must be non-negative screenshot pixels within the bounded window size.", True)
+        targets = [("target_id", "target_role", "target_label")]
+        if action_name == "drag":
+            targets.append(("end_target_id", "end_target_role", "end_target_label"))
+        for element_id, role_key, label_key in targets:
+            if not isinstance(args.get(element_id), int) or isinstance(args.get(element_id), bool) or not 0 <= args[element_id] <= 5000:
+                return text_result("The target element ID must come from a fresh Accessibility observation.", True)
+            if not isinstance(args.get(role_key), str) or not args[role_key] or len(args[role_key]) > 100 or not isinstance(args.get(label_key), str) or len(args[label_key]) > 200:
+                return text_result("Each target needs its accessible role and label.", True)
+        if action_name == "scroll" and (args.get("direction") not in {"up", "down", "left", "right"} or not isinstance(args.get("amount"), int) or isinstance(args.get("amount"), bool) or not 1 <= args["amount"] <= 8):
+            return text_result("Scroll requires a direction and a bounded amount from one to eight.", True)
+        if _SUPERVISOR_APPROVAL_CONSUMED:
+            if not _authorize_consumed_supervisor_operation(name, args):
+                return text_result("Consumed Supervisor approval did not match this exact pointer operation; nothing was dispatched.", True)
+        else:
+            decision = _authorization_decision(name, args, stage="enforcement")
+            if decision.outcome == "DENIED":
+                return text_result(f"Computer-use action denied by policy: {decision.reason}", True)
+            if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+                if not _SUPERVISOR_AUTO_AUTHORIZED:
+                    return text_result("Computer-use action is missing the bound Supervisor task authorization.", True)
+            elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+                return _request_supervisor_approval(name, args)
+            else:
+                return text_result(f"Computer-use action was not authorized: {decision.reason}", True)
+        app = args["app"]
+        try:
+            observation = _consume_computer_use_observation(args["observation_id"], app)
+            if observation["pid"] <= 0 or ("pid" in args and args["pid"] != observation["pid"]):
+                raise PermissionError("OBSERVATION_PROCESS_MISMATCH")
+            if args["target_role"] != observation.get("target_role", args["target_role"]) or args["target_label"] != observation.get("target_label", args["target_label"]):
+                raise PermissionError("OBSERVATION_TARGET_MISMATCH")
+            if not (0 <= args["x"] < observation["width"] and 0 <= args["y"] < observation["height"]):
+                raise PermissionError("COORDINATE_OUTSIDE_OBSERVED_WINDOW")
+            if action_name == "drag" and not (0 <= args["end_x"] < observation["width"] and 0 <= args["end_y"] < observation["height"]):
+                raise PermissionError("DRAG_DESTINATION_OUTSIDE_OBSERVED_WINDOW")
+            start_details = {"action": action_name, "target_role": args["target_role"], "target_label": args["target_label"], "window_id": observation["window_id"], "window_title": observation["window_title"], "display_id": observation["display_id"], "x": args["x"], "y": args["y"], "observation_age_ms": int((time.time() - observation["created_at"]) * 1000)}
+            if action_name == "scroll":
+                start_details.update({"direction": args["direction"], "amount": args["amount"]})
+            if action_name == "drag":
+                start_details.update({"end_x": args["end_x"], "end_y": args["end_y"], "end_target_role": args["end_target_role"], "end_target_label": args["end_target_label"]})
+            if not _record_desktop_event("computer_use_action_started", tool=name, app=app, details=start_details):
+                return text_result("A Supervisor task is required for computer-use audit evidence.", True)
+            request = {
+                "app": app,
+                "pid": observation["pid"],
+                "windowId": observation["window_id"],
+                "windowTitle": observation["window_title"],
+                "displayId": observation["display_id"],
+                "width": observation["width"],
+                "height": observation["height"],
+                "scale": observation["scale"],
+                "action": args["action"],
+                "x": args["x"],
+                "y": args["y"],
+                "target_role": args["target_role"],
+                "target_label": args["target_label"],
+                "target_id": args["target_id"],
+                **({"direction": args["direction"], "amount": args["amount"]} if action_name == "scroll" else {}),
+                **({"end_x": args["end_x"], "end_y": args["end_y"], "end_target_id": args["end_target_id"], "end_target_role": args["end_target_role"], "end_target_label": args["end_target_label"]} if action_name == "drag" else {}),
+            }
+            result = _run_opencomputer("visual_action", request)
+            action = result.get("action") if isinstance(result, dict) else {}
+            target = result.get("target") if isinstance(result, dict) else {}
+            after_state = result.get("state") if isinstance(result, dict) else {}
+            picture = result.get("picture") if isinstance(result, dict) else {}
+            if not isinstance(picture, dict) or not isinstance(after_state, dict):
+                raise RuntimeError("POST_ACTION_OBSERVATION_MISSING")
+            image_data = base64.b64decode(picture["data"], validate=True)
+            screenshot_artifact, screenshot_digest = _store_computer_use_screenshot(image_data, phase="after")
+            evidence = {
+                "action": args["action"],
+                "target_role": target.get("role") if isinstance(target, dict) else args["target_role"],
+                "target_label": target.get("label") if isinstance(target, dict) else args["target_label"],
+                "window_id": observation["window_id"],
+                "window_title": observation["window_title"],
+                "display_id": observation["display_id"],
+                "screenshot_sha256": screenshot_digest,
+                "screenshot_artifact": Path(screenshot_artifact).name,
+                "accessibility_node_count": len(after_state.get("nodes", [])),
+                "foreground_active": bool((action or {}).get("foregroundActive")),
+                "user_interrupted": bool((action or {}).get("userInterrupted")),
+                "verification_required": True,
+            }
+            _record_desktop_event("computer_use_action_dispatched", tool=name, app=app, success=None, details=evidence)
+            content = [
+                {"type": "text", "text": json.dumps({"status": "dispatched_observe_to_verify", "action": args["action"], "target": target, "native_result": action, "window": {"title": observation["window_title"], "id": observation["window_id"], "display_id": observation["display_id"]}, "screenshot_artifact": screenshot_artifact, "accessibility_after": after_state.get("nodes", []), "verification_required": True}, ensure_ascii=False)},
+                {"type": "image", "mimeType": "image/png", "data": picture["data"]},
+            ]
+            return {"content": content, "isError": False}
+        except Exception as exc:
+            code = str(exc).split(":", 1)[0]
+            _record_desktop_event("computer_use_action_failed", tool=name, app=app, success=False, error_code=code)
+            return text_result(f"Computer-use action stopped safely ({code}); no success is claimed. {str(exc)[:220]}", True)
     read_only_tools = {"get_disk_usage", "get_system_info", "get_active_app", "capture_screen"}
     if name in read_only_tools:
         if MODE not in {"basic", "mac_read", "read", "control", "workspace"}:
@@ -1354,6 +1854,12 @@ def call_tool(name,args):
             )
             return text_result(f"Safari search failed safely ({code}); no results are claimed. {detail}", True)
     if name == "safari_public_research":
+        from openjarvis.security.authorization_policy import normalize_public_research_query
+
+        normalized_query = normalize_public_research_query(args.get("query"))
+        if normalized_query is None:
+            return text_result("Public research query is invalid.", True)
+        args = {**args, "query": normalized_query}
         validation_error = _safari_public_research_validation_error(args)
         if validation_error:
             return text_result(validation_error, True)
@@ -1477,8 +1983,11 @@ def call_tool(name,args):
                     "finder_file",
                     {
                         "mode": "open",
-                        "path": str(file_path),
-                        "authorizedRoots": _finder_task_scope().get("directories", []),
+                        "path": _native_canonical_finder_path(file_path),
+                        "authorizedRoots": [
+                            _native_canonical_finder_path(root)
+                            for root in _finder_task_scope().get("directories", [])
+                        ],
                     },
                 )
                 default_app = str(opened.get("app") or "")
@@ -1505,20 +2014,30 @@ def call_tool(name,args):
                     "finder_file",
                     {
                         "mode": "reveal",
-                        "path": str(file_path),
-                        "authorizedRoots": _finder_task_scope().get("directories", []),
+                        "path": _native_canonical_finder_path(file_path),
+                        "authorizedRoots": [
+                            _native_canonical_finder_path(root)
+                            for root in _finder_task_scope().get("directories", [])
+                        ],
                     },
                 )
                 window_check = _verify_window_contains("com.apple.finder", file_path.parent.name)
+                selection = _verify_finder_selected_file(file_path)
                 result = {
                     "revealed": opened.get("opened") is True,
-                    "verified": opened.get("foregroundActive") is True and window_check["verified"],
+                    "verified": (
+                        opened.get("foregroundActive") is True
+                        and window_check["verified"]
+                        and selection["verified"]
+                    ),
                     "file_name": file_path.name,
                     "foreground_changed": opened.get("foregroundChanged"),
                     "user_interrupted": opened.get("userInterrupted") is True,
+                    "selection_verified": selection["verified"],
+                    "selected_node_count": selection["selected_node_count"],
                 }
                 if not result["verified"]:
-                    raise RuntimeError("FINDER_REVEAL_UNVERIFIED")
+                    raise RuntimeError("FINDER_SELECTION_UNVERIFIED")
                 supervisor_store.record_event(
                     task_id,
                     "mac.finder.reveal_completed",
@@ -1531,17 +2050,47 @@ def call_tool(name,args):
                     "open_project",
                     {"app": "com.jetbrains.intellij", "url": project.as_uri()},
                 )
-                window_check = _verify_window_contains("com.jetbrains.intellij", project.name)
+                window_check = _verify_window_contains(
+                    "com.jetbrains.intellij", project.name, retries=20
+                )
                 result = {
                     "opened": opened.get("opened") is True,
                     "verified": opened.get("foregroundActive") is True and window_check["verified"],
                     "project": project.name,
                     "foreground_changed": opened.get("foregroundChanged"),
+                    "foreground_active": opened.get("foregroundActive") is True,
                     "user_interrupted": opened.get("userInterrupted") is True,
+                    "window_title_match": window_check["window_title_match"],
+                    "window_count": window_check["window_count"],
                 }
                 if not result["verified"]:
+                    supervisor_store.record_event(
+                        task_id,
+                        "mac.intellij.project_open_verification_failed",
+                        {
+                            key: result[key]
+                            for key in (
+                                "project",
+                                "foreground_changed",
+                                "foreground_active",
+                                "user_interrupted",
+                                "window_title_match",
+                                "window_count",
+                            )
+                        },
+                    )
                     raise RuntimeError("INTELLIJ_PROJECT_WINDOW_UNVERIFIED")
-                supervisor_store.record_event(task_id, "mac.intellij.project_opened", {"project": project.name, "foreground_changed": opened.get("foregroundChanged")})
+                supervisor_store.record_event(
+                    task_id,
+                    "mac.intellij.project_opened",
+                    {
+                        "project": project.name,
+                        "foreground_changed": opened.get("foregroundChanged"),
+                        "foreground_active": opened.get("foregroundActive") is True,
+                        "window_title_match": window_check["window_title_match"],
+                        "window_count": window_check["window_count"],
+                    },
+                )
                 return text_result(json.dumps(result, ensure_ascii=False))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
@@ -1588,6 +2137,7 @@ def call_tool(name,args):
         event_scope = {
             "approval_id": _SUPERVISOR_APPROVAL_ID,
             "action": action,
+            "key": args.get("key", "") if action == "press_key" else "",
             "interaction_mode": interaction_mode,
             "window_title": args.get("windowTitle", ""),
         }
@@ -1596,6 +2146,20 @@ def call_tool(name,args):
         try:
             result = _run_opencomputer("action", args)
             verified = bool(result.get("verified"))
+            public_search = None
+            if _SUPERVISOR_TASK_ID and app == "agent-browser":
+                task_record = _supervisor_store().get_task(_SUPERVISOR_TASK_ID)
+                scoped = task_authorization_scope(task_record)
+                public_search = scoped[0].get("public_search") if scoped else None
+            if isinstance(public_search, dict):
+                query = public_search.get("query")
+                query_digest = hashlib.sha256(query.encode("utf-8")).hexdigest() if isinstance(query, str) else ""
+                if action == "type_text" and args.get("text") == query:
+                    event_scope.update({"public_search_phase": "query_input", "public_search_query_sha256": query_digest, "query_exact": True})
+                elif action == "press_key" and args.get("key") == "Return" and isinstance(args.get("precondition"), dict) and args["precondition"].get("valueContains") == query:
+                    event_scope.update({"public_search_phase": "query_submit", "public_search_query_sha256": query_digest, "query_exact": True})
+                if event_scope.get("public_search_phase"):
+                    event_scope["query_verified"] = verified
             if interaction_mode == "non_interrupting":
                 verified = verified and bool(result.get("nonInterruptingVerified"))
             event_scope.update({"verified": verified, "frontmost_unchanged": result.get("frontmostUnchanged"), "keyboard_focus_unchanged": result.get("keyboardFocusUnchanged"), "keyboard_focus_verified": result.get("keyboardFocusVerified", False), "foreground_changed": result.get("foregroundChanged"), "foreground_reopened": result.get("foregroundReopened", False), "foreground_restarted": result.get("restarted", False), "foreground_active_after": result.get("foregroundActiveAfter"), "user_interrupted": result.get("foregroundUserInterrupted", result.get("userInterrupted", False)), "space_state_verified": result.get("spaceStateVerified", False), "input_channel": result.get("inputChannel")})
@@ -1622,35 +2186,10 @@ def call_tool(name,args):
             return _request_supervisor_approval(name,args)
         else:
             return text_result(f"Mac operation denied by policy: {decision.reason}", True)
-    target=str(args.get("target") or "visible control"); reason=str(args.get("reason") or "")
-    sensitive=bool(SENSITIVE.search(" ".join((name,target,reason,str(args.get("text") or "")))))
-    if name=="press_key" and args.get("key")=="enter": sensitive=True
-    if sensitive and not ask_sensitive(f"Confirm {name} on {target}: {reason}",{"tool":name,"target":target,"reason":reason}):
-        return text_result("Action denied or confirmation expired; nothing was changed.",True)
-    if name=="click":
-        x,y=int(args["x"]),int(args["y"])
-        fd,path=tempfile.mkstemp(suffix=".png"); os.close(fd)
-        try:
-            sc=run(["/usr/sbin/screencapture","-x",path],20)
-            if sc.returncode or not Path(path).exists(): return text_result("Screen capture failed; grant Screen Recording permission.",True)
-            h=Path(path).read_bytes()[:24]; w,hgt=struct.unpack(">II",h[16:24])
-            if x>=w or y>=hgt: return text_result(f"Coordinate outside screen {w}x{hgt}.",True)
-        finally: Path(path).unlink(missing_ok=True)
-        button=args.get("button","left"); cmd={"left":f"c:{x},{y}","right":f"rc:{x},{y}","double":f"dc:{x},{y}"}[button]
-        r=run([CLICLICK,cmd],8)
-    elif name=="type_text":
-        value=str(args.get("text") or "")
-        if not value or len(value)>2000 or "\x00" in value: return text_result("Text is invalid or too long.",True)
-        r=run([CLICLICK,"t:"+value],20)
-    elif name=="press_key":
-        key=str(args.get("key") or ""); r=run([CLICLICK,"kp:"+key],8)
-    elif name=="scroll":
-        direction=str(args.get("direction") or "down"); amount=max(1,min(8,int(args.get("amount") or 3)))
-        scroll={"up":"scru","down":"scrd","left":"scrl","right":"scrr"}[direction]
-        r=run([CLICLICK,f"{scroll}:{amount}"],8)
-    elif name=="open_app":
+    if name=="open_app":
         app=_safe_application(args)
         if not app or len(app)>120: return text_result("Invalid application name.",True)
+        target = app
         _open_app_audit(
             "execution_attempt", application=app,
             claim_outcome="claimed", execution_attempted=True,
@@ -1684,13 +2223,18 @@ def call_tool(name,args):
 
         url = str(args.get("url") or "about:blank")
         parsed = urlsplit(url)
-        if (
+        if parsed.scheme == "file":
+            try:
+                url = _scoped_browser_fixture_url(url)
+            except PermissionError:
+                return text_result("Local browser navigation is limited to the generated task-owned DevTools fixture.", True)
+        elif (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
         ):
-            return text_result("Only credential-free http(s) URLs or about:blank are allowed.", True)
+            return text_result("Only credential-free HTTP(S) URLs or the task-owned local fixture are allowed.", True)
         if not _SUPERVISOR_TASK_ID:
             return text_result("A Supervisor task is required for a task-scoped browser profile.", True)
         workspace = TaskWorkspace(_SUPERVISOR_TASK_ID)

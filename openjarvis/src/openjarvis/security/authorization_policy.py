@@ -14,7 +14,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 _OWNER = re.compile(r"device:([0-9a-f]{32})\Z")
 _YOUTUBE_PATTERNS = (
@@ -24,6 +24,7 @@ _YOUTUBE_PATTERNS = (
     re.compile(r"\bsearch\s+for\s+(.+)", re.IGNORECASE),
 )
 _APP_ALIASES = {
+    "chrome": "agent-browser",
     "safari": "com.apple.Safari",
     "finder": "com.apple.finder",
     "calculator": "com.apple.calculator",
@@ -110,8 +111,10 @@ def _finder_scope_directories(objective: str) -> list[str]:
         r"`(/[^`]+)`",
         r'"(/[^"\n]+)"',
         r"'(/[^'\n]+)'",
+        # Unquoted paths must not absorb the prose after a sentence boundary.
+        # Paths containing spaces remain supported when quoted/backticked above.
         r"(?<![A-Za-z0-9])(/(?:private/tmp|tmp|Users/[A-Za-z0-9._-]+)"
-        r"(?:/[A-Za-z0-9._ -]+)*)",
+        r"(?:/[A-Za-z0-9._-]+)*)",
     )
     for pattern in patterns:
         raw_paths.extend(re.findall(pattern, objective))
@@ -215,6 +218,17 @@ def _extract_public_research_query(objective: str) -> str | None:
     return None
 
 
+def normalize_public_research_query(value: Any) -> str | None:
+    """Remove a trailing Safari tool hint without broadening the research topic."""
+    if not isinstance(value, str):
+        return None
+    normalized = " ".join(value.split())
+    normalized = re.sub(
+        r"\s+(?:in|using|with)\s+Safari\s*$", "", normalized, flags=re.I
+    )
+    return normalized or None
+
+
 def derive_task_authorization_scope(
     objective: str, *, owner_actor: str | None, source: str
 ) -> tuple[dict[str, Any], str] | None:
@@ -264,6 +278,21 @@ def derive_task_authorization_scope(
         "objective_digest": hashlib.sha256(objective.encode("utf-8")).hexdigest(),
         "apps": apps,
     }
+    if re.search(r"\b(?:computer[ -]use|see (?:the )?screen|observe (?:the )?screen|screenshot|visual(?:ly)? inspect)\b", objective, re.I):
+        scope["computer_use_visual"] = True
+    if re.search(
+        r"\bChrome\s+DevTools\b.{0,100}\b(?:investigat|inspect|debug|error|console)\b|"
+        r"\b(?:investigat|inspect|debug)\b.{0,100}\bChrome\s+DevTools\b",
+        objective,
+        re.I,
+    ):
+        scope["chrome_devtools"] = True
+    if (
+        scope.get("chrome_devtools") is True
+        and re.search(r"\b(?:disposable|local)\s+(?:webpage|web\s+page|page|website)\b", objective, re.I)
+        and re.search(r"\bJavaScript\s+error\b", objective, re.I)
+    ):
+        scope["browser_fixture"] = True
     directories = _finder_scope_directories(objective)
     filesystem_operations: set[str] = set()
     if re.search(
@@ -362,6 +391,21 @@ def derive_task_authorization_scope(
             "operations": ["navigate", "search", "read", "screenshot"],
             "query": query,
         }
+    if "agent-browser" in apps:
+        search_match = re.search(
+            r"\bsearch\s+(?:Google|the web|online)\s+for\s+(.+?)"
+            r"(?=\s+(?:and\s+(?:show|open|inspect|read|explain)|then\b)|[,;.!?\n]|$)",
+            objective,
+            re.I,
+        )
+        if search_match:
+            search_query = search_match.group(1).strip(' \t\r\n,;.!?"')
+            if 1 <= len(search_query) <= 180 and re.search(r"[A-Za-z0-9]", search_query):
+                scope["public_search"] = {
+                    "domain": "www.google.com",
+                    "query": search_query,
+                    "operations": ["navigate", "search", "read", "scroll", "screenshot"],
+                }
     research_query = _extract_public_research_query(objective)
     if research_query and "com.apple.Safari" in scope["apps"]:
         source_limit = 3
@@ -413,6 +457,9 @@ def derive_task_authorization_scope(
     if query:
         mentioned_domains.add("www.youtube.com")
         mentioned_domains.add("youtube.com")
+    public_search = scope.get("public_search")
+    if isinstance(public_search, dict) and public_search.get("domain") == "www.google.com":
+        mentioned_domains.update({"www.google.com", "google.com"})
     if mentioned_domains:
         scope["public_domains"] = sorted(mentioned_domains)
     digest = hashlib.sha256(_canonical(scope).encode("utf-8")).hexdigest()
@@ -534,6 +581,70 @@ def classify_mac_operation(
             "read-only Accessibility inspection of a task-scoped app",
             scope_id,
         )
+    if tool == "computer_use_observe":
+        if (
+            set(arguments) - {"app", "pid", "windowTitle"}
+            or not isinstance(app, str)
+            or app not in allowlisted_apps
+            or app not in scope.get("apps", [])
+            or not isinstance(arguments.get("windowTitle"), str)
+            or not arguments["windowTitle"].strip()
+            or len(arguments["windowTitle"]) > 200
+        ):
+            return PolicyDecision("DENIED", "visual observation requires one exact scoped allowlisted app window", scope_id)
+        if scope.get("computer_use_visual") is not True:
+            return PolicyDecision("APPROVAL_REQUIRED", "sending this window's visual content to the task model was not explicitly requested", scope_id)
+        return PolicyDecision("ALLOWED_AUTOMATICALLY", "window-only visual observation explicitly requested for this scoped app", scope_id)
+    if tool == "computer_use_create_fixture":
+        if (
+            arguments
+            or "agent-browser" not in allowlisted_apps
+            or "agent-browser" not in scope.get("apps", [])
+            or scope.get("browser_fixture") is not True
+            or scope.get("chrome_devtools") is not True
+        ):
+            return PolicyDecision("DENIED", "disposable browser fixtures require the exact owner-scoped Chrome DevTools test request", scope_id)
+        return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "creates only a fixed, local, task-owned JavaScript diagnostic fixture", scope_id)
+    if tool == "computer_use_action":
+        action = arguments.get("action")
+        base = {"app", "observation_id", "action", "x", "y", "target_id", "target_role", "target_label"}
+        extras = {"scroll": {"direction", "amount"}, "drag": {"end_x", "end_y", "end_target_id", "end_target_role", "end_target_label"}}
+        expected = base | extras.get(action, set())
+        coordinate_keys = ("x", "y") + (("end_x", "end_y") if action == "drag" else ())
+        ids = ("target_id", "end_target_id") if action == "drag" else ("target_id",)
+        strings = ("target_role", "target_label", "end_target_role", "end_target_label") if action == "drag" else ("target_role", "target_label")
+        if (
+            set(arguments) != expected
+            or action not in {"move", "click", "double_click", "right_click", "scroll", "drag"}
+            or not isinstance(app, str)
+            or app not in allowlisted_apps
+            or app not in scope.get("apps", [])
+            or not re.fullmatch(r"[0-9a-f]{48}", str(arguments.get("observation_id") or ""))
+            or any(not isinstance(arguments.get(key), int) or isinstance(arguments.get(key), bool) or not 0 <= arguments[key] <= 4000 for key in coordinate_keys)
+            or any(not isinstance(arguments.get(key), int) or isinstance(arguments.get(key), bool) or not 0 <= arguments[key] <= 5000 for key in ids)
+            or any(not isinstance(arguments.get(key), str) or len(arguments[key]) > (100 if key.endswith("role") else 200) for key in strings)
+            or (action == "scroll" and (arguments.get("direction") not in {"up", "down", "left", "right"} or not isinstance(arguments.get("amount"), int) or isinstance(arguments.get("amount"), bool) or not 1 <= arguments["amount"] <= 8))
+        ):
+            return PolicyDecision("DENIED", "computer-use pointer action failed exact schema or app-scope validation", scope_id)
+        if scope.get("computer_use_visual") is not True:
+            return PolicyDecision("APPROVAL_REQUIRED", "foreground pointer interaction was not explicitly included in the owner task", scope_id)
+        if action in {"move", "scroll"}:
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "pointer movement is bounded to a fresh task-scoped app window", scope_id)
+        public_search = scope.get("public_search")
+        target_label = arguments["target_label"].strip()
+        safe_search_field = arguments["target_role"] in {"AXSearchField", "AXTextField"} and re.search(r"search|address|omnibox", target_label, re.I)
+        safe_search_button = arguments["target_role"] == "AXButton" and target_label.casefold() in {"search", "google search", "back", "forward", "reload"}
+        if (
+            scope.get("computer_use_visual") is True
+            and isinstance(public_search, dict)
+            and app == "agent-browser"
+            and action == "click"
+            and (safe_search_field or safe_search_button)
+        ):
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "click is bound to a native-verified public-search or navigation control in the isolated task browser", scope_id)
+        if action == "drag":
+            return PolicyDecision("APPROVAL_REQUIRED", "drag-and-drop can change application data and needs exact owner approval", scope_id)
+        return PolicyDecision("APPROVAL_REQUIRED", "coordinate clicks require approval because the specific UI target may have consequential behavior", scope_id)
     if tool == "safari_youtube_search":
         if set(arguments) != {"app", "query"}:
             return PolicyDecision(
@@ -589,9 +700,11 @@ def classify_mac_operation(
                 "public research was not authorized in this owner task",
                 scope_id,
             )
-        if arguments.get("query") != research.get("query") or arguments.get(
-            "source_limit"
-        ) != research.get("source_limit"):
+        if (
+            normalize_public_research_query(arguments.get("query"))
+            != research.get("query")
+            or arguments.get("source_limit") != research.get("source_limit")
+        ):
             return PolicyDecision(
                 "APPROVAL_REQUIRED",
                 "research query or source limit expands beyond task scope",
@@ -618,6 +731,32 @@ def classify_mac_operation(
             parsed = urlsplit(raw_url) if isinstance(raw_url, str) else None
         except ValueError:
             parsed = None
+        if parsed is not None and parsed.scheme == "file":
+            from openjarvis.tasks.task_workspace import TaskWorkspace
+
+            try:
+                fixture_root_raw = TaskWorkspace(str(task.get("id") or "")).browser_fixture_dir()
+                raw_path = Path(unquote(parsed.path))
+                if any(path.is_symlink() for path in (fixture_root_raw, fixture_root_raw.parent, fixture_root_raw.parent.parent, fixture_root_raw.parent.parent.parent, raw_path, raw_path.parent, raw_path.parent.parent, raw_path.parent.parent.parent)):
+                    raise ValueError("symlinked fixture path")
+                fixture_root = fixture_root_raw.resolve(strict=False)
+                local_path = raw_path.resolve(strict=True)
+                local_info = local_path.stat()
+                allowed_fixture = (
+                    scope.get("browser_fixture") is True
+                    and local_info.st_uid == os.getuid()
+                    and stat.S_ISREG(local_info.st_mode)
+                    and local_info.st_nlink == 1
+                    and stat.S_IMODE(local_info.st_mode) == 0o600
+                    and local_path.parent.parent == fixture_root.resolve(strict=False)
+                    and local_path.name == "index.html"
+                    and local_path.is_file()
+                )
+            except (OSError, RuntimeError, ValueError):
+                allowed_fixture = False
+            if not allowed_fixture:
+                return PolicyDecision("DENIED", "local navigation is limited to the generated task-owned fixture", scope_id)
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "navigation stays on the task-owned disposable local fixture", scope_id)
         if (
             parsed is None
             or parsed.scheme != "https"
@@ -708,17 +847,34 @@ def classify_mac_operation(
             "single-file Finder action within the owner-authorized folder",
             scope_id,
         )
-    if tool in {"intellij_open_project", "intellij_diagnose_project"}:
+    if tool in {
+        "intellij_open_project",
+        "intellij_inspect_project",
+        "intellij_diagnose_project",
+    }:
         ide = scope.get("intellij")
         operation = (
             "open_project" if tool == "intellij_open_project" else "diagnose_java"
         )
-        if set(arguments) != {"project_dir"} or not isinstance(
-            arguments.get("project_dir"), str
+        if tool == "intellij_inspect_project":
+            operation = "inspect_project"
+        allowed_keys = (
+            {"project_dir", "limit"}
+            if tool == "intellij_inspect_project"
+            else {"project_dir"}
+        )
+        if (
+            set(arguments) - allowed_keys
+            or "project_dir" not in arguments
+            or not isinstance(arguments.get("project_dir"), str)
         ):
             return PolicyDecision(
                 "DENIED", "IntelliJ tools accept only one project directory", scope_id
             )
+        if tool == "intellij_inspect_project":
+            limit = arguments.get("limit", 120)
+            if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+                return PolicyDecision("DENIED", "IntelliJ inspection limit is outside bounds", scope_id)
         if "com.jetbrains.intellij" not in allowlisted_apps:
             return PolicyDecision(
                 "DENIED",
@@ -738,9 +894,9 @@ def classify_mac_operation(
                 scope_id,
             )
         outcome = (
-            "ALLOWED_AUTOMATICALLY"
-            if operation == "open_project"
-            else "ALLOWED_WITH_TASK_SCOPE"
+            "ALLOWED_WITH_TASK_SCOPE"
+            if operation == "diagnose_java"
+            else "ALLOWED_AUTOMATICALLY"
         )
         return PolicyDecision(
             outcome,
@@ -835,6 +991,47 @@ def classify_mac_operation(
             "launch of an allowlisted app named in the owner task",
             scope_id,
         )
+    if tool == "desktop_action" and arguments.get("action") in {"click", "type_text", "press_key"}:
+        from openjarvis.mac_desktop_mcp import _desktop_action_validation_error
+
+        if _desktop_action_validation_error(arguments):
+            return PolicyDecision("DENIED", "desktop action arguments failed strict target validation", scope_id)
+        if app not in allowlisted_apps or app not in scope.get("apps", []):
+            return PolicyDecision("APPROVAL_REQUIRED", "the target app is outside the owner task scope", scope_id)
+        browser = scope.get("public_search")
+        selector = arguments.get("selector") if isinstance(arguments.get("selector"), dict) else {}
+        precondition = arguments.get("precondition") if isinstance(arguments.get("precondition"), dict) else {}
+        action = arguments.get("action")
+        if isinstance(browser, dict) and app == "agent-browser" and browser.get("query"):
+            search_target = (
+                selector.get("field") == "role"
+                and selector.get("value") in {"AXSearchField", "AXTextField"}
+            ) or (
+                selector.get("field") == "label"
+                and bool(re.search(r"search|address", str(selector.get("value")), re.I))
+            )
+            if action == "type_text" and search_target and arguments.get("text") == browser.get("query"):
+                return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "exact owner-requested public search text is entered only into the unique accessible search field", scope_id)
+            if action == "press_key" and search_target and arguments.get("key") == "Return" and precondition.get("valueContains") == browser.get("query"):
+                return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "Return submits only the exact owner-requested public search query", scope_id)
+            if action == "click" and selector.get("field") == "label" and str(selector.get("value", "")).strip().lower() in {"search", "google search"}:
+                return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "click is limited to the visible public-search button", scope_id)
+        if (
+            action == "press_key"
+            and app == "agent-browser"
+            and scope.get("chrome_devtools") is True
+            and arguments.get("key") in {"cmd+alt+i", "F12"}
+        ):
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "the owner explicitly requested opening Chrome DevTools for this task", scope_id)
+        if (
+            action == "click"
+            and app == "agent-browser"
+            and scope.get("chrome_devtools") is True
+            and selector.get("field") == "label"
+            and str(selector.get("value", "")).strip().casefold() in {"console", "developer tools"}
+        ):
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "the click only selects the requested DevTools Console pane", scope_id)
+        return PolicyDecision("APPROVAL_REQUIRED", "the app action is not a bounded public search operation", scope_id)
     if tool in {
         "click",
         "type_text",

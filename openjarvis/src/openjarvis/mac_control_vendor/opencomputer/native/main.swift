@@ -90,9 +90,9 @@ final class Computer {
     }
     static let version = "0.5.0"
     // Methods that change an app. Read-only access refuses them before anything is resolved.
-    static let acting: Set<String> = ["click","clickPoint","setValue","performAction","pressKey","typeText","scroll"]
+    static let acting: Set<String> = ["click","clickPoint","mouseMove","mouseClickPoint","mouseDragPoints","setValue","performAction","pressKey","typeText","scroll"]
     // What bundle:click allows: pressing and scrolling, never text, values, keys, or links.
-    static let clicking: Set<String> = ["click","clickPoint","performAction","scroll"]
+    static let clicking: Set<String> = ["click","clickPoint","mouseMove","mouseClickPoint","mouseDragPoints","performAction","scroll"]
     static func listed(_ full: Set<String>, _ read: Set<String>, _ click: Set<String>) -> [String] { full.sorted() + click.sorted().map { $0 + ":click" } + read.sorted().map { $0 + ":read" } }
     // "*" never lets the agent act in the app it runs in, keeping its process out of its own targets.
     // prompts or type into its own chat. Listing that app by name allows it.
@@ -423,6 +423,10 @@ final class Computer {
         } else if let id = request["windowId"] as? UInt32 {
             guard let selected = windows.first(where: { $0.windowID == id }) else { try fail("INVALID_WINDOW", "windowId must belong to the allowed app.") }
             window = selected
+        } else if let title = request["windowTitle"] as? String, !title.isEmpty {
+            let matches = windows.filter { ($0.title ?? "") == title }
+            guard matches.count == 1, let selected = matches.first else { try fail("WINDOW_SELECTION_REQUIRED", "The exact window title did not identify one authorized app window.") }
+            window = selected
         } else {
             // Apps keep invisible utility windows around; one visible window needs no selection.
             let visible = windows.filter { $0.isOnScreen }
@@ -469,7 +473,8 @@ final class Computer {
             capture.page = page; capture.url = pageURL(page)
         }
         captures[app.processIdentifier] = capture
-        let result: [String:Any] = ["mimeType": "image/png", "data": png.base64EncodedString(), "width": cgImage.width, "height": cgImage.height, "scale": scale, "windowId": window.windowID, "app": app.bundleIdentifier ?? ""]
+        let displayID = NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let result: [String:Any] = ["mimeType": "image/png", "data": png.base64EncodedString(), "width": cgImage.width, "height": cgImage.height, "scale": scale, "windowId": window.windowID, "windowTitle": window.title ?? "", "displayId": displayID.map(Int.init) ?? 0, "pageURL": redactURL(capture.url) ?? "", "app": app.bundleIdentifier ?? ""]
         return result.merging(extra) { a, _ in a }
     }
     // OCR text and element marks for a captured picture; crop is the captured rectangle in
@@ -541,6 +546,10 @@ final class Computer {
         if let id = (request["windowId"] as? NSNumber)?.uint32Value {
             guard let selected = windows.first(where: { $0.id == id }) else { try fail("INVALID_WINDOW", "windowId must belong to the allowed app.") }
             window = selected
+        } else if let title = request["windowTitle"] as? String, !title.isEmpty {
+            let matches = windows.filter { $0.title == title }
+            guard matches.count == 1, let selected = matches.first else { try fail("WINDOW_SELECTION_REQUIRED", "The exact window title did not identify one authorized app window.") }
+            window = selected
         } else {
             let visible = windows.filter { $0.onScreen && $0.bounds.height > 40 }
             let candidates = visible.isEmpty ? windows : visible
@@ -585,7 +594,8 @@ final class Computer {
             capture.page = page; capture.url = pageURL(page)
         }
         captures[app.processIdentifier] = capture
-        let result: [String:Any] = ["mimeType": "image/png", "data": png.base64EncodedString(), "width": width, "height": height, "scale": scale, "windowId": window.id, "app": app.bundleIdentifier ?? "", "captureTool": "screencapture"]
+        let displayID = NSScreen.screens.first(where: { $0.frame.intersects(window.bounds) })?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let result: [String:Any] = ["mimeType": "image/png", "data": png.base64EncodedString(), "width": width, "height": height, "scale": scale, "windowId": window.id, "windowTitle": window.title, "displayId": displayID.map(Int.init) ?? 0, "pageURL": redactURL(capture.url) ?? "", "app": app.bundleIdentifier ?? "", "captureTool": "screencapture"]
         return result.merging(extra) { a, _ in a }
     }
     // Screenshot pixel -> the element this app has there. The hit test is scoped to the
@@ -769,7 +779,55 @@ final class Computer {
         }
         if bundle == AgentBrowser.name {
             try overlay.ensureNotPaused(AgentBrowser.running())
-            return try await openAgentBrowser(request)
+            if !foregroundAuthorized { return try await openAgentBrowser(request) }
+            var app = AgentBrowser.running()
+            if app == nil {
+                overlay.prepareForeground(
+                    appName: "Chrome — Thozha task profile",
+                    action: "Foreground warning: open the isolated browser. Stop to cancel."
+                )
+            } else if let app {
+                overlay.track(app,action:"Foreground warning: use the isolated browser. Stop to cancel.")
+            }
+            try overlay.ensureNotPaused(app)
+            let before = try await waitForForegroundIdle(bundle:AgentBrowser.bundle,targetPid:app?.processIdentifier)
+            try overlay.ensureNotPaused(app)
+            if app == nil {
+                app = try await AgentBrowser.launch(nil,foreground:false)
+                if let launched = app { await AgentBrowser.waitForWindow(launched) }
+            }
+            guard let targetApp = app else { try fail("APP_NOT_RUNNING", "The isolated task browser did not start.") }
+            try overlay.ensureNotPaused(targetApp)
+            if !targetApp.isActive {
+                let ready = interaction.assessForegroundActivation()
+                guard ready.canProceed else {
+                    focus.cancel()
+                    var details = ready.json
+                    details["dispatched"] = false
+                    throw Failure(code:"USER_BUSY", message:ready.message + " Nothing was activated.", details:details)
+                }
+                guard targetApp.activate(options:[.activateAllWindows]) else {
+                    focus.cancel()
+                    try fail("FOREGROUND_ACTIVATION_DENIED", "macOS did not allow the isolated task browser to become foreground.")
+                }
+            }
+            focus.expect(targetApp.processIdentifier)
+            await AgentBrowser.waitForWindow(targetApp)
+            let deadline = Date().addingTimeInterval(3)
+            while !targetApp.isActive && Date() < deadline && !focus.wasInterrupted() {
+                try? await Task.sleep(nanoseconds:50_000_000)
+            }
+            if focus.wasInterrupted() || !targetApp.isActive {
+                focus.cancel()
+                try fail(focus.wasInterrupted() ? "USER_INTERRUPTED" : "FOREGROUND_ACTIVATION_TIMEOUT", "The isolated task browser did not become foreground safely.")
+            }
+            let outcome = await focus.finish(settleMs:100)
+            let after = focus.captureCurrent()
+            guard !outcome.interrupted, after.pid == targetApp.processIdentifier else {
+                try fail("USER_INTERRUPTED", "Foreground changed during browser activation; no UI action was dispatched.")
+            }
+            overlay.track(targetApp,action:"Foreground computer use is active. Stop to take over.")
+            return ["opened":true,"app":AgentBrowser.name,"pid":targetApp.processIdentifier,"foregroundActive":true,"foregroundChanged":before.pid != after.pid,"keyboardFocusVerified":before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured,"keyboardFocusUnchanged":before.accessibilityIdentityCaptured && after.accessibilityIdentityCaptured ? before.sameFocus(as:after) : NSNull(),"userInterrupted":outcome.interrupted,"spaceStateVerified":false,"profile":AgentBrowser.profile,"elapsedMs":Int(Date().timeIntervalSince(started)*1000)]
         }
         var runningTarget = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundle && !$0.isTerminated })
         var restartedExisting = false
@@ -1139,7 +1197,7 @@ final class Computer {
         case "revealFile": return try await revealFile(request)
         default: break
         }
-        guard ["observe", "screenshot", "readText", "settle", "checkInteraction", "click", "clickPoint", "setValue", "performAction", "pressKey", "typeText", "scroll"].contains(method) else { try fail("UNKNOWN_METHOD", method) }
+        guard ["observe", "screenshot", "readText", "settle", "checkInteraction", "identifyPoint", "click", "clickPoint", "mouseMove", "mouseClickPoint", "mouseDragPoints", "setValue", "performAction", "pressKey", "typeText", "scroll"].contains(method) else { try fail("UNKNOWN_METHOD", method) }
         let app = try target(request)
         let pid = app.processIdentifier
         let nonInterrupting = request["nonInterrupting"] as? Bool == true
@@ -1156,10 +1214,10 @@ final class Computer {
         if method == "observe" { return try await observe(app,request) }
         if method == "readText" { return try readText(app,request) }
         if method == "settle" { return await settle(app,request) }
-        let elementOptional = ["checkInteraction","pressKey","clickPoint"].contains(method)
+        let elementOptional = ["checkInteraction","pressKey","clickPoint","mouseMove","mouseClickPoint","mouseDragPoints","identifyPoint"].contains(method)
         var resolved: (snapshot: Snapshot, index: Int, element: AXUIElement)?
         var item: AXUIElement?
-        if method == "clickPoint" {
+        if method == "clickPoint" || method == "mouseMove" || method == "mouseClickPoint" || method == "mouseDragPoints" || method == "identifyPoint" {
             let hit = try hitTest(app,request)
             item = hit
             note?.merge(["target":describeForLog(hit)].merging(whereabouts(hit,in:snapshots[pid])) { a, _ in a })
@@ -1174,6 +1232,12 @@ final class Computer {
                 intrusive:request["intrusive"] as? Bool ?? false,
                 foregroundActivation:request["foregroundActivation"] as? Bool ?? false
             ).json
+        }
+        if method == "identifyPoint" {
+            guard let snapshot = snapshots[pid], let elementIndex = snapshot.elements.firstIndex(where: { CFEqual($0, item!) }) else {
+                try fail("TARGET_NOT_IN_SNAPSHOT", "The accessible hit target was not present in the current window observation. Observe again before acting.")
+            }
+            return ["target":describe(item!),"elementId":elementIndex,"windowId":captures[pid]?.window ?? 0]
         }
         // Keys without an element go to the app's focused window; the latest snapshot of
         // the app must have read that window as it still is.
@@ -1204,6 +1268,53 @@ final class Computer {
             intrusive = plan.1 == kAXFocusedAttribute
             settle = 60; verb = "Clicking"
             run = { try self.perform(plan.0,plan.1) ? ["delivery":plan.1] : ["delivery":plan.1,"confirmed":false] }
+        case "mouseMove", "mouseClickPoint", "mouseDragPoints":
+            guard foregroundAuthorized, !nonInterrupting else {
+                try fail("FOREGROUND_REQUIRED", "Pointer movement and clicks use the shared mouse and require explicit foreground computer-use mode.")
+            }
+            guard let capture = captures[pid],
+                  let x = (request["x"] as? NSNumber)?.doubleValue,
+                  let y = (request["y"] as? NSNumber)?.doubleValue else {
+                try fail("SCREENSHOT_REQUIRED", "Capture the authorized target window before a pointer action.")
+            }
+            guard let hit = item else { try fail("UNSUPPORTED_TARGET", "The point did not resolve to a target in the authorized window.") }
+            let bounds = try capture.verify(hit:hit)
+            let point = CGPoint(x:bounds.minX+capture.origin.x+x/capture.scale,y:bounds.minY+capture.origin.y+y/capture.scale)
+            guard bounds.contains(point), let window = owningWindow(hit), let frame = elementFrame(window),
+                  abs(frame.minX-bounds.minX) <= 3, abs(frame.minY-bounds.minY) <= 3 else {
+                try fail("TARGET_MISMATCH", "The pointer target no longer belongs to the observed window.")
+            }
+            let targetDescription = describe(hit)
+            let button = request["button"] as? String
+            guard method == "mouseMove" || ["left","right"].contains(button ?? "") else {
+                try fail("INVALID_ARGUMENT", "button must be left or right.")
+            }
+            let clicks = request["clickCount"] as? Int ?? 1
+            guard (1...2).contains(clicks) else { try fail("INVALID_ARGUMENT", "clickCount must be one or two.") }
+            var destination: CGPoint?
+            if method == "mouseDragPoints" {
+                guard let endX = (request["endX"] as? NSNumber)?.doubleValue,
+                      let endY = (request["endY"] as? NSNumber)?.doubleValue else {
+                    try fail("INVALID_ARGUMENT", "Drag needs an endX and endY in the captured window.")
+                }
+                let endPoint = CGPoint(x:bounds.minX+capture.origin.x+endX/capture.scale,y:bounds.minY+capture.origin.y+endY/capture.scale)
+                guard bounds.contains(endPoint) else { try fail("INVALID_ARGUMENT", "The drag destination is outside the captured window.") }
+                var endRequest = request
+                endRequest["x"] = endX
+                endRequest["y"] = endY
+                let endHit = try hitTest(app,endRequest)
+                guard let endWindow = owningWindow(endHit), let endFrame = elementFrame(endWindow),
+                      abs(endFrame.minX-bounds.minX) <= 3, abs(endFrame.minY-bounds.minY) <= 3 else {
+                    try fail("TARGET_MISMATCH", "Drag destination no longer belongs to the observed window.")
+                }
+                destination = endPoint
+            }
+            intrusive = true; settle = 80; verb = method == "mouseMove" ? "Moving pointer in" : "Clicking with pointer in"
+            run = {
+                if let destination { try Pointer.drag(from:point,to:destination) }
+                else { try Pointer.post(point,button:method == "mouseMove" ? nil : button,count:clicks) }
+                return ["delivery":"CGEvent","target":targetDescription]
+            }
         case "setValue":
             let target = item!
             guard let value = request["value"] as? String, value.utf16.count <= 16000 else { try fail("INVALID_ARGUMENT", "value must be a string of at most 16000 UTF-16 units") }
@@ -1334,7 +1445,7 @@ final class Computer {
         // The person may have switched tabs or pages while the action waited for a pause.
         do {
             if let resolved { try resolved.snapshot.verify(resolved.index) }
-            else if method == "clickPoint", let capture = captures[pid] { _ = try capture.verify(hit:item) }
+            else if ["clickPoint","mouseMove","mouseClickPoint","mouseDragPoints"].contains(method), let capture = captures[pid] { _ = try capture.verify(hit:item) }
             else if let keySnapshot { try keySnapshot.verifyFocusedWindow(pid) }
         } catch { focus.cancel(); overlay.markWaiting("Target changed; observe again"); throw error }
         if foregroundAuthorized && focus.captureCurrent().pid != pid {
@@ -1367,7 +1478,7 @@ final class Computer {
         if !userActed(since:dispatched) {
             if let resolved { resolved.snapshot.refresh(resolved.index) }
             else if let keySnapshot { keySnapshot.refreshFocusedWindow(pid) }
-            else if method == "clickPoint", var capture = captures[pid] {
+            else if ["clickPoint","mouseMove","mouseClickPoint","mouseDragPoints"].contains(method), var capture = captures[pid] {
                 if let title = windowInfo(capture.window)?.title { capture.title = title }
                 if let page = capture.page, let url = pageURL(page) { capture.url = url }
                 captures[pid] = capture

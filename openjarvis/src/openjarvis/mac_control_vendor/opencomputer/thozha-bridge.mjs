@@ -12,7 +12,7 @@ const {operation, args = {}, nativePath} = request;
 const app = args.app;
 const startedAt = Date.now();
 const configuredApps = (process.env.THOZHA_MAC_CONTROL_ALLOWED_APPS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-const computer = createComputer({apps: app ? [app] : configuredApps, overlay: false, agent: 'Thozha', executable: nativePath, timeoutMs: 15000});
+const computer = createComputer({apps: app ? [app] : configuredApps, overlay: operation === 'visual_action' || (operation === 'action' && args.interactionMode === 'foreground'), agent: 'Thozha', executable: nativePath, timeoutMs: 15000});
 const assertionMatches = (nodes, assertion) => {
   const found = (nodes ?? []).filter(node => matchesSelector(node, assertion.selector));
   const exists = assertion.exists !== false;
@@ -42,6 +42,19 @@ const assertionMatches = (nodes, assertion) => {
     },
   };
 };
+const redactEditableValues = state => ({
+  ...state,
+  nodes: (state.nodes ?? []).map(node => {
+    const role = String(node.role ?? '');
+    if (['AXTextField', 'AXTextArea', 'AXSecureTextField', 'AXSearchField', 'AXComboBox'].includes(role)) {
+      return {...node, value: '[editable value withheld]'};
+    }
+    if (/password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment/i.test(String(node.label ?? ''))) {
+      return {...node, label: '[sensitive control withheld]', value: '[value withheld]'};
+    }
+    return node;
+  }),
+});
 try {
   let result;
   if (operation === 'status') {
@@ -53,7 +66,7 @@ try {
     result = await computer.request('apps');
     result.apps = (result.apps ?? []).filter(item => item.allowed === true);
   } else if (operation === 'browser') {
-    if (typeof args.url !== 'string' || !/^https?:\/\//i.test(args.url) || /[\r\n]/.test(args.url)) throw new Error('a credential-free http(s) URL is required');
+    if (typeof args.url !== 'string' || !/^(?:https?:\/\/|file:\/\/)/i.test(args.url) || /[\r\n]/.test(args.url)) throw new Error('a credential-free web URL or validated local fixture URL is required');
     const opened = await computer.request('open', {app: 'agent-browser', url: args.url});
     result = {
       opened: opened.opened === true,
@@ -88,6 +101,52 @@ try {
     if (typeof app !== 'string') throw new Error('app bundle identifier is required');
     result = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), ...(args.windowTitle ? {windowTitle: args.windowTitle} : {}), budgetMs: 5000, limit: 1500}));
     if (result.frontmostApp && !configuredApps.includes(result.frontmostApp)) result.frontmostApp = 'not in authorized app list';
+  } else if (operation === 'visual_observe') {
+    if (typeof app !== 'string' || typeof args.windowTitle !== 'string' || !args.windowTitle.trim()) throw new Error('an exact authorized app and window title are required');
+    const state = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), windowTitle: args.windowTitle, budgetMs: 5000, limit: 1500}));
+    const picture = await computer.request('screenshot', {app, ...(args.pid ? {pid: args.pid} : {}), windowTitle: args.windowTitle, maxEdge: 1600, ocr: true});
+    if (picture.selectionRequired === true || typeof picture.data !== 'string' || picture.windowTitle !== args.windowTitle) throw new Error('the exact target window could not be captured');
+    result = {state: redactEditableValues(state), picture};
+  } else if (operation === 'visual_action') {
+    if (typeof app !== 'string' || typeof args.windowTitle !== 'string' || !args.windowTitle.trim() || !Number.isInteger(args.windowId)) throw new Error('the observed target window identity is required');
+    if (!['move', 'click', 'double_click', 'right_click', 'scroll', 'drag'].includes(args.action)) throw new Error('unsupported visual action');
+    if (!Number.isInteger(args.x) || !Number.isInteger(args.y) || args.x < 0 || args.y < 0) throw new Error('screenshot-relative coordinates are required');
+    if (args.action === 'scroll' && (!['up', 'down', 'left', 'right'].includes(args.direction) || !Number.isInteger(args.amount) || args.amount < 1 || args.amount > 8)) throw new Error('scroll requires a bounded direction and amount');
+    if (args.action === 'drag' && (![args.end_x, args.end_y].every(Number.isInteger) || args.end_x < 0 || args.end_y < 0 || !Number.isInteger(args.end_target_id) || typeof args.end_target_role !== 'string' || typeof args.end_target_label !== 'string')) throw new Error('drag requires an observed accessible destination');
+    const apps = await computer.request('apps');
+    const target = (apps.apps ?? []).find(item => item.bundleId === app && item.allowed === true);
+    if (!target || target.frontmost !== true) throw new Error('FOCUS_REQUIRED: target app must already be foreground; no application activation was attempted');
+    const observed = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), windowTitle: args.windowTitle, budgetMs: 5000, limit: 1500}));
+    const picture = await computer.request('screenshot', {app, ...(args.pid ? {pid: args.pid} : {}), windowId: args.windowId, windowTitle: args.windowTitle, maxEdge: 1600, ocr: true});
+    for (const key of ['windowId', 'windowTitle', 'displayId', 'width', 'height', 'scale']) {
+      if (picture[key] !== args[key]) throw new Error(`STALE_OBSERVATION: ${key} changed; observe the window again`);
+    }
+    const preflight = await computer.request('identifyPoint', {app, ...(args.pid ? {pid: args.pid} : {}), x: args.x, y: args.y});
+    if (preflight.windowId !== args.windowId || preflight.elementId !== args.target_id || preflight.target?.role !== args.target_role || preflight.target?.label !== args.target_label) {
+      throw new Error('TARGET_MISMATCH: accessible role or label at the selected point changed; no input was dispatched');
+    }
+    let endTarget;
+    let nativeAction;
+    let actionArgs;
+    if (args.action === 'scroll') {
+      nativeAction = 'scroll';
+      actionArgs = {app, snapshot: observed.snapshot, element: preflight.elementId, direction: args.direction, pages: args.amount, foregroundAuthorized: true, waitMs: 1800};
+    } else if (args.action === 'drag') {
+      endTarget = await computer.request('identifyPoint', {app, ...(args.pid ? {pid: args.pid} : {}), x: args.end_x, y: args.end_y});
+      if (endTarget.windowId !== args.windowId || endTarget.elementId !== args.end_target_id || endTarget.target?.role !== args.end_target_role || endTarget.target?.label !== args.end_target_label) throw new Error('TARGET_MISMATCH: drag destination changed; no input was dispatched');
+      nativeAction = 'mouseDragPoints';
+      actionArgs = {app, ...(args.pid ? {pid: args.pid} : {}), x: args.x, y: args.y, endX: args.end_x, endY: args.end_y, foregroundAuthorized: true, waitMs: 1800};
+    } else {
+      const button = args.action === 'right_click' ? 'right' : 'left';
+      nativeAction = args.action === 'move' ? 'mouseMove' : 'mouseClickPoint';
+      actionArgs = {app, ...(args.pid ? {pid: args.pid} : {}), x: args.x, y: args.y,
+        ...(args.action === 'move' ? {} : {button, clickCount: args.action === 'double_click' ? 2 : 1}),
+        foregroundAuthorized: true, waitMs: 1800};
+    }
+    const action = await computer.request(nativeAction, actionArgs);
+    const state = requireWindowScope(await computer.request('observe', {app, ...(args.pid ? {pid: args.pid} : {}), windowTitle: args.windowTitle, budgetMs: 5000, limit: 1500}));
+    const after = await computer.request('screenshot', {app, ...(args.pid ? {pid: args.pid} : {}), windowId: args.windowId, windowTitle: args.windowTitle, maxEdge: 1600, ocr: true});
+    result = {action, target: preflight.target, ...(endTarget ? {endTarget: endTarget.target} : {}), state: redactEditableValues(state), picture: after, before: {windowId: picture.windowId, windowTitle: picture.windowTitle, displayId: picture.displayId, width: picture.width, height: picture.height, scale: picture.scale}};
   } else if (operation === 'action') {
     if (typeof app !== 'string' || !['launch', 'click', 'type_text', 'press_key'].includes(args.action)) throw new Error('invalid action or app');
     if (args.action === 'launch') {
@@ -113,7 +172,7 @@ try {
         if (assertion.exists !== undefined && typeof assertion.exists !== 'boolean') throw new Error('assertion.exists must be boolean');
       }
       if (args.action === 'type_text' && (typeof args.text !== 'string' || !args.text.length || args.text.length > 1000 || /password|passcode|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment/i.test(args.context ?? ''))) throw new Error('text is empty, too long, or marked as credential/payment data');
-      if (args.action === 'press_key' && !['Return', 'Tab', 'Escape', 'Space', 'Delete', 'Up', 'Down', 'Left', 'Right'].includes(args.key)) throw new Error('key is outside the bounded key set');
+      if (args.action === 'press_key' && !['Return', 'Tab', 'Escape', 'Space', 'Delete', 'Up', 'Down', 'Left', 'Right', 'PageDown', 'PageUp', 'Home', 'End', 'F12', 'cmd+alt+i', 'cmd+l', 'cmd+f'].includes(args.key)) throw new Error('key is outside the bounded key set');
       let foregroundActivation = null;
       const activationEvidence = [];
       if (args.interactionMode === 'foreground') {
@@ -156,7 +215,7 @@ try {
           actionResult = await computer.request('click', {app, snapshot: before.snapshot, element: target.id, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true, accessibilityOnly: true} : {})});
         }
       } else if (args.action === 'type_text') {
-        actionResult = await computer.request('typeText', {app, snapshot: before.snapshot, element: target.id, text: args.text, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {})});
+        actionResult = await computer.request('typeText', {app, snapshot: before.snapshot, element: target.id, text: args.text, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true, keys: true} : {})});
       } else {
         actionResult = await computer.request('pressKey', {app, snapshot: before.snapshot, element: target.id, key: args.key, waitMs: 2000, changes: false, ...(args.interactionMode === 'foreground' ? {foregroundAuthorized: true} : {})});
       }

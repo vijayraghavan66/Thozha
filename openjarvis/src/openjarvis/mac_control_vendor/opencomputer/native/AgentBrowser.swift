@@ -72,11 +72,11 @@ enum AgentBrowser {
             manager.createFile(atPath: localState, contents: data, attributes: [.posixPermissions: 0o600])
         }
     }
-    static func launch(_ url: URL?) async throws -> NSRunningApplication {
+    static func launch(_ url: URL?, foreground: Bool = false) async throws -> NSRunningApplication {
         guard let location = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { try fail("APP_NOT_FOUND", "The agent browser needs Google Chrome installed.") }
         prepareProfile()
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
+        config.activates = foreground
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
         config.arguments = [profileFlag] + flags + (url.map { [$0.absoluteString] } ?? [])

@@ -373,6 +373,9 @@ _AUTH_OR_PAYMENT_HOSTS = frozenset(
         "accounts.apple.com",
     }
 )
+_GOOGLE_SEARCH_TRACKING_KEYS = frozenset(
+    {"sei", "ved", "ei", "sclient", "oq", "source", "gs_lcp", "sca_esv", "iflsig"}
+)
 
 
 def _public_research_url(value: Any) -> str:
@@ -396,6 +399,17 @@ def _public_research_url(value: Any) -> str:
         ):
             raise SafariMCPError("PUBLIC_URL_REJECTED")
         query_items = parse_qsl(parsed.query, keep_blank_values=True)
+        tracking_keys = {"gclid", "fbclid", "ref_src"}
+        tracking_keys.update(
+            key.lower() for key, _value in query_items if key.lower().startswith("utm_")
+        )
+        if host in {"google.com", "www.google.com"} and parsed.path == "/search":
+            tracking_keys.update(_GOOGLE_SEARCH_TRACKING_KEYS)
+        query_items = [
+            (key, item)
+            for key, item in query_items
+            if key.lower() not in tracking_keys
+        ]
         if any(
             re.search(
                 r"token|secret|password|passwd|credential|auth|session|signature|api[_-]?key|access[_-]?key|ticket",
@@ -416,13 +430,8 @@ def _public_research_url(value: Any) -> str:
                 raise SafariMCPError("PUBLIC_URL_REJECTED")
     except ValueError as exc:
         raise SafariMCPError("PUBLIC_URL_INVALID") from exc
-    safe_query = [
-        (key, item)
-        for key, item in query_items
-        if not re.search(r"^(utm_.+|gclid|fbclid|ref_src)$", key, re.I)
-    ]
     return urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, urlencode(safe_query), "")
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query_items), "")
     )
 
 

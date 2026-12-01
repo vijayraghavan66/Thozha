@@ -62,6 +62,7 @@ final class ActivityOverlay {
     let sessionID = "\(getpid())-\(UUID().uuidString)"
     let registry = URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("cc.opencomputer.activity-\(getuid())",isDirectory:true)
     var app: NSRunningApplication?
+    var foregroundPreparing = false
     var window: AXUIElement?
     var pointOffset: CGPoint?
     var windowID: CGWindowID?
@@ -132,6 +133,16 @@ final class ActivityOverlay {
     }
     func begin() { busy += 1; lastActivity = Date() }
     func end() { busy = max(0,busy - 1); lastActivity = Date() }
+    func prepareForeground(appName: String, action: String) {
+        if !active { view.startedAt = Date(); view.steps = [] }
+        app = nil; window = nil; pointOffset = nil; windowID = nil
+        foregroundPreparing = true; active = true; lastActivity = Date()
+        view.appName = cleanLabel(appName,limit:50)
+        view.appIcon = nil
+        view.action = cleanLabel(action); view.blocked = false
+        record(view.action)
+        tick()
+    }
     func configure(_ label: String) {
         view.agent = AgentIdentity(label); view.agentIcon = view.agent.icon
         ghostView.tint = view.agent.color; ghostView.name = view.agent.name
@@ -140,7 +151,7 @@ final class ActivityOverlay {
     func track(_ target: NSRunningApplication, element: AXUIElement? = nil, title: String? = nil, captureWindowID: CGWindowID? = nil, captureFrame: CGRect? = nil, action: String) {
         let changed = app?.processIdentifier != target.processIdentifier
         if !active { view.startedAt = Date(); view.steps = [] }
-        app = target; active = true; lastActivity = Date()
+        app = target; foregroundPreparing = false; active = true; lastActivity = Date()
         view.appName = cleanLabel(target.localizedName ?? target.bundleIdentifier ?? "App",limit:50)
         if changed { view.appIcon = target.bundleURL.map { NSWorkspace.shared.icon(forFile:$0.path) }; pointOffset = nil; window = nil; windowID = nil }
         let root = AXUIElementCreateApplication(target.processIdentifier)
@@ -224,7 +235,7 @@ final class ActivityOverlay {
         throw Failure(code:"PAUSED_BY_USER",message:"The person pressed Take over on the activity indicator, so nothing was dispatched. Actions stay refused until they press Resume there. Ask them in chat if you need to continue, then observe again before acting.",details:["dispatched":false])
     }
     func release() {
-        active = false; app = nil; window = nil; pointOffset = nil; windowID = nil
+        active = false; app = nil; foregroundPreparing = false; window = nil; pointOffset = nil; windowID = nil
         panel.orderOut(nil); ghost.orderOut(nil); view.expanded = false
         revealFrom = 0; revealTo = 0; view.reveal = 0; cardHeight = 0
         view.steps = []; view.blocked = false
@@ -278,8 +289,10 @@ final class ActivityOverlay {
         return image
     }
     func tick() {
-        guard enabled, active, let app = app, !app.isTerminated else {
-            if active && app?.isTerminated == true { release() }
+        guard enabled, active else { return }
+        if let app, app.isTerminated { release(); return }
+        if app == nil && !foregroundPreparing {
+            release()
             return
         }
         let now = Date()
@@ -327,7 +340,7 @@ final class ActivityOverlay {
         view.hovered = view.button(at:NSPoint(x:pointer.x - panel.frame.minX,y:panel.frame.maxY - pointer.y))
         if !panel.isVisible { panel.orderFrontRegardless() }
         view.needsDisplay = true
-        if Date().timeIntervalSince(lastWindowRefresh) >= 0.15 {
+        if app != nil && Date().timeIntervalSince(lastWindowRefresh) >= 0.15 {
             lastWindowRefresh = Date(); refreshGhost()
         }
         if ghost.isVisible, let point = ghostMotion.position(at:Date.timeIntervalSinceReferenceDate) {

@@ -269,6 +269,17 @@ def test_public_research_rejects_credentials_private_hosts_and_auth_urls():
             safari_mcp._public_research_url(url)
 
 
+def test_public_research_removes_google_navigation_tokens_not_the_search_topic():
+    token = "A" * 52
+    raw = f"https://www.google.com/search?q=Accessibility+automation&sei={token}&ved={token}"
+
+    normalized = safari_mcp._public_research_url(raw)
+
+    assert normalized == "https://www.google.com/search?q=Accessibility+automation"
+    with pytest.raises(safari_mcp.SafariMCPError, match="PUBLIC_URL_QUERY_REJECTED"):
+        safari_mcp._public_research_url("https://example.com/?session=" + token)
+
+
 def test_search_interaction_uses_the_real_accessible_dom_node():
     actions = safari_mcp._build_search_interactions(
         PAGE_INTERACTIONS_SCHEMA,

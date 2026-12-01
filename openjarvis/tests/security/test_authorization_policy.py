@@ -6,6 +6,7 @@ from openjarvis.security.authorization_policy import (
     classify_development_operation,
     classify_mac_operation,
     classify_non_mac_operation,
+    derive_task_authorization_scope,
     task_authorization_scope,
 )
 from openjarvis.tasks.supervisor import SupervisorStore
@@ -75,6 +76,201 @@ def test_owner_objective_creates_exact_safari_youtube_task_scope(tmp_path, monke
     )
     assert scoped_navigation.outcome == "ALLOWED_AUTOMATICALLY"
     store.close()
+
+
+def test_chrome_public_search_visual_scope_and_safe_target_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "agent-browser")
+    objective = "Open Chrome and search Google for macOS Accessibility API. Use computer use and inspect the screen."
+    store, task_ref = _link_task(tmp_path, objective)
+    task = store.get_task(task_ref["task_id"])
+    scope, _ = task_authorization_scope(task)
+    assert scope["apps"] == ["agent-browser"]
+    assert scope["computer_use_visual"] is True
+    assert scope["public_search"]["query"] == "macOS Accessibility API"
+    assert "www.google.com" in scope["public_domains"]
+    observe = classify_mac_operation(
+        task,
+        tool="computer_use_observe",
+        arguments={"app": "agent-browser", "windowTitle": "Google"},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert observe.outcome == "ALLOWED_AUTOMATICALLY"
+    safe_click = classify_mac_operation(
+        task,
+        tool="computer_use_action",
+        arguments={
+            "app": "agent-browser", "observation_id": "a" * 48,
+            "action": "click", "x": 300, "y": 140,
+            "target_id": 7,
+            "target_role": "AXSearchField", "target_label": "Search Google",
+        },
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert safe_click.outcome == "ALLOWED_WITH_TASK_SCOPE"
+    safe_scroll = classify_mac_operation(
+        task,
+        tool="computer_use_action",
+        arguments={
+            "app": "agent-browser", "observation_id": "c" * 48,
+            "action": "scroll", "x": 600, "y": 500, "target_id": 12,
+            "target_role": "AXWebArea", "target_label": "Google Search",
+            "direction": "down", "amount": 2,
+        },
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert safe_scroll.outcome == "ALLOWED_WITH_TASK_SCOPE"
+    drag = classify_mac_operation(
+        task,
+        tool="computer_use_action",
+        arguments={
+            "app": "agent-browser", "observation_id": "d" * 48,
+            "action": "drag", "x": 200, "y": 200, "target_id": 7,
+            "target_role": "AXLink", "target_label": "Documentation",
+            "end_x": 300, "end_y": 300, "end_target_id": 8,
+            "end_target_role": "AXButton", "end_target_label": "Bookmarks",
+        },
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert drag.outcome == "APPROVAL_REQUIRED"
+    search_selector = {"field": "role", "value": "AXSearchField"}
+    search_args = {
+        "app": "agent-browser",
+        "action": "type_text",
+        "interactionMode": "foreground",
+        "windowTitle": "Google",
+        "selector": search_selector,
+        "precondition": {"selector": search_selector},
+        "expected": {"selector": search_selector, "valueContains": "macOS Accessibility API"},
+        "text": "macOS Accessibility API",
+    }
+    assert classify_mac_operation(
+        task,
+        tool="desktop_action",
+        arguments=search_args,
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "ALLOWED_WITH_TASK_SCOPE"
+    submit_args = {
+        **{key: value for key, value in search_args.items() if key != "text"},
+        "action": "press_key",
+        "key": "Return",
+        "precondition": {"selector": search_selector, "valueContains": "macOS Accessibility API"},
+        "expected": {"selector": search_selector},
+    }
+    assert classify_mac_operation(
+        task,
+        tool="desktop_action",
+        arguments=submit_args,
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "ALLOWED_WITH_TASK_SCOPE"
+    assert classify_mac_operation(
+        task,
+        tool="desktop_action",
+        arguments={**search_args, "text": "pay invoice"},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "APPROVAL_REQUIRED"
+    risky_click = classify_mac_operation(
+        task,
+        tool="computer_use_action",
+        arguments={
+            "app": "agent-browser", "observation_id": "b" * 48,
+            "action": "click", "x": 300, "y": 140,
+            "target_id": 7,
+            "target_role": "AXButton", "target_label": "Buy now",
+        },
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert risky_click.outcome == "APPROVAL_REQUIRED"
+    unscoped = classify_mac_operation(
+        task,
+        tool="computer_use_observe",
+        arguments={"app": "com.apple.finder", "windowTitle": "Downloads"},
+        allowlisted_apps=frozenset({"agent-browser", "com.apple.finder"}),
+    )
+    assert unscoped.outcome == "DENIED"
+    store.close()
+
+
+def test_devtools_fixture_is_task_owned_and_local_navigation_is_exact(tmp_path, monkeypatch):
+    from openjarvis.tasks.task_workspace import TaskWorkspace
+
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "agent-browser")
+    objective = (
+        "Open Chrome DevTools and investigate a JavaScript error in a disposable local webpage. "
+        "Use computer use to inspect the console."
+    )
+    store, task_ref = _link_task(tmp_path, objective)
+    task = store.get_task(task_ref["task_id"])
+    scope, _ = task_authorization_scope(task)
+    assert scope["chrome_devtools"] is True
+    assert scope["browser_fixture"] is True
+    assert classify_mac_operation(
+        task,
+        tool="computer_use_create_fixture",
+        arguments={},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "ALLOWED_WITH_TASK_SCOPE"
+
+    fixture_root = tmp_path / "Application Support" / "BrowserFixtures"
+    fixture_dir = fixture_root / "fixture_deadbeef"
+    fixture_dir.mkdir(parents=True)
+    index_file = fixture_dir / "index.html"
+    index_file.write_text("fixture", encoding="utf-8")
+    index_file.chmod(0o600)
+    monkeypatch.setattr(TaskWorkspace, "browser_fixture_dir", lambda _self, base_dir=None: fixture_root)
+    local = classify_mac_operation(
+        task,
+        tool="open_browser_workspace",
+        arguments={"url": (fixture_dir / "index.html").as_uri()},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert local.outcome == "ALLOWED_WITH_TASK_SCOPE"
+    alias = fixture_dir.parent / "fixture_alias"
+    alias.symlink_to(fixture_dir, target_is_directory=True)
+    assert classify_mac_operation(
+        task,
+        tool="open_browser_workspace",
+        arguments={"url": (alias / "index.html").as_uri()},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "DENIED"
+    outside = classify_mac_operation(
+        task,
+        tool="open_browser_workspace",
+        arguments={"url": (tmp_path / "outside.html").as_uri()},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert outside.outcome == "DENIED"
+    store.close()
+
+
+def test_unquoted_temp_path_stops_before_following_sentence():
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    root = Path(tempfile.mkdtemp(prefix="thozha-unquoted-scope-", dir="/private/tmp"))
+    try:
+        project = root / "java-project"
+        project.mkdir()
+        objective = (
+            f"Open IntelliJ at {project}. Inspect project files and diagnose "
+            "the Java compilation error. Do not modify the project."
+        )
+
+        derived = derive_task_authorization_scope(
+            objective,
+            owner_actor="device:" + "a" * 32,
+            source="jarvis_link",
+        )
+
+        assert derived is not None
+        assert derived[0]["intellij"]["projects"] == [str(project)]
+        assert derived[0]["intellij"]["operations"] == [
+            "diagnose_java",
+            "inspect_project",
+            "open_project",
+        ]
+    finally:
+        shutil.rmtree(root)
 
 
 def test_task_scope_does_not_expand_to_other_sites_apps_or_queries(
@@ -267,6 +463,62 @@ def test_public_research_scope_binds_exact_topic_source_count_and_workspace(
     assert scope["finder"]["directories"] == [str(workspace)]
 
 
+def test_public_research_allows_only_the_scoped_topic_after_tool_hint_normalization(
+    tmp_path,
+):
+    from openjarvis.security.authorization_policy import (
+        derive_task_authorization_scope,
+        normalize_public_research_query,
+    )
+
+    objective = (
+        "Research macOS Accessibility automation using Safari, compare three sources."
+    )
+    derived = derive_task_authorization_scope(
+        objective,
+        owner_actor="device:" + "a" * 32,
+        source="jarvis_link",
+    )
+    assert derived is not None
+    task = {
+        "id": "a" * 32,
+        "state": "RUNNING",
+        "request_digest": derived[0]["objective_digest"],
+        "recovery_json": json.dumps(
+            {
+                "authorization_scope": derived[0],
+                "authorization_scope_digest": derived[1],
+                "source": "jarvis_link",
+                "owner_actor": "device:" + "a" * 32,
+            }
+        ),
+    }
+
+    assert normalize_public_research_query(
+        "macOS Accessibility automation using Safari"
+    ) == "macOS Accessibility automation"
+    assert classify_mac_operation(
+        task,
+        tool="safari_public_research",
+        arguments={
+            "app": "com.apple.Safari",
+            "query": "macOS Accessibility automation using Safari",
+            "source_limit": 3,
+        },
+        allowlisted_apps=frozenset({"com.apple.Safari"}),
+    ).outcome == "ALLOWED_AUTOMATICALLY"
+    assert classify_mac_operation(
+        task,
+        tool="safari_public_research",
+        arguments={
+            "app": "com.apple.Safari",
+            "query": "macOS Accessibility automation secrets",
+            "source_limit": 3,
+        },
+        allowlisted_apps=frozenset({"com.apple.Safari"}),
+    ).outcome == "APPROVAL_REQUIRED"
+
+
 def test_finder_and_intellij_tools_are_limited_to_authorized_project_paths(
     tmp_path, monkeypatch
 ):
@@ -279,7 +531,8 @@ def test_finder_and_intellij_tools_are_limited_to_authorized_project_paths(
         tmp_path,
         f"Open Finder, list and find files, open the README.txt in TextEdit, "
         f"create a Markdown summary, and reveal the file in Finder; open "
-        f"IntelliJ IDEA and diagnose the project compilation error at `{root}`",
+        f"IntelliJ IDEA, inspect the project files, and diagnose the project "
+        f"compilation error at `{root}`",
     )
     task = store.get_task(task_ref["task_id"])
     allowlist = frozenset(
@@ -330,6 +583,24 @@ def test_finder_and_intellij_tools_are_limited_to_authorized_project_paths(
             allowlisted_apps=allowlist,
         ).outcome
         == "APPROVAL_REQUIRED"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="intellij_inspect_project",
+            arguments={"project_dir": str(root)},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "ALLOWED_AUTOMATICALLY"
+    )
+    assert (
+        classify_mac_operation(
+            task,
+            tool="intellij_inspect_project",
+            arguments={"project_dir": str(root), "limit": 201},
+            allowlisted_apps=allowlist,
+        ).outcome
+        == "DENIED"
     )
     assert (
         classify_mac_operation(
@@ -417,7 +688,7 @@ def test_sensitive_and_unknown_operations_never_become_automatic(tmp_path):
             arguments={"app": "com.apple.Safari", "action": "click"},
             allowlisted_apps=frozenset({"com.apple.Safari"}),
         ).outcome
-        == "APPROVAL_REQUIRED"
+        == "DENIED"
     )
     store.close()
 

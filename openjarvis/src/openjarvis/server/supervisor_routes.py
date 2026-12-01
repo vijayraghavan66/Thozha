@@ -61,7 +61,10 @@ _TASK_CLIENT_EVENT_TYPES = frozenset({
     "mac.finder.open_started", "mac.finder.open_completed", "mac.finder.open_failed",
     "mac.finder.reveal_started", "mac.finder.reveal_completed", "mac.finder.reveal_failed",
     "mac.finder.summary_started", "mac.finder.summary_failed",
-    "mac.intellij.project_started", "mac.intellij.project_opened", "mac.intellij.project_failed", "mac.intellij.diagnostic_started",
+    "mac.intellij.project_started", "mac.intellij.project_opened", "mac.intellij.project_failed",
+    "mac.intellij.project_open_verification_failed",
+    "mac.intellij.inspection_started", "mac.intellij.inspection_completed", "mac.intellij.inspection_failed",
+    "mac.intellij.diagnostic_started",
     "mac.intellij.diagnostic_completed", "mac.intellij.diagnostic_failed",
     "mac.safari.research_started", "mac.safari.research_progress",
     "mac.safari.research_completed", "mac.safari.research_failed",
@@ -217,19 +220,23 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
     safe: dict[str, Any] = {}
     string_fields = (
         "from", "to", "step", "state", "decision", "approval_id", "operation", "error_code",
-        "tool", "status", "result_digest", "file_name", "default_app",
+        "tool", "status", "result_digest", "file_name", "default_app", "project",
     )
     for key in string_fields:
         value = payload.get(key)
         if isinstance(value, str) and len(value) <= 80 and re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
             safe[key] = value
-    for key in ("success", "passed", "timed_out", "executed"):
+    for key in (
+        "success", "passed", "timed_out", "executed", "foreground_active",
+        "window_title_match", "foreground_changed",
+    ):
         value = payload.get(key)
         if isinstance(value, bool):
             safe[key] = value
     for key in (
         "tests_ran", "failures", "errors", "files", "bytes", "duration_ms",
-        "attempt", "item_count", "diagnostic_count", "source_count", "history_steps",
+        "attempt", "item_count", "java_file_count", "diagnostic_count", "source_count",
+        "history_steps", "window_count",
     ):
         value = payload.get(key)
         if isinstance(value, int) and 0 <= value <= 1_000_000:
@@ -469,6 +476,19 @@ def _task_event_label(kind: str, payload: dict[str, Any]) -> str:
         return "Opened the disposable project in IntelliJ IDEA"
     if kind == "mac.intellij.project_failed":
         return "The IntelliJ project window could not be opened or verified"
+    if kind == "mac.intellij.project_open_verification_failed":
+        return "IntelliJ opened, but the authorized project window could not be verified"
+    if kind == "mac.intellij.inspection_started":
+        return "Inspecting the bounded IntelliJ project structure"
+    if kind == "mac.intellij.inspection_completed":
+        count = payload.get("item_count")
+        return (
+            f"IntelliJ project structure inspected; {max(0, count)} item(s) listed"
+            if isinstance(count, int)
+            else "IntelliJ project structure inspected"
+        )
+    if kind == "mac.intellij.inspection_failed":
+        return "The IntelliJ project structure could not be inspected safely"
     if kind == "mac.intellij.diagnostic_started":
         return "Checking the scoped Java project for compilation errors"
     if kind == "mac.intellij.diagnostic_completed":

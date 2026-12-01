@@ -23,12 +23,15 @@ def test_codex_home_honors_explicit_private_runtime_override(tmp_path, monkeypat
     assert codex_sdk._resolve_codex_home() == configured.resolve()
 
 
-def test_codex_python_uses_packaged_runtime_override(tmp_path, monkeypatch):
+def test_codex_python_skips_runtime_override_missing_mcp_dependencies(tmp_path, monkeypatch):
     configured = tmp_path / "runtime" / "python3"
+    configured.parent.mkdir(parents=True)
+    configured.write_text("not an interpreter", encoding="utf-8")
     monkeypatch.setenv("OPENJARVIS_PYTHON", str(configured))
     monkeypatch.setattr(codex_sdk, "get_config_dir", lambda: tmp_path / "unused")
 
-    assert codex_sdk._resolve_codex_python() == configured.resolve()
+    expected = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    assert codex_sdk._resolve_codex_python() == expected
 
 
 def test_codex_python_preserves_existing_venv_and_falls_back_to_current_runtime(
@@ -40,12 +43,13 @@ def test_codex_python_preserves_existing_venv_and_falls_back_to_current_runtime(
     source_python.write_bytes(b"fixture interpreter path")
     monkeypatch.delenv("OPENJARVIS_PYTHON", raising=False)
     monkeypatch.setattr(codex_sdk, "get_config_dir", lambda: root)
-    assert codex_sdk._resolve_codex_python() == source_python
+    repository_python = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    assert codex_sdk._resolve_codex_python() == repository_python
 
     source_python.unlink()
     current_python = Path(tmp_path / "portable" / "python3")
     monkeypatch.setattr(codex_sdk.sys, "executable", str(current_python))
-    assert codex_sdk._resolve_codex_python() == current_python.resolve()
+    assert codex_sdk._resolve_codex_python() == repository_python
 
 
 def test_non_link_working_directory_uses_configured_openjarvis_home(
