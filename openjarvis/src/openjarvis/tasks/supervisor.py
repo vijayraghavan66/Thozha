@@ -814,10 +814,12 @@ class SupervisorStore:
         *,
         result_text: str | None = None,
         error: str | None = None,
+        needs_review_reason: str | None = None,
         conversation_user_text: str | None = None,
     ) -> None:
         now = utc_now()
         success = error is None
+        needs_review = success and isinstance(needs_review_reason, str) and bool(needs_review_reason)
         digest = hashlib.sha256((result_text or "").encode("utf-8")).hexdigest() if success else None
         summary = (result_text or "")[:1000] if success else ""
         full_text = bounded_result_text(result_text or "") if success else None
@@ -830,11 +832,19 @@ class SupervisorStore:
                 raise RuntimeError("Link task is not running")
             db.execute(
                 "UPDATE link_task_runs SET status=?,result_digest=?,result_summary=?,result_text=?,completed_at=?,last_error=? WHERE task_id=?",
-                ("COMPLETED" if success else "FAILED", digest, summary, full_text, now, (error or "")[:200] or None, task_id),
+                (
+                    "NEEDS_REVIEW" if needs_review else "COMPLETED" if success else "FAILED",
+                    digest,
+                    summary,
+                    full_text,
+                    now,
+                    (needs_review_reason if needs_review else error or "")[:200] or None,
+                    task_id,
+                ),
             )
             owner = str(run["owner_actor"] or "")
             conversation_id = str(run["conversation_id"] or "")
-            if success and owner and conversation_id and conversation_user_text and full_text:
+            if success and not needs_review and owner and conversation_id and conversation_user_text and full_text:
                 conversation_user_text = conversation_user_text.strip()
                 if conversation_user_text:
                     db.execute(
@@ -867,7 +877,9 @@ class SupervisorStore:
                         "UPDATE link_conversations SET updated_at=? WHERE owner_actor=? AND conversation_id=?",
                         (now, owner, conversation_id),
                     )
-            self._event(db, task_id, "link_task.completed" if success else "link_task.failed", {"result_digest": digest, "error": (error or "")[:200] or None})
+            event_type = "link_task.needs_review" if needs_review else "link_task.completed" if success else "link_task.failed"
+            event_error = needs_review_reason if needs_review else error
+            self._event(db, task_id, event_type, {"result_digest": digest, "error": (event_error or "")[:200] or None})
 
     def mark_link_task_waiting_approval(self, task_id: str, approval_id: str) -> None:
         now = utc_now()

@@ -529,6 +529,8 @@ def _missing_supervisor_tool_evidence(
                 and urlsplit(payload["page_url"]).scheme == "file"
                 and payload.get("console_reference_error_observed") is True
                 and payload.get("console_source_line_observed") is True
+                and payload.get("console_network_failure_observed") is True
+                and payload.get("fixture_loopback_request_observed") is True
                 and seq > devtools_seq > fixture_seq > 0
             ):
                 diagnosis_observed = True
@@ -546,7 +548,7 @@ def _missing_supervisor_tool_evidence(
         "safari:public_research": "Safari public research",
         "safari:youtube_search": "YouTube search results",
         "chrome:public_search": "verified isolated Chrome public search and result observation",
-        "chrome:devtools_diagnosis": "Chrome DevTools JavaScript error and source-line diagnosis",
+        "chrome:devtools_diagnosis": "Chrome DevTools JavaScript error, source-line, and failed loopback request diagnosis",
     }
     return [labels[key] for key in sorted(required - completed)]
 

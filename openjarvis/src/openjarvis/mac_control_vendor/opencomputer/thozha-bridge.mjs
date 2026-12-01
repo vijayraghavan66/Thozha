@@ -60,6 +60,11 @@ try {
   if (operation === 'status') {
     result = await computer.request('status');
     const allowed = (process.env.THOZHA_MAC_CONTROL_ALLOWED_APPS ?? '').split(',').filter(Boolean);
+    if (result.frontmostApp === 'com.google.Chrome' && allowed.includes('agent-browser')) {
+      const apps = await computer.request('apps');
+      const activeAgentBrowser = (apps.apps ?? []).some(item => item.bundleId === 'agent-browser' && item.frontmost === true && item.allowed === true);
+      if (activeAgentBrowser) result.frontmostApp = 'agent-browser';
+    }
     if (!allowed.includes(result.frontmostApp)) result.frontmostApp = 'not in authorized app list';
     result.allowedApps = (result.allowedApps ?? []).filter(bundle => allowed.includes(bundle));
   } else if (operation === 'apps') {

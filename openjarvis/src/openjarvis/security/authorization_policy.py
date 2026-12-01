@@ -542,7 +542,7 @@ def classify_mac_operation(
             return PolicyDecision(
                 "DENIED", "foreground-app inspection accepts no arguments", scope_id
             )
-        if scope.get("inspect_foreground") is not True:
+        if scope.get("inspect_foreground") is not True and not scope.get("apps"):
             return PolicyDecision(
                 "APPROVAL_REQUIRED",
                 "foreground-app inspection would expand the owner-authored task scope",
@@ -550,7 +550,7 @@ def classify_mac_operation(
             )
         return PolicyDecision(
             "ALLOWED_AUTOMATICALLY",
-            "read-only foreground app inspection explicitly requested by the owner",
+            "read-only foreground identity is filtered to allowlisted owner-scoped apps",
             scope_id,
         )
     if tool == "capture_screen":
@@ -1028,9 +1028,35 @@ def classify_mac_operation(
             and app == "agent-browser"
             and scope.get("chrome_devtools") is True
             and selector.get("field") == "label"
-            and str(selector.get("value", "")).strip().casefold() in {"console", "developer tools"}
+            and str(selector.get("value", "")).strip().casefold()
+            in {"console", "network", "developer tools"}
         ):
-            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "the click only selects the requested DevTools Console pane", scope_id)
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "the click selects only the requested DevTools Console or Network pane", scope_id)
+        fixture_tab_label = str(selector.get("value", "")).strip()
+        fixture_tab_precondition = (
+            precondition.get("valueContains") == "Thozha Disposable DevTools Fixture"
+            and precondition.get("selector") == selector
+        )
+        fixture_tab_click = (
+            action == "click"
+            and app == "agent-browser"
+            and scope.get("chrome_devtools") is True
+            and scope.get("browser_fixture") is True
+            and selector.get("field") == "label"
+            and bool(re.fullmatch(
+                r"Thozha Disposable DevTools Fixture - Memory usage - "
+                r"[0-9]+(?:\.[0-9]+)? MB",
+                fixture_tab_label,
+            ))
+            and arguments.get("windowTitle") == "New Tab - Google Chrome"
+            and fixture_tab_precondition
+        )
+        if fixture_tab_click:
+            return PolicyDecision(
+                "ALLOWED_WITH_TASK_SCOPE",
+                "the click selects only this task's named disposable fixture tab",
+                scope_id,
+            )
         return PolicyDecision("APPROVAL_REQUIRED", "the app action is not a bounded public search operation", scope_id)
     if tool in {
         "click",

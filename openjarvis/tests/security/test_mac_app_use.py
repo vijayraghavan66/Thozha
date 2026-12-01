@@ -124,7 +124,11 @@ def test_devtools_fixture_writer_creates_only_fixed_private_files(tmp_path, monk
     page = Path(unquote(urlsplit(page_url).path))
     source = Path(fixture["source_file"])
     assert page.name == "index.html"
-    assert page.read_text(encoding="utf-8").find("Content-Security-Policy") >= 0
+    page_text = page.read_text(encoding="utf-8")
+    assert "Content-Security-Policy" in page_text
+    assert "127.0.0.1:1/thozha-fixture-missing.png" in page_text
+    assert "connect-src http://127.0.0.1:1" in page_text
+    assert "https://" not in page_text
     assert "missingFixtureVariable" in source.read_text(encoding="utf-8")
     assert stat.S_IMODE(page.stat().st_mode) == 0o600
     assert stat.S_IMODE(source.stat().st_mode) == 0o600

@@ -539,6 +539,13 @@ def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, r
                     raise RuntimeError("Link task entered approval state without a pending approval record")
                 store.mark_link_task_waiting_approval(task_id, pending[-1]["id"])
             else:
+                missing_evidence: list[str] = []
+                if task is not None:
+                    from openjarvis.server.goal_routes import _missing_supervisor_tool_evidence
+
+                    missing_evidence = _missing_supervisor_tool_evidence(
+                        store, task_id, task
+                    )
                 conversation_user_text = next(
                     (
                         str(message.content)
@@ -548,11 +555,31 @@ def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, r
                     ),
                     "",
                 )
-                store.finish_link_task(
-                    task_id,
-                    result_text=text,
-                    conversation_user_text=conversation_user_text,
-                )
+                if missing_evidence:
+                    store.record_event(
+                        task_id,
+                        "link_task.workflow_evidence_missing",
+                        {"requirements": missing_evidence[:16]},
+                    )
+                    store.finish_link_task(
+                        task_id,
+                        result_text=text,
+                        needs_review_reason="supervisor_tool_evidence_missing",
+                    )
+                    current = store.get_task(task_id)
+                    if current and current["state"] == "VERIFYING":
+                        store.transition(
+                            task_id,
+                            "FAILED",
+                            error="supervisor_tool_evidence_missing",
+                            evidence={"missing_requirements": missing_evidence[:16]},
+                        )
+                else:
+                    store.finish_link_task(
+                        task_id,
+                        result_text=text,
+                        conversation_user_text=conversation_user_text,
+                    )
                 task = store.get_task(task_id)
         if task and task["state"] == "VERIFYING":
             store.transition(task_id, "COMPLETED", evidence={"response_returned": True})

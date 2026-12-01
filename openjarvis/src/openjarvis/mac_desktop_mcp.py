@@ -436,8 +436,8 @@ def _create_browser_fixture() -> dict[str, Any]:
     files = {
         "index.html": """<!doctype html>
 <html><head><meta charset=\"utf-8\"><title>Thozha Disposable DevTools Fixture</title>
-<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self' file:; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';\"></head>
-<body><h1>Disposable local JavaScript fixture</h1><script src=\"app.js\"></script></body></html>
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self' file:; connect-src http://127.0.0.1:1; img-src http://127.0.0.1:1; object-src 'none'; base-uri 'none'; form-action 'none';\"></head>
+<body><h1>Disposable local JavaScript fixture</h1><img src=\"http://127.0.0.1:1/thozha-fixture-missing.png\"><script src=\"app.js\"></script></body></html>
 """,
         "app.js": """function triggerFixtureError() {
   return missingFixtureVariable.toLowerCase();
@@ -1300,7 +1300,7 @@ def tool_list():
           {"name":"desktop_apps","description":"List only running applications explicitly allowed by the administrator's exact bundle-ID allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"desktop_observe","description":"Read accessible windows and structured controls only when the app is both administrator-allowlisted and named in the owner task scope. Selectors can use exact role, label, or identifier.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","maxLength":200}},"required":["app"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"computer_use_observe","description":"Observe one owner-scoped, administrator-allowlisted application window using its native Accessibility tree and a window-only screenshot. The image is returned to the task model for this explicitly requested computer-use task; unrelated windows and the full desktop are excluded. The returned short-lived observation ID is required for coordinate input.","inputSchema":{"type":"object","properties":{"app":{"type":"string","maxLength":255},"pid":{"type":"integer","minimum":1},"windowTitle":{"type":"string","minLength":1,"maxLength":200}},"required":["app","windowTitle"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
-          {"name":"get_active_app","description":"Read the frontmost Mac app and window title.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
+          {"name":"get_active_app","description":"Read only the foreground app identity when it is in the administrator and owner task allowlists; unrelated app names and window titles are redacted.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"capture_screen","description":"Capture the current screen for visual analysis; screenshot is sent to GPT-6 Luna.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
     if MODE in {"control","workspace"}:
@@ -1334,7 +1334,7 @@ def tool_list():
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
     if MODE in {"control", "workspace"}:
-        common.append({"name":"computer_use_create_fixture","description":"Create one fixed harmless local webpage with a deliberate JavaScript ReferenceError in the private task workspace. Available only for an owner-scoped Chrome DevTools diagnosis. It writes no arbitrary model-supplied code and loads no external resources.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}})
+        common.append({"name":"computer_use_create_fixture","description":"Create one fixed harmless local webpage with a deliberate JavaScript ReferenceError in the private task workspace. Available only for an owner-scoped Chrome DevTools diagnosis. It writes no arbitrary model-supplied code; its only network request is a deterministic loopback request to 127.0.0.1:1 and it contacts no external host.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}})
     if MODE in {"control", "workspace"}:
         common += [
           {"name":"finder_list_directory","description":"List visible file and folder names plus basic metadata from an exact owner-authorized Finder directory. Hidden entries, symlinks, and file contents are excluded.","inputSchema":{"type":"object","properties":{"directory":{"type":"string","maxLength":1024},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["directory"],"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
@@ -1544,6 +1544,8 @@ def call_tool(name,args):
                 all_observed_text = observed_text + "\n" + ocr_text
                 console_reference_error = bool(re.search(r"ReferenceError|missingFixtureVariable", all_observed_text, re.I))
                 console_source_line = bool(re.search(r"app\.js(?::|\s+line\s+)2\b", all_observed_text, re.I))
+                network_failure = bool(re.search(r"ERR_CONNECTION_REFUSED|ERR_UNSAFE_PORT|Failed to fetch|Failed to load resource", all_observed_text, re.I))
+                fixture_request = "127.0.0.1:1" in all_observed_text
                 details = {
                     "observation_id_sha256": hashlib.sha256(observation_id.encode()).hexdigest(),
                     "window_id": picture["windowId"],
@@ -1560,6 +1562,8 @@ def call_tool(name,args):
                     "ocr_line_count": len(ocr_lines),
                     "console_reference_error_observed": console_reference_error,
                     "console_source_line_observed": console_source_line,
+                    "console_network_failure_observed": network_failure and fixture_request,
+                    "fixture_loopback_request_observed": fixture_request,
                 }
                 _record_desktop_event("visual_observed", tool=name, app=app, success=True, details=details)
                 content = [

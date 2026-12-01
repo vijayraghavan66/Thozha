@@ -1829,3 +1829,106 @@ def test_supervised_agent_error_result_does_not_complete_task(tmp_path, monkeypa
 
     assert store.get_task(task_id)["state"] == "FAILED"
     store.close()
+
+
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_link_task_completion_requires_supervisor_evidence(
+    tmp_path, monkeypatch, with_evidence
+):
+    from types import SimpleNamespace
+
+    from openjarvis.server import routes
+    from openjarvis.server.models import ChatCompletionRequest, ChatMessage
+    from openjarvis.tasks.supervisor import SupervisorStore
+
+    objective = (
+        "Create a disposable local webpage with a JavaScript error. Use Chrome "
+        "DevTools to inspect app.js line 2. Use computer use."
+    )
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    task_ref = store.create_link_task(
+        objective,
+        capability_scope=["assistant"],
+        idempotency_key="devtools-evidence-test-0001",
+        owner_actor="device:" + "e" * 32,
+    )
+    store.start_link_task(
+        task_ref["task_id"],
+        objective_digest=task_ref["objective_digest"],
+        objective_text_digest=task_ref["objective_digest"],
+        capability_scope=["assistant"],
+        idempotency_key=task_ref["idempotency_key"],
+    )
+    task_id = task_ref["task_id"]
+    if with_evidence:
+        store.record_event(
+            task_id,
+            "mac.desktop.computer_use_fixture_created",
+            {"app": "agent-browser", "success": True, "fixture_id": "fixture_1"},
+        )
+        store.record_event(
+            task_id,
+            "mac.desktop.dispatch_completed",
+            {
+                "app": "agent-browser",
+                "action": "press_key",
+                "key": "cmd+alt+i",
+                "verified": True,
+            },
+        )
+        store.record_event(
+            task_id,
+            "mac.desktop.visual_observed",
+            {
+                "app": "agent-browser",
+                "page_url": "file:///tmp/task/fixture/index.html",
+                "console_reference_error_observed": True,
+                "console_source_line_observed": True,
+                "console_network_failure_observed": True,
+                "fixture_loopback_request_observed": True,
+            },
+        )
+    monkeypatch.setattr(
+        "openjarvis.tasks.supervisor.get_supervisor_store", lambda: store
+    )
+    monkeypatch.setattr(
+        routes,
+        "_handle_agent",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="Partial DevTools diagnosis."
+                        if not with_evidence
+                        else "Verified DevTools diagnosis."
+                    )
+                )
+            ]
+        ),
+    )
+    request = ChatCompletionRequest(
+        model="test-model",
+        messages=[ChatMessage(role="user", content=objective)],
+        stream=False,
+    )
+
+    routes._run_supervised_agent(task_id, None, object(), "test-model", request)
+
+    task = store.get_task(task_id)
+    run = store.link_task_run(task_id)
+    if with_evidence:
+        assert task["state"] == "COMPLETED"
+        assert run["status"] == "COMPLETED"
+    else:
+        assert task["state"] == "FAILED"
+        assert run["status"] == "NEEDS_REVIEW"
+        assert run["result_summary"] == "Partial DevTools diagnosis."
+        evidence_event = next(
+            event
+            for event in store.events(task_id)
+            if event["event_type"] == "link_task.workflow_evidence_missing"
+        )
+        assert evidence_event["payload"]["requirements"] == [
+            "Chrome DevTools JavaScript error, source-line, and failed loopback request diagnosis"
+        ]
+    store.close()

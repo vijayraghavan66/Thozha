@@ -190,6 +190,34 @@ def test_chrome_public_search_visual_scope_and_safe_target_policy(tmp_path, monk
     store.close()
 
 
+def test_active_app_identity_is_automatic_only_with_owner_scoped_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "agent-browser")
+    store, task_ref = _link_task(tmp_path, "Open Chrome and inspect its search results")
+    task = store.get_task(task_ref["task_id"])
+
+    scoped = classify_mac_operation(
+        task,
+        tool="get_active_app",
+        arguments={},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert scoped.outcome == "ALLOWED_AUTOMATICALLY"
+    assert "filtered" in scoped.reason
+
+    unscoped_root = tmp_path / "unscoped"
+    unscoped_root.mkdir()
+    unscoped_store, unscoped_ref = _link_task(unscoped_root, "Check something useful")
+    unscoped = classify_mac_operation(
+        unscoped_store.get_task(unscoped_ref["task_id"]),
+        tool="get_active_app",
+        arguments={},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert unscoped.outcome == "APPROVAL_REQUIRED"
+    store.close()
+    unscoped_store.close()
+
+
 def test_devtools_fixture_is_task_owned_and_local_navigation_is_exact(tmp_path, monkeypatch):
     from openjarvis.tasks.task_workspace import TaskWorkspace
 
@@ -203,6 +231,56 @@ def test_devtools_fixture_is_task_owned_and_local_navigation_is_exact(tmp_path, 
     scope, _ = task_authorization_scope(task)
     assert scope["chrome_devtools"] is True
     assert scope["browser_fixture"] is True
+    network_selector = {"field": "label", "value": "Network"}
+    assert classify_mac_operation(
+        task,
+        tool="desktop_action",
+        arguments={
+            "app": "agent-browser",
+            "action": "click",
+            "interactionMode": "foreground",
+            "windowTitle": "DevTools",
+            "selector": network_selector,
+            "precondition": {"selector": network_selector},
+            "expected": {"exists": True, "selector": network_selector},
+        },
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "ALLOWED_WITH_TASK_SCOPE"
+    fixture_selector = {
+        "field": "label",
+        "value": "Thozha Disposable DevTools Fixture - Memory usage - 16.7 MB",
+    }
+    fixture_tab_action = {
+        "app": "agent-browser",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "New Tab - Google Chrome",
+        "selector": fixture_selector,
+        "precondition": {
+            "selector": fixture_selector,
+            "valueContains": "Thozha Disposable DevTools Fixture",
+        },
+        "expected": {"exists": True, "selector": fixture_selector},
+    }
+    assert classify_mac_operation(
+        task,
+        tool="desktop_action",
+        arguments=fixture_tab_action,
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "ALLOWED_WITH_TASK_SCOPE"
+    for altered in (
+        {**fixture_tab_action, "windowTitle": "Personal Gmail"},
+        {
+            **fixture_tab_action,
+            "selector": {"field": "label", "value": "Delete all browsing data"},
+        },
+    ):
+        assert classify_mac_operation(
+            task,
+            tool="desktop_action",
+            arguments=altered,
+            allowlisted_apps=frozenset({"agent-browser"}),
+        ).outcome == "APPROVAL_REQUIRED"
     assert classify_mac_operation(
         task,
         tool="computer_use_create_fixture",

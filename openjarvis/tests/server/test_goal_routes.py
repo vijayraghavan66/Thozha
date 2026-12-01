@@ -109,7 +109,7 @@ def test_devtools_goal_requires_fixture_shortcut_and_console_line_evidence(tmp_p
     )
     task_id = task_ref["task_id"]
     task = store.get_task(task_id)
-    assert "Chrome DevTools JavaScript error and source-line diagnosis" in _missing_supervisor_tool_evidence(store, task_id, task)
+    assert "Chrome DevTools JavaScript error, source-line, and failed loopback request diagnosis" in _missing_supervisor_tool_evidence(store, task_id, task)
     store.record_event(task_id, "mac.desktop.computer_use_fixture_created", {
         "operation": "computer_use_create_fixture", "app": "agent-browser",
         "success": True, "fixture_id": "fixture_1234",
@@ -126,8 +126,9 @@ def test_devtools_goal_requires_fixture_shortcut_and_console_line_evidence(tmp_p
         "operation": "computer_use_observe", "app": "agent-browser",
         "success": True, "page_url": "file:///tmp/task/BrowserFixtures/fixture_1234/index.html",
         "console_reference_error_observed": True, "console_source_line_observed": True,
+        "console_network_failure_observed": True, "fixture_loopback_request_observed": True,
     })
-    assert "Chrome DevTools JavaScript error and source-line diagnosis" not in _missing_supervisor_tool_evidence(
+    assert "Chrome DevTools JavaScript error, source-line, and failed loopback request diagnosis" not in _missing_supervisor_tool_evidence(
         store, task_id, store.get_task(task_id)
     )
     store.close()
