@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from threading import Barrier
 
 import pytest
 
@@ -70,6 +72,61 @@ def test_expired_archive_is_removed_and_not_downloadable(tmp_path):
         assert store.list_for_task(TASK, DEVICE) == []
         with pytest.raises(ArtifactStoreError):
             store.download(TASK, DEVICE, item.artifact_id)
+
+
+def test_expired_manifest_can_be_recreated_without_a_failed_retry(tmp_path):
+    now = [1_000_000.0]
+    export = make_export({"app.py": b"version one"})
+    with ArtifactStore(
+        tmp_path / "artifacts", tmp_path / "store.db", clock=lambda: now[0]
+    ) as store:
+        first = store.create_bundle(task_id=TASK, device_id=DEVICE, export=export)
+        first_path = tmp_path / "artifacts" / TASK / first.file_name
+        assert first_path.is_file()
+        now[0] += 8 * 24 * 60 * 60
+        replacement = store.create_bundle(task_id=TASK, device_id=DEVICE, export=export)
+        assert replacement.artifact_id == first.artifact_id
+        assert replacement.archive_sha256 == first.archive_sha256
+        assert store.download(TASK, DEVICE, replacement.artifact_id)[1]
+
+
+def test_concurrent_idempotent_exports_do_not_delete_the_winning_archive(tmp_path):
+    root = tmp_path / "artifacts"
+    database = tmp_path / "store.db"
+    first_store = ArtifactStore(root, database)
+    second_store = ArtifactStore(root, database)
+    export = make_export({"app.py": b"same authorized export"})
+    start = Barrier(2)
+
+    def create(store):
+        start.wait(timeout=2)
+        return store.create_bundle(task_id=TASK, device_id=DEVICE, export=export)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(create, (first_store, second_store)))
+        assert first.artifact_id == second.artifact_id
+        artifact, data = first_store.download(TASK, DEVICE, first.artifact_id)
+        assert artifact.archive_sha256 == hashlib.sha256(data).hexdigest()
+        assert len(first_store.list_for_task(TASK, DEVICE)) == 1
+    finally:
+        first_store.close()
+        second_store.close()
+
+
+def test_store_startup_purges_expired_artifacts_for_unopened_tasks(tmp_path):
+    now = [1_000_000.0]
+    root = tmp_path / "artifacts"
+    database = tmp_path / "store.db"
+    with ArtifactStore(root, database, clock=lambda: now[0]) as store:
+        expired = store.create_bundle(
+            task_id=TASK, device_id=DEVICE, export=make_export({"app.py": b"pass"})
+        )
+        expired_path = root / TASK / expired.file_name
+    now[0] += 8 * 24 * 60 * 60
+    with ArtifactStore(root, database, clock=lambda: now[0]) as reopened:
+        assert reopened.list_for_task(TASK, DEVICE) == []
+        assert not expired_path.exists()
 
 
 def test_invalid_paths_and_manifest_tampering_are_rejected(tmp_path):

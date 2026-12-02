@@ -8,11 +8,11 @@ import re
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import zipfile
-import threading
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -137,6 +137,10 @@ class ArtifactStore:
                 UNIQUE(task_id, manifest_sha256)
             )"""
         )
+        # Retention must not depend on a client reopening each old task.
+        # Prune indexed archives at store startup, then again before a task
+        # hits its per-task artifact limit or retries an idempotent export.
+        self.cleanup_expired()
 
     def close(self) -> None:
         self._db.close()
@@ -235,51 +239,72 @@ class ArtifactStore:
         os.chmod(task_dir, 0o700, follow_symlinks=False)
         path = task_dir / file_name
 
-        with self._lock, self._db:
-            existing = self._db.execute(
-                "SELECT * FROM task_artifacts WHERE task_id=? AND manifest_sha256=?",
-                (task_id, manifest_digest),
-            ).fetchone()
-            if existing:
-                prior = self._row_to_artifact(existing)
-                self.download(task_id, device_id, prior.artifact_id)
-                return prior
-            count = self._db.execute("SELECT COUNT(*) FROM task_artifacts WHERE task_id=?", (task_id,)).fetchone()[0]
-            if count >= MAX_ARTIFACTS_PER_TASK:
-                raise ArtifactStoreError("task artifact retention limit is exhausted")
-            temp_fd, temp_name = tempfile.mkstemp(prefix=".jarvis-artifact-", suffix=".tmp", dir=task_dir)
-            created_file = False
+        self._expire_task(task_id)
+        prior: StoredArtifact | None = None
+        temp_name: str | None = None
+        created_file = False
+        with self._lock:
+            # Serialize idempotent exports across processes sharing this DB.
+            self._db.execute("BEGIN IMMEDIATE")
             try:
-                os.fchmod(temp_fd, 0o600)
-                with os.fdopen(temp_fd, "wb") as stream:
-                    stream.write(archive_bytes)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                if path.exists() or path.is_symlink():
-                    raise ArtifactStoreError("artifact output path already exists")
-                os.replace(temp_name, path)
-                created_file = True
-                dir_fd = os.open(task_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
-                self._db.execute(
-                    "INSERT INTO task_artifacts VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (artifact_id, task_id, device_id, file_name, len(archive_bytes), archive_sha,
-                     manifest_digest, json.dumps(normalized, sort_keys=True, separators=(",", ":")), created, expires),
-                )
+                existing = self._db.execute(
+                    "SELECT * FROM task_artifacts WHERE task_id=? AND manifest_sha256=?",
+                    (task_id, manifest_digest),
+                ).fetchone()
+                if existing:
+                    prior = self._row_to_artifact(existing)
+                    self._db.commit()
+                else:
+                    count = self._db.execute(
+                        "SELECT COUNT(*) FROM task_artifacts WHERE task_id=?",
+                        (task_id,),
+                    ).fetchone()[0]
+                    if count >= MAX_ARTIFACTS_PER_TASK:
+                        raise ArtifactStoreError("task artifact retention limit is exhausted")
+                    temp_fd, temp_name = tempfile.mkstemp(
+                        prefix=".jarvis-artifact-", suffix=".tmp", dir=task_dir
+                    )
+                    os.fchmod(temp_fd, 0o600)
+                    with os.fdopen(temp_fd, "wb") as stream:
+                        stream.write(archive_bytes)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if path.exists() or path.is_symlink():
+                        raise ArtifactStoreError("artifact output path already exists")
+                    os.replace(temp_name, path)
+                    temp_name = None
+                    created_file = True
+                    dir_fd = os.open(task_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                    self._db.execute(
+                        "INSERT INTO task_artifacts VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            artifact_id, task_id, device_id, file_name,
+                            len(archive_bytes), archive_sha, manifest_digest,
+                            json.dumps(normalized, sort_keys=True, separators=(",", ":")),
+                            created, expires,
+                        ),
+                    )
+                    self._db.commit()
             except Exception:
-                try:
-                    os.unlink(temp_name)
-                except FileNotFoundError:
-                    pass
+                self._db.rollback()
+                if temp_name is not None:
+                    try:
+                        os.unlink(temp_name)
+                    except FileNotFoundError:
+                        pass
                 if created_file:
                     try:
                         os.unlink(path)
                     except FileNotFoundError:
                         pass
                 raise
+        if prior is not None:
+            self.download(task_id, device_id, prior.artifact_id)
+            return prior
         row = self._db.execute("SELECT * FROM task_artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
         assert row is not None
         return self._row_to_artifact(row)
@@ -370,6 +395,23 @@ class ArtifactStore:
                 continue
         self._db.execute("DELETE FROM task_artifacts WHERE task_id=? AND expires_at<=?", (task_id, now))
         self._db.commit()
+
+    def cleanup_expired(self) -> int:
+        """Remove expired indexed archives across tasks without walking user files."""
+        now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        with self._lock:
+            task_rows = self._db.execute(
+                "SELECT DISTINCT task_id FROM task_artifacts WHERE expires_at<=?",
+                (now,),
+            ).fetchall()
+            expired_count = self._db.execute(
+                "SELECT COUNT(*) FROM task_artifacts WHERE expires_at<=?", (now,)
+            ).fetchone()[0]
+            for row in task_rows:
+                task_id = row["task_id"]
+                if _TASK_ID.fullmatch(task_id):
+                    self._expire_task(task_id)
+            return int(expired_count)
 
     @staticmethod
     def _validate_identity(task_id: str, device_id: str) -> None:
