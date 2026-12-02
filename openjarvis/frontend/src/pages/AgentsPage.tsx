@@ -1734,7 +1734,18 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
     'tool_call_end',
     'agent_tick_end',
     'agent_tick_error',
-  ]);
+  ], async () => {
+    try {
+      const latest = await fetchManagedAgent(agentId);
+      setAgent(latest);
+      setActivity(latest.current_activity || '');
+      if (latest.status === 'running' && !runningRef.current) setRunning(true);
+      else if (latest.status !== 'running' && runningRef.current) finishRun();
+      await loadIdle();
+    } catch {
+      // The existing periodic status refresh remains the fallback.
+    }
+  });
 
   // Fallback poll — WS is primary, but this catches missed tick_end events and
   // runs started elsewhere (e.g. the scheduler or the Overview "Run" button).
@@ -3260,7 +3271,7 @@ function LogsTab({ agentId }: { agentId: string }) {
     'tool_call_end',
     'inference_end',
     'agent_learning_completed',
-  ]);
+  ], loadData);
 
   // Merge traces and learning entries into a unified timeline
   type TimelineEntry =

@@ -54,16 +54,20 @@ export function useAgentEvents(
   agentId: string | undefined,
   onEvent: (event: AgentEvent) => void,
   eventTypes?: readonly string[],
+  onReconnect?: () => void | Promise<void>,
 ): void {
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
   const typesRef = useRef(eventTypes);
   typesRef.current = eventTypes;
+  const onReconnectRef = useRef(onReconnect);
+  onReconnectRef.current = onReconnect;
 
   useEffect(() => {
     if (!agentId) return;
     let ws: WebSocket | null = null;
     let closed = false;
+    let connectedOnce = false;
     let retry = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,10 +81,23 @@ export function useAgentEvents(
       }
       ws.onopen = () => {
         retry = 0;
+        if (connectedOnce) {
+          try {
+            void Promise.resolve(onReconnectRef.current?.()).catch(() => {});
+          } catch {
+            // Reconnect recovery is best-effort; the socket stays usable.
+          }
+        }
+        connectedOnce = true;
       };
       ws.onmessage = (msg) => {
         try {
           const payload = JSON.parse(msg.data) as AgentEvent;
+          if (payload.type === 'stream_overflow') {
+            // The server closes slow clients after this marker. Rehydrate from
+            // authoritative state after the replacement socket opens.
+            return;
+          }
           const allowed = typesRef.current;
           if (allowed && !allowed.includes(payload.type)) return;
           onEventRef.current(payload);

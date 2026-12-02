@@ -124,6 +124,59 @@ class TestWSBridge:
 
         asyncio.run(exercise())
 
+    def test_slow_client_receives_overflow_signal_and_forced_resync(self, event_bus):
+        async def exercise():
+            from openjarvis.server.ws_bridge import create_ws_router
+
+            class SlowWebSocket:
+                def __init__(self):
+                    self.app = SimpleNamespace(state=SimpleNamespace(api_key=""))
+                    self.query_params = {"agent_id": "slow-agent"}
+                    self.headers = {}
+                    self.sent = []
+                    self.first_send_started = asyncio.Event()
+                    self.release_send = asyncio.Event()
+                    self.disconnected = asyncio.Event()
+                    self.close_code = None
+
+                async def accept(self, subprotocol=None):
+                    pass
+
+                async def receive(self):
+                    await self.disconnected.wait()
+                    return {"type": "websocket.disconnect"}
+
+                async def send_json(self, payload):
+                    self.sent.append(payload)
+                    if len(self.sent) == 1:
+                        self.first_send_started.set()
+                        await self.release_send.wait()
+
+                async def close(self, code=1000, reason=None):
+                    self.close_code = code
+                    self.disconnected.set()
+
+            websocket = SlowWebSocket()
+            endpoint = create_ws_router(event_bus).routes[0].endpoint
+            handler = asyncio.create_task(endpoint(websocket))
+            await asyncio.sleep(0)
+            event_bus.publish(EventType.AGENT_TICK_START, {"agent_id": "slow-agent"})
+            await asyncio.wait_for(websocket.first_send_started.wait(), timeout=1)
+            for index in range(120):
+                event_bus.publish(
+                    EventType.TOOL_CALL_START,
+                    {"agent": "slow-agent", "tool": f"tool-{index}"},
+                )
+            await asyncio.sleep(0.02)
+            websocket.release_send.set()
+            await asyncio.wait_for(handler, timeout=2)
+
+            assert websocket.close_code == 1013
+            assert any(event["type"] == "stream_overflow" for event in websocket.sent)
+            assert len(websocket.sent) <= 2
+
+        asyncio.run(exercise())
+
     def test_cancelling_handler_cleans_up_child_tasks(self, event_bus):
         async def exercise():
             from openjarvis.server.ws_bridge import create_ws_router

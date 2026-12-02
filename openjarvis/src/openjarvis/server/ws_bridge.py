@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from dataclasses import dataclass
 from typing import Any
 
 from openjarvis.core.events import Event, EventBus, EventType
@@ -31,11 +33,40 @@ _AGENT_EVENTS = {
 }
 
 
+@dataclass
+class _ClientQueue:
+    queue: asyncio.Queue[dict[str, Any]]
+    loop: asyncio.AbstractEventLoop
+    overflowed: bool = False
+
+
 def create_ws_router(event_bus: EventBus) -> Any:
     """Create a FastAPI router with a WebSocket endpoint for agent events."""
     router = APIRouter()
     # Each connected client gets a queue + loop ref for thread-safe event delivery
-    clients: dict[WebSocket, tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = {}
+    clients: dict[WebSocket, _ClientQueue] = {}
+    clients_lock = threading.Lock()
+
+    def _enqueue(client: _ClientQueue, payload: dict[str, Any]) -> None:
+        if client.overflowed:
+            return
+        try:
+            client.queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            # Do not silently lose an arbitrary suffix of the event stream.
+            # Force the client to reconnect and hydrate from authoritative
+            # agent/run state instead of treating a partial timeline as whole.
+            client.overflowed = True
+            while not client.queue.empty():
+                try:
+                    client.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            client.queue.put_nowait({
+                "type": "stream_overflow",
+                "timestamp": payload.get("timestamp", 0),
+                "data": {"resync_required": True},
+            })
 
     def _on_event(event: Event) -> None:
         """Forward event to all connected WebSocket client queues (thread-safe)."""
@@ -44,7 +75,9 @@ def create_ws_router(event_bus: EventBus) -> Any:
             "timestamp": event.timestamp,
             "data": event.data or {},
         }
-        for ws, (queue, loop) in list(clients.items()):
+        with clients_lock:
+            recipients = list(clients.items())
+        for ws, client in recipients:
             agent_filter = getattr(ws, "_agent_filter", None)
             # Tick events carry "agent_id"; tool-call events carry "agent".
             # Match either so a per-agent subscriber actually receives the
@@ -55,8 +88,8 @@ def create_ws_router(event_bus: EventBus) -> Any:
             if agent_filter and event_agent != agent_filter:
                 continue
             try:
-                loop.call_soon_threadsafe(queue.put_nowait, payload)
-            except (RuntimeError, asyncio.QueueFull):
+                client.loop.call_soon_threadsafe(_enqueue, client, payload)
+            except RuntimeError:
                 pass  # Loop closed or client is slow
 
     # Subscribe to all agent events
@@ -79,7 +112,9 @@ def create_ws_router(event_bus: EventBus) -> Any:
         websocket._agent_filter = agent_id  # type: ignore[attr-defined]
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         loop = asyncio.get_running_loop()
-        clients[websocket] = (queue, loop)
+        client = _ClientQueue(queue=queue, loop=loop)
+        with clients_lock:
+            clients[websocket] = client
         recv: asyncio.Task | None = None
         payload: asyncio.Task | None = None
         disconnected = False
@@ -100,12 +135,18 @@ def create_ws_router(event_bus: EventBus) -> Any:
                         break
                     recv = asyncio.create_task(websocket.receive())
                 if payload in done:
-                    await websocket.send_json(payload.result())
+                    event = payload.result()
+                    await websocket.send_json(event)
+                    if event.get("type") == "stream_overflow":
+                        disconnected = True
+                        await websocket.close(code=1013)
+                        break
                     payload = asyncio.create_task(queue.get())
         except WebSocketDisconnect:
             disconnected = True
         finally:
-            clients.pop(websocket, None)
+            with clients_lock:
+                clients.pop(websocket, None)
             pending = [task for task in (recv, payload) if task is not None]
             for task in pending:
                 task.cancel()
