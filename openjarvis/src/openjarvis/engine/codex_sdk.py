@@ -698,6 +698,7 @@ def _mac_mcp_environment_overrides() -> list[str]:
         "THOZHA_MAC_BACKGROUND_AX_APPS",
         "THOZHA_MAC_BACKGROUND_AX_APP_PATHS",
         "THOZHA_BACKGROUND_ONLY",
+        "THOZHA_OVERLAY_GUIDANCE_ONLY",
     )
     return [
         f"mcp_servers.jarvis_mac.env.{name}="

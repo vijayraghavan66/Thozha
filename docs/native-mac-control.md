@@ -38,6 +38,10 @@ The adapter launches a local Node process with a fixed app allowlist, `OPENCOMPU
 
 The Android app prefers the Supervisor's human-readable task summary and event labels instead of raw event-type metadata. Approval controls require a recent successful pending-approval sync, an authoritative pending record, and an unexpired, unresolved decision. When the current Supervisor state cannot be confirmed, decision controls are disabled until refresh.
 
+## Visual overlay prototype
+
+The vendored OpenComputer helper already supplies non-activating annotation panels and a separate ghost pointer. Idle polling is now demand-driven, and `THOZHA_OVERLAY_GUIDANCE_ONLY=1` keeps the activity card click-through with its controls and hover expansion disabled. The Foundation-only `native-overlay-prototype/` package tests normalized cursor/target geometry, reduced-motion state, and terminal-task hiding, and generates an SVG fixture without capturing the desktop. It is a test seam, not a live Supervisor-to-overlay event bridge: the native overlay does not yet render target rectangles or consume task terminal events. No GUI app was launched for this milestone.
+
 ## Disposable native fixture
 
 Build (but do not launch) the fixture with:

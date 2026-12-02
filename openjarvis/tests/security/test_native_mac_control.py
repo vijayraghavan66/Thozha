@@ -490,6 +490,25 @@ def test_vendored_native_helper_contains_no_second_approval_policy():
         assert "ApprovalRequest" not in source
 
 
+def test_native_overlay_guidance_is_nonactivating_clickthrough_and_demand_driven():
+    vendor = mac_desktop_mcp.MAC_CONTROL_VENDOR
+    overlay = (vendor / "native" / "ActivityOverlay.swift").read_text(encoding="utf-8")
+    views = (vendor / "native" / "ActivityViews.swift").read_text(encoding="utf-8")
+
+    assert "var guidanceOnly = ProcessInfo.processInfo.environment" in overlay
+    assert "guard enabled, timer == nil else { return }" in overlay
+    assert "Timer.scheduledTimer(withTimeInterval:1.0/30.0" in overlay
+    assert "panel.ignoresMouseEvents = guidanceOnly ||" in overlay
+    assert "let offered = guidanceOnly ? []" in overlay
+    assert "override var canBecomeKey: Bool { false }" in overlay
+    assert "override var canBecomeMain: Bool { false }" in overlay
+    assert "ignoresMouseEvents = true" in overlay
+    assert "CGEventPost" not in overlay + views
+    assert "CGWarpMouseCursorPosition" not in overlay + views
+    init_body = overlay.split("init(pointer:", 1)[1].split("private func startTimer", 1)[0]
+    assert "Timer.scheduledTimer" not in init_body
+
+
 def test_desktop_action_approval_is_exact_and_one_use(tmp_path, monkeypatch):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     store = SupervisorStore(str(tmp_path / "supervisor.db"))

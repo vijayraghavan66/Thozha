@@ -77,6 +77,8 @@ final class ActivityOverlay {
     var ghostMotion = GhostMotion()
     var lastGhostX: CGFloat?
     var enabled = ProcessInfo.processInfo.environment["OPENCOMPUTER_OVERLAY"] != "0"
+    /// Guidance-only mode never accepts overlay pointer or accessibility actions.
+    var guidanceOnly = ProcessInfo.processInfo.environment["THOZHA_OVERLAY_GUIDANCE_ONLY"] == "1"
     /// Seconds without a request before the indicator hides by itself; 0 keeps it up until `release`.
     /// Agents often end a task without calling release, and the helper lives as long as the MCP client,
     /// so without this the pill would sit in the corner for the rest of the client's session.
@@ -125,7 +127,16 @@ final class ActivityOverlay {
             registryReady = attrs[.type] as? FileAttributeType == .typeDirectory && (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
         } catch { registryReady = false }
         configure(ProcessInfo.processInfo.environment["OPENCOMPUTER_AGENT"] ?? "Agent")
-        timer = Timer.scheduledTimer(withTimeInterval:1.0/60.0,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+    }
+    private func startTimer() {
+        guard enabled, timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval:1.0/30.0,repeats:true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
     }
     static func idleSetting(_ value: String?) -> TimeInterval {
         guard let value = value, let seconds = Double(value.trimmingCharacters(in:.whitespaces)), seconds.isFinite, seconds >= 0 else { return 20 }
@@ -137,6 +148,7 @@ final class ActivityOverlay {
         if !active { view.startedAt = Date(); view.steps = [] }
         app = nil; window = nil; pointOffset = nil; windowID = nil
         foregroundPreparing = true; active = true; lastActivity = Date()
+        startTimer()
         view.appName = cleanLabel(appName,limit:50)
         view.appIcon = nil
         view.action = cleanLabel(action); view.blocked = false
@@ -152,6 +164,7 @@ final class ActivityOverlay {
         let changed = app?.processIdentifier != target.processIdentifier
         if !active { view.startedAt = Date(); view.steps = [] }
         app = target; foregroundPreparing = false; active = true; lastActivity = Date()
+        startTimer()
         view.appName = cleanLabel(target.localizedName ?? target.bundleIdentifier ?? "App",limit:50)
         if changed { view.appIcon = target.bundleURL.map { NSWorkspace.shared.icon(forFile:$0.path) }; pointOffset = nil; window = nil; windowID = nil }
         let root = AXUIElementCreateApplication(target.processIdentifier)
@@ -235,6 +248,7 @@ final class ActivityOverlay {
         throw Failure(code:"PAUSED_BY_USER",message:"The person pressed Take over on the activity indicator, so nothing was dispatched. Actions stay refused until they press Resume there. Ask them in chat if you need to continue, then observe again before acting.",details:["dispatched":false])
     }
     func release() {
+        stopTimer()
         active = false; app = nil; foregroundPreparing = false; window = nil; pointOffset = nil; windowID = nil
         panel.orderOut(nil); ghost.orderOut(nil); view.expanded = false
         revealFrom = 0; revealTo = 0; view.reveal = 0; cardHeight = 0
@@ -242,7 +256,7 @@ final class ActivityOverlay {
         ghostMotion = GhostMotion(); lastGhostX = nil
         if registryReady { try? FileManager.default.removeItem(at:sessionURL) }
     }
-    func shutdown() { timer?.invalidate(); timer = nil; release() }
+    func shutdown() { release() }
     func updateRegistry(force: Bool = false) {
         guard registryReady, force || Date().timeIntervalSince(lastRegistryWrite) > 0.5 else { return }
         lastRegistryWrite = Date()
@@ -298,8 +312,8 @@ final class ActivityOverlay {
         let now = Date()
         view.paused = paused
         // Polling the pointer gives hover behavior without the dots ever taking a click.
-        let pointer = pointerLocation()
-        if panel.isVisible && panel.frame.insetBy(dx:-5,dy:-5).contains(pointer) { lastHover = now }
+        let pointer = guidanceOnly ? NSPoint(x:-1,y:-1) : pointerLocation()
+        if !guidanceOnly && panel.isVisible && panel.frame.insetBy(dx:-5,dy:-5).contains(pointer) { lastHover = now }
         // Nothing has happened for a while: the task is over even if the agent never called release.
         // Kept up while a request runs, a question waits for an answer (or for the agent's retry to pick
         // the answer up), or the pointer is on the card. A pause survives this like it survives release:
@@ -307,12 +321,12 @@ final class ActivityOverlay {
         if idleTimeout > 0, busy == 0, now.timeIntervalSince(lastActivity) > idleTimeout, now.timeIntervalSince(lastHover) > 1 {
             release(); return
         }
-        let expanded = now.timeIntervalSince(lastHover) < 0.25
+        let expanded = !guidanceOnly && now.timeIntervalSince(lastHover) < 0.25
         if view.expanded != expanded { view.expanded = expanded; animateReveal(to:expanded ? 1 : 0); updateRegistry(force:true) }
         updateRegistry()
         view.advanceHold(now:now)
         // Assistive apps can stop or decline, never grant: Allow needs a person's held click.
-        let offered = view.buttons.filter { !$0.needsHold }
+        let offered = guidanceOnly ? [] : view.buttons.filter { !$0.needsHold }
         let titles = offered.map { $0.title }
         if titles != actionTitles {
             actionTitles = titles
@@ -336,8 +350,10 @@ final class ActivityOverlay {
             panel.invalidateShadow()
         }
         // Only the fully open card takes clicks, for its buttons. The dots and the ghost never do.
-        panel.ignoresMouseEvents = !(view.expanded && reveal > 0.95)
-        view.hovered = view.button(at:NSPoint(x:pointer.x - panel.frame.minX,y:panel.frame.maxY - pointer.y))
+        panel.ignoresMouseEvents = guidanceOnly || !(view.expanded && reveal > 0.95)
+        view.hovered = guidanceOnly
+            ? nil
+            : view.button(at:NSPoint(x:pointer.x - panel.frame.minX,y:panel.frame.maxY - pointer.y))
         if !panel.isVisible { panel.orderFrontRegardless() }
         view.needsDisplay = true
         if app != nil && Date().timeIntervalSince(lastWindowRefresh) >= 0.15 {
