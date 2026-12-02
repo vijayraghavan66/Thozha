@@ -418,6 +418,17 @@ def test_mac_mcp_child_receives_exact_admin_app_allowlist(monkeypatch):
     )
 
 
+def test_guidance_only_overlay_configuration_reaches_native_mcp_child(monkeypatch):
+    monkeypatch.setenv("THOZHA_OVERLAY_GUIDANCE_ONLY", "1")
+
+    overrides = set(codex_sdk._config_overrides("control"))
+
+    assert (
+        'mcp_servers.jarvis_mac.env.THOZHA_OVERLAY_GUIDANCE_ONLY="1"'
+        in overrides
+    )
+
+
 def test_read_only_link_scope_enables_only_fixed_disk_tool(tmp_path, monkeypatch):
     from openjarvis.tasks import supervisor
     from openjarvis.tasks.supervisor import bind_task
