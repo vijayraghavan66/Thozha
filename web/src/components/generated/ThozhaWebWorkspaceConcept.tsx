@@ -390,6 +390,7 @@ export function ThozhaWebWorkspaceConcept({
   const taskParam = new URLSearchParams(hash.split('?')[1]).get('task');
   const taskId = taskParam && /^[0-9a-f]{32}$/.test(taskParam) ? taskParam : undefined;
   const [taskDraft, setTaskDraft] = useState<string>();
+  const [conversationDraft, setConversationDraft] = useState<string>();
   const [visitedChat, setVisitedChat] = useState(
     () => currentPage(window.location.hash) === 'AI Workspace'
   );
@@ -1140,6 +1141,10 @@ export function ThozhaWebWorkspaceConcept({
                         initialTaskId={taskId}
                         draft={taskDraft}
                         clearDraft={() => setTaskDraft(undefined)}
+                        onFollowUp={prompt => {
+                          setConversationDraft(prompt);
+                          go('AI Workspace');
+                        }}
                       />
                     </Suspense>
                   )}
@@ -1196,6 +1201,8 @@ export function ThozhaWebWorkspaceConcept({
                       reduced={motion.reduced}
                       onActivityChange={setChatActivity}
                       workspaceIdentity={supervisorIdentity}
+                      initialDraft={conversationDraft}
+                      clearInitialDraft={() => setConversationDraft(undefined)}
                       onReviewTask={objective => {
                         setTaskDraft(objective);
                         go('Tasks');

@@ -44,6 +44,7 @@ import {
 import type { ConversationAction } from './ConversationActions';
 import { CommandResult } from './CommandResult';
 import { parseSlash, slashCommands, titleFromMessage } from './slashCommands';
+import { VoiceInputDemo } from './VoiceInputDemo';
 
 const maxMessageLength = 16_000;
 const starters = [
@@ -268,6 +269,8 @@ export default function ConversationWorkspace({
   changedConversationId,
   onActivityChange,
   workspaceIdentity,
+  initialDraft,
+  clearInitialDraft,
 }: {
   api: WorkspaceApi;
   active: boolean;
@@ -280,6 +283,8 @@ export default function ConversationWorkspace({
   changedConversationId?: string;
   onActivityChange: (state: IdentityState) => void;
   workspaceIdentity: IdentityState;
+  initialDraft?: string;
+  clearInitialDraft: () => void;
 }) {
   const cache = useQueryClient();
   const [selection, setSelection] = useState<string | null>(null);
@@ -320,6 +325,22 @@ export default function ConversationWorkspace({
   const fieldId = useId();
   const enabled = active && connected;
   useEffect(() => () => activeStream.current?.abort(), []);
+  useEffect(() => {
+    if (!initialDraft) return;
+    focusDraft.current = true;
+    createUncertain.current = false;
+    composerOrigin.current = undefined;
+    setFresh(true);
+    setArchived(false);
+    setFirstDraft(initialDraft);
+    setAttachmentDrafts(previous => omitConversation(previous, '__new__'));
+    setAttachmentFeedback(undefined);
+    setNotice('');
+    setSlashError('');
+    setPaletteDismissed(false);
+    setPaletteIndex(0);
+    clearInitialDraft();
+  }, [initialDraft, clearInitialDraft]);
   useEffect(() => () => composerResize.current?.cancel(), []);
   useEffect(() => {
     if (!changedConversationId) return;
@@ -1308,9 +1329,14 @@ export default function ConversationWorkspace({
                 >
                   <WorkspaceIcon name="attach" />
                 </button>
+                <VoiceInputDemo
+                  disabled={composerDisabled}
+                  onTranscript={sample => updateDraft(draft ? `${draft}\n${sample}` : sample)}
+                />
                 <span id={fieldId} className="sr-only">
                   PNG, JPEG, or PDF · 8 MiB each · up to 5 per message . Enter to send. Shift+Enter
-                  for a new line. Slash for commands.
+                  for a new line. Slash for commands. Voice demo simulates events and never accesses
+                  the microphone.
                 </span>
                 <details className="th-composer-help">
                   <summary aria-label="Message help" title="Attachments and keyboard shortcuts">

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Chip,
@@ -13,12 +13,152 @@ import {
 } from '../components/ui';
 import { field, formatDate, muted, outline, solid } from '../components/styles';
 import { type WorkspaceApi } from '../api/client';
-import { type SupervisorTask, type SupervisorEvent, type TaskInput } from '../api/control';
+import {
+  type SupervisorArtifact,
+  type SupervisorEvent,
+  type SupervisorTask,
+  type TaskInput,
+} from '../api/control';
 import { approvalsKey, controlError, tasksKey } from './controlState';
 import { isTerminalTask, useTaskProgress } from './useTaskProgress';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
 
 type TaskFilter = 'all' | 'active' | 'completed' | 'waiting-approval' | 'failed';
+
+function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
+  const readiness = useQuery({
+    queryKey: ['web-control', 'supervisor-readiness'],
+    queryFn: ({ signal }) => api.supervisorReadiness(signal),
+    enabled: connected,
+    refetchInterval: connected ? 30_000 : false,
+  });
+  const worker = readiness.data?.components.supervisor_worker;
+  const engine = readiness.data?.components.engine;
+  const label = !connected
+    ? 'Connection unverified'
+    : readiness.isPending
+      ? 'Checking status…'
+      : readiness.isError
+        ? 'Status unavailable'
+        : worker?.state === 'ready' && engine?.state === 'ready'
+          ? 'Ready'
+          : 'Needs attention';
+  return (
+    <Panel cls="p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xs font-semibold">Agent status</h2>
+          <p role="status" className={`mt-1 ${muted}`}>
+            {label}
+          </p>
+        </div>
+        <Chip>{readiness.data?.status?.toUpperCase() ?? 'WEB v1'}</Chip>
+      </div>
+      {readiness.data && (
+        <p className={`mt-2 text-[11px] ${muted}`}>
+          Supervisor worker: {worker?.state ?? 'unknown'} · Engine: {engine?.state ?? 'unknown'} · Device mapping:{' '}
+          {readiness.data.components.device_mapping.state}
+        </p>
+      )}
+      <p className={`mt-2 text-[11px] ${muted}`}>
+        Web v1 reports service readiness; installed-agent inventory is not exposed.
+      </p>
+      {readiness.isError && (
+        <button type="button" className={`${outline} mt-2`} onClick={() => void readiness.refetch()}>
+          Retry status
+        </button>
+      )}
+    </Panel>
+  );
+}
+
+function TaskArtifacts({
+  api,
+  taskId,
+  connected,
+}: {
+  api: WorkspaceApi;
+  taskId: string;
+  connected: boolean;
+}) {
+  const list = useQuery({
+    queryKey: ['web-control', 'artifacts', taskId],
+    queryFn: ({ signal }) => api.listArtifacts(taskId, signal),
+    enabled: connected,
+  });
+  const download = useRef<AbortController | null>(null);
+  const [working, setWorking] = useState<string>();
+  const [message, setMessage] = useState<{ error: boolean; text: string }>();
+  useEffect(() => () => download.current?.abort(), []);
+
+  async function save(item: SupervisorArtifact) {
+    if (download.current) return;
+    const controller = new AbortController();
+    download.current = controller;
+    setWorking(item.artifact_id);
+    setMessage(undefined);
+    try {
+      const zip = await api.downloadArtifact(item, controller.signal);
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(zip);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = item.file_name.toLowerCase().endsWith('.zip')
+        ? item.file_name
+        : `${item.artifact_id}.zip`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setMessage({
+        error: false,
+        text: 'Archive verified against the server SHA-256 and sent to your downloads.',
+      });
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setMessage({
+          error: true,
+          text: `${controlError(error, 'download the archive')} No file was saved.`,
+        });
+    } finally {
+      if (download.current === controller) {
+        download.current = null;
+        if (!controller.signal.aborted) setWorking(undefined);
+      }
+    }
+  }
+
+  return (
+    <section className="mt-3" aria-label="Task artifacts">
+      {!connected && <p className={muted}>Reconnect to check saved task artifacts.</p>}
+      {list.isPending && connected && <Loading label="Checking for authorized artifacts…" />}
+      {list.isError && (
+        <Notice error retry={connected ? () => void list.refetch() : undefined}>
+          {controlError(list.error, 'list artifacts')}
+        </Notice>
+      )}
+      {list.isSuccess && list.data.artifacts.length === 0 && (
+        <p className={muted}>No archives were published for this task.</p>
+      )}
+      {list.data?.artifacts.map(item => (
+        <Row
+          key={item.artifact_id}
+          main={item.file_name}
+          sub={`${item.size_bytes.toLocaleString()} bytes · ${item.files.length} files`}
+          right={
+            <button
+              type="button"
+              className={outline}
+              disabled={!connected || Boolean(working)}
+              onClick={() => void save(item)}
+            >
+              {working === item.artifact_id ? 'Verifying…' : 'Download ZIP'}
+            </button>
+          }
+        />
+      ))}
+      {message && <Notice error={message.error}>{message.text}</Notice>}
+    </section>
+  );
+}
 
 function TaskList({
   api,
@@ -337,15 +477,18 @@ function TaskDetailPanel({
   taskId,
   connected,
   onClose,
+  onFollowUp,
 }: {
   api: WorkspaceApi;
   taskId: string;
   connected: boolean;
   onClose: () => void;
+  onFollowUp: (prompt: string) => void;
 }) {
   const { task, timeline, mode, error, retry } = useTaskProgress(api, taskId, connected);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [showResult, setShowResult] = useState(false);
+  const [showArtifacts, setShowArtifacts] = useState(false);
   const cache = useQueryClient();
 
   const cancel = useMutation({
@@ -359,6 +502,17 @@ function TaskDetailPanel({
   });
 
   const terminal = task && isTerminalTask(task.state);
+  const progress = !connected
+    ? 'Offline · showing the last received task data.'
+    : mode === 'following'
+      ? 'Following supervisor events.'
+      : mode === 'loading'
+        ? 'Loading saved task progress…'
+        : mode === 'reconnecting'
+          ? 'Reconnecting and replaying saved progress.'
+          : mode === 'history'
+            ? 'Showing recorded task history.'
+            : null;
 
   return (
     <Panel cls="p-5">
@@ -378,6 +532,18 @@ function TaskDetailPanel({
             return controlError(err, 'read task progress');
           })()}
         </Notice>
+      )}
+      {progress && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className={muted}>
+            {progress}
+          </p>
+          {connected && mode !== 'following' && (
+            <button type="button" className={outline} onClick={retry}>
+              Reconnect
+            </button>
+          )}
+        </div>
       )}
       {task?.state === 'WAITING_APPROVAL' && (
         <Notice>
@@ -408,10 +574,37 @@ function TaskDetailPanel({
               <MarkdownMessage content={task.result_text} />
             </div>
           )}
+          <button
+            type="button"
+            className={`${outline} mt-3`}
+            onClick={() => {
+              const context = task.result_text!.slice(0, 10_000);
+              const omitted =
+                task.result_text!.length > context.length ? '\n\n[Result excerpt shortened]' : '';
+              onFollowUp(
+                `I want to follow up on this completed task: ${task.summary || taskId}\n\nResult:\n${context}${omitted}\n\nPlease help me continue from here.`
+              );
+            }}
+          >
+            Ask a follow-up
+          </button>
         </>
       )}
       {task?.state === 'COMPLETED' && task.result_text == null && (
         <Notice>No result text was returned by the supervisor.</Notice>
+      )}
+      {task?.state === 'COMPLETED' && (
+        <div className="mt-3">
+          <button
+            type="button"
+            className={outline}
+            aria-expanded={showArtifacts}
+            onClick={() => setShowArtifacts(open => !open)}
+          >
+            {showArtifacts ? 'Hide task artifacts' : 'Check task artifacts'}
+          </button>
+          {showArtifacts && <TaskArtifacts api={api} taskId={taskId} connected={connected} />}
+        </div>
       )}
       {!terminal && (
         <button
@@ -475,6 +668,7 @@ export function AutonomousWorkspace({
   initialTaskId,
   draft,
   clearDraft,
+  onFollowUp,
 }: {
   api: WorkspaceApi;
   devices: { device_id: string; device_name: string }[];
@@ -482,6 +676,7 @@ export function AutonomousWorkspace({
   initialTaskId?: string;
   draft?: string;
   clearDraft: () => void;
+  onFollowUp: (prompt: string) => void;
 }) {
   const [selectedTask, setSelectedTask] = useState<string | undefined>(initialTaskId);
   const [showNewTask, setShowNewTask] = useState(Boolean(draft));
@@ -511,6 +706,7 @@ export function AutonomousWorkspace({
       />
       <div className="grid min-w-0 gap-4 lg:grid-cols-[320px_1fr]">
         <div className="space-y-4">
+          <AgentStatus api={api} connected={connected} />
           <TaskList
             api={api}
             connected={connected}
@@ -532,6 +728,7 @@ export function AutonomousWorkspace({
               taskId={selectedTask}
               connected={connected}
               onClose={() => setSelectedTask(undefined)}
+              onFollowUp={onFollowUp}
             />
           ) : (
             <Panel cls="p-5">
