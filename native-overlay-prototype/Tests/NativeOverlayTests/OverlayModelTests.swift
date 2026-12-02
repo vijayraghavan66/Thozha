@@ -34,6 +34,15 @@ final class OverlayModelTests: XCTestCase {
         XCTAssertEqual(frame.transitionDurationMilliseconds, 0)
     }
 
+    func testGhostInterpolationIsDeterministicAndReducedMotionSnaps() throws {
+        let from = try XCTUnwrap(NormalizedPoint(x: 0.1, y: 0.2))
+        let to = try XCTUnwrap(NormalizedPoint(x: 0.9, y: 0.8))
+        XCTAssertEqual(GhostPointerMotion.interpolate(from: from, to: to, progress: 0, reducedMotion: false), from)
+        XCTAssertEqual(GhostPointerMotion.interpolate(from: from, to: to, progress: 1, reducedMotion: false), to)
+        XCTAssertEqual(GhostPointerMotion.interpolate(from: from, to: to, progress: 0.5, reducedMotion: true), to)
+        XCTAssertNil(GhostPointerMotion.interpolate(from: from, to: to, progress: .nan, reducedMotion: false))
+    }
+
     func testQueuedAndCancelledStatesHideAllOverlayGeometry() throws {
         for state in [OverlayTaskState.queued, .cancelled] {
             let snapshot = OverlaySnapshot(
@@ -114,5 +123,75 @@ final class OverlayModelTests: XCTestCase {
         XCTAssertTrue(svg.contains("pointer-events=\"none\""))
         XCTAssertTrue(svg.contains("data-motion=\"reduced\""))
         XCTAssertFalse(svg.contains("<script"))
+    }
+
+    func testSupervisorEventsPinTaskDeduplicateAndReportSequenceGaps() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-a")
+        let started = SupervisorOverlayEvent(taskID: "task-a", seq: 1, eventType: "link_task.started")
+        XCTAssertEqual(reducer.apply(started), .applied)
+        XCTAssertEqual(reducer.state, .running)
+        XCTAssertEqual(reducer.activityLabel, "Working")
+        XCTAssertTrue(reducer.guidanceVisible)
+        XCTAssertEqual(reducer.apply(started), .duplicate)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-b", seq: 2, eventType: "task.state")), .rejected)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-a", seq: 3, eventType: "task.state")), .gap(expected: 2, received: 3))
+        XCTAssertEqual(reducer.lastSequence, 1)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-a", seq: 2, eventType: "private.unrelated_event", payload: ["text": .string("ignore me")])), .ignored)
+        XCTAssertEqual(reducer.lastSequence, 2)
+    }
+
+    func testSupervisorLifecycleMapsActivityAndCancellationHidesGuidance() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-cancel")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-cancel", seq: 1, eventType: "mac.safari.research_progress")), .applied)
+        XCTAssertEqual(reducer.activityLabel, "Researching")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-cancel", seq: 2, eventType: "task.cancelled")), .applied)
+        XCTAssertEqual(reducer.state, .cancelled)
+        XCTAssertFalse(reducer.guidanceVisible)
+        XCTAssertEqual(reducer.activityLabel, "Cancelled")
+    }
+
+    func testAgentActivityAndAuthorizedTargetLabelsAreNormalized() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-labels")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-labels", seq: 1, eventType: "agent.thinking")), .applied)
+        XCTAssertEqual(reducer.activityLabel, "Thinking")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-labels", seq: 2, eventType: "mac.target.identified")), .applied)
+        XCTAssertEqual(reducer.activityLabel, "Target identified")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-labels", seq: 3, eventType: "task.state", payload: ["to": .string("REJECTED")])), .applied)
+        XCTAssertEqual(reducer.activityLabel, "Rejected")
+    }
+
+    func testReducerCanResumeFromPersistedSequenceAfterReconnect() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-reconnect", afterSequence: 8)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-reconnect", seq: 9, eventType: "link_task.started")), .applied)
+        XCTAssertEqual(reducer.lastSequence, 9)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-reconnect", seq: 8, eventType: "link_task.queued")), .duplicate)
+    }
+
+    func testSupervisorEventPayloadCannotInjectOverlayLabelOrGeometry() throws {
+        let data = #"{"task_id":"task-safe","seq":1,"event_type":"development.tests_completed","payload":{"step":"<script>steal</script>","target":"other app","state":"RUNNING"}}"#.data(using: .utf8)!
+        let event = try JSONDecoder().decode(SupervisorOverlayEvent.self, from: data)
+        var reducer = SupervisorOverlayReducer(taskID: "task-safe")
+        XCTAssertEqual(reducer.apply(event), .applied)
+        XCTAssertEqual(reducer.activityLabel, "Running tests")
+        XCTAssertFalse(reducer.activityLabel.contains("script"))
+    }
+
+    func testMultiDisplayCoordinateMappingHonorsOriginAndBackingScale() throws {
+        let left = try XCTUnwrap(DisplayGeometry(
+            id: "left", logicalFrame: PixelRect(x: -1280, y: 0, width: 1280, height: 800), backingScale: 1
+        ))
+        let retina = try XCTUnwrap(DisplayGeometry(
+            id: "main", logicalFrame: PixelRect(x: 0, y: 0, width: 1440, height: 900), backingScale: 2
+        ))
+        XCTAssertEqual(
+            DisplayCoordinateMapper.backingRect(PixelRect(x: -1200, y: 100, width: 100, height: 40), on: left),
+            PixelRect(x: 80, y: 100, width: 100, height: 40)
+        )
+        XCTAssertEqual(
+            DisplayCoordinateMapper.backingRect(PixelRect(x: 120, y: 50, width: 80, height: 20), on: retina),
+            PixelRect(x: 240, y: 100, width: 160, height: 40)
+        )
+        XCTAssertNil(DisplayCoordinateMapper.backingRect(PixelRect(x: 1440, y: 0, width: 1, height: 1), on: retina))
+        XCTAssertNil(DisplayCoordinateMapper.backingRect(PixelRect(x: 20, y: 20, width: .infinity, height: 1), on: retina))
     }
 }

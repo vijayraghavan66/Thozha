@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 // These windows are visual annotations, never input or activation targets.
-final class AnnotationPanel: NSPanel {
+class AnnotationPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     init(size: NSSize) {
@@ -16,6 +16,19 @@ final class AnnotationPanel: NSPanel {
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         animationBehavior = .none
+    }
+}
+
+/// Bounding-box panel for guidance. Like the ghost panel it cannot activate,
+/// receive input, or appear in the Accessibility tree.
+final class TargetHighlightPanel: AnnotationPanel {
+    init() {
+        super.init(size: NSSize(width: 1, height: 1))
+        hasShadow = false
+        setAccessibilityHidden(true)
+        let view = TargetHighlightView(frame: NSRect(origin: .zero, size: frame.size))
+        view.autoresizingMask = [.width, .height]
+        contentView = view
     }
 }
 
@@ -56,6 +69,7 @@ struct AgentIdentity {
 final class ActivityOverlay {
     let panel = AnnotationPanel(size:NSSize(width:ActivityView.pillWidth,height:ActivityView.pillHeight))
     let ghost = AnnotationPanel(size:GhostView.size)
+    let highlight = TargetHighlightPanel()
     let glass = NSVisualEffectView()
     let view = ActivityView()
     let ghostView = GhostView()
@@ -64,6 +78,7 @@ final class ActivityOverlay {
     var app: NSRunningApplication?
     var foregroundPreparing = false
     var window: AXUIElement?
+    var targetElement: AXUIElement?
     var pointOffset: CGPoint?
     var windowID: CGWindowID?
     var lastRegistryWrite = Date.distantPast
@@ -187,8 +202,12 @@ final class ActivityOverlay {
         else if let window = window { view.windowTitle = cleanLabel(attribute(window,kAXTitleAttribute) as? String ?? "") }
         if let captureWindowID = captureWindowID { windowID = captureWindowID }
         if let element = element, let rect = elementFrame(element), let window = window, let frame = elementFrame(window) {
+            targetElement = element
             pointOffset = CGPoint(x:rect.midX-frame.minX,y:rect.midY-frame.minY)
             ghostView.pulseUntil = Date().addingTimeInterval(0.6)
+        } else {
+            targetElement = nil
+            highlight.orderOut(nil)
         }
         view.action = cleanLabel(action); view.blocked = false
         record(view.action)
@@ -249,8 +268,8 @@ final class ActivityOverlay {
     }
     func release() {
         stopTimer()
-        active = false; app = nil; foregroundPreparing = false; window = nil; pointOffset = nil; windowID = nil
-        panel.orderOut(nil); ghost.orderOut(nil); view.expanded = false
+        active = false; app = nil; foregroundPreparing = false; window = nil; targetElement = nil; pointOffset = nil; windowID = nil
+        panel.orderOut(nil); ghost.orderOut(nil); highlight.orderOut(nil); view.expanded = false
         revealFrom = 0; revealTo = 0; view.reveal = 0; cardHeight = 0
         view.steps = []; view.blocked = false
         ghostMotion = GhostMotion(); lastGhostX = nil
@@ -370,7 +389,7 @@ final class ActivityOverlay {
     }
     func refreshGhost() {
         guard let app = app, !app.isHidden, let window = window, let frame = elementFrame(window),
-              (attribute(window,kAXMinimizedAttribute) as? Bool) != true else { ghostReason = "hidden-or-no-window"; ghost.orderOut(nil); return }
+              (attribute(window,kAXMinimizedAttribute) as? Bool) != true else { ghostReason = "hidden-or-no-window"; ghost.orderOut(nil); highlight.orderOut(nil); return }
         let title = cleanLabel(attribute(window,kAXTitleAttribute) as? String ?? "")
         if !title.isEmpty { view.windowTitle = title }
         let offset = pointOffset ?? CGPoint(x:min(40,frame.width/2),y:min(65,frame.height/2))
@@ -396,16 +415,43 @@ final class ActivityOverlay {
         }
         let visible = onScreen && result == .success && hitPID == app.processIdentifier && sameWindow
         ghostReason = visible ? "visible" : !onScreen ? "offscreen" : result != .success ? "hit-test-unavailable" : "occluded"
-        guard visible, let primary = NSScreen.screens.first else { ghost.orderOut(nil); return }
+        guard visible, let primary = NSScreen.screens.first else { ghost.orderOut(nil); highlight.orderOut(nil); return }
+        refreshHighlight(on: app)
         let cocoa = CGPoint(x:point.x,y:primary.frame.maxY-point.y)
         let origin = NSPoint(x:cocoa.x-GhostView.tip.x,y:cocoa.y-ghost.frame.height+GhostView.tip.y)
         ghostMotion.move(to:origin,at:Date.timeIntervalSinceReferenceDate,snap:!ghost.isVisible)
         if let point = ghostMotion.position(at:Date.timeIntervalSinceReferenceDate) { ghost.setFrameOrigin(point) }
         if !ghost.isVisible { ghost.orderFrontRegardless() }
     }
+    func refreshHighlight(on app: NSRunningApplication) {
+        guard guidanceOnly, let targetElement = targetElement,
+              let rect = elementFrame(targetElement), rect.width >= 2, rect.height >= 2
+        else { highlight.orderOut(nil); return }
+        var targetPID: pid_t = 0
+        guard AXUIElementGetPid(targetElement, &targetPID) == .success,
+              targetPID == app.processIdentifier else { highlight.orderOut(nil); return }
+        // AX uses a top-left origin; AppKit uses bottom-left. The primary
+        // display's top edge anchors the global conversion for every screen.
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        let panelRect = NSRect(x: rect.minX, y: primaryTop - rect.maxY, width: rect.width, height: rect.height).insetBy(dx: -3, dy: -3)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: panelRect.midX, y: panelRect.midY)) }) else {
+            highlight.orderOut(nil)
+            return
+        }
+        guard screen.frame.intersects(panelRect), panelRect.width.isFinite, panelRect.height.isFinite else {
+            highlight.orderOut(nil)
+            return
+        }
+        if highlight.frame != panelRect { highlight.setFrame(panelRect, display: true) }
+        if let view = highlight.contentView as? TargetHighlightView {
+            view.tint = ghostView.tint
+            view.needsDisplay = true
+        }
+        if !highlight.isVisible { highlight.orderFrontRegardless() }
+    }
     func state() -> [String:Any] {
         ["enabled":enabled,"active":active,"agent":view.agent.name,"app":app?.bundleIdentifier ?? "", "action":view.action,"windowTitle":view.windowTitle,
-         "pillVisible":panel.isVisible,"ghostVisible":ghost.isVisible,"ghostFloating":ghost.isVisible && ghostMotion.isFloating(at:Date.timeIntervalSinceReferenceDate),"ghostReason":ghostReason,"expanded":view.expanded,"stackRow":row,
+         "pillVisible":panel.isVisible,"ghostVisible":ghost.isVisible,"targetHighlightVisible":highlight.isVisible,"ghostFloating":ghost.isVisible && ghostMotion.isFloating(at:Date.timeIntervalSinceReferenceDate),"ghostReason":ghostReason,"expanded":view.expanded,"stackRow":row,
          "nonActivating":!panel.canBecomeKey && !panel.canBecomeMain && !ghost.canBecomeKey,
          "paused":paused,"idleTimeout":idleTimeout,"steps":view.steps.count,"controlsInteractive":!panel.ignoresMouseEvents,
          "clickThrough":panel.ignoresMouseEvents && ghost.ignoresMouseEvents,

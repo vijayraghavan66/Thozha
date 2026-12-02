@@ -503,6 +503,11 @@ def test_native_overlay_guidance_is_nonactivating_clickthrough_and_demand_driven
     assert "override var canBecomeKey: Bool { false }" in overlay
     assert "override var canBecomeMain: Bool { false }" in overlay
     assert "ignoresMouseEvents = true" in overlay
+    assert "final class TargetHighlightPanel: AnnotationPanel" in overlay
+    assert "guard guidanceOnly, let targetElement = targetElement" in overlay
+    assert "targetPID == app.processIdentifier" in overlay
+    assert "highlight.orderOut(nil)" in overlay
+    assert "final class TargetHighlightView: NSView" in views
     assert "CGEventPost" not in overlay + views
     assert "CGWarpMouseCursorPosition" not in overlay + views
     init_body = overlay.split("init(pointer:", 1)[1].split("private func startTimer", 1)[0]

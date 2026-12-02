@@ -327,6 +327,22 @@ final class ActivityView: NSView {
 
 }
 
+/// Read-only bounding-box annotation. It is always click-through and has no
+/// accessibility actions; only locally observed Accessibility geometry is drawn.
+final class TargetHighlightView: NSView {
+    var tint: NSColor = .systemBlue
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let inset = bounds.insetBy(dx: 2, dy: 2)
+        let path = NSBezierPath(roundedRect: inset, xRadius: 7, yRadius: 7)
+        path.lineWidth = 2
+        tint.withAlphaComponent(0.78).setStroke()
+        path.stroke()
+        tint.withAlphaComponent(0.08).setFill()
+        path.fill()
+    }
+}
+
 /// The agent's cursor: an arrow in the agent's colour with its name tag, drawn at the
 /// visible target. It eases between targets, tilts with its motion, and dips with a ripple
 /// when an action lands. Purely visual: the real pointer never moves.
