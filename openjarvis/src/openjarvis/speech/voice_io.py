@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import threading
 import wave
 
 _SAMPLE_RATE = 16000
@@ -12,6 +14,12 @@ _SILENCE_THRESHOLD = 500  # RMS below this → silence
 _SILENCE_SECONDS = 1.5  # seconds of silence before auto-stop
 _STARTUP_SILENCE_SECONDS = 5.0  # give up early if speech never begins
 _MAX_RECORD_SECONDS = 30  # safety ceiling
+
+
+def require_audio_enabled() -> None:
+    """Refuse device access and synthesis in a silent development runtime."""
+    if os.environ.get("THOZHA_SILENT_VOICE") == "1":
+        raise RuntimeError("Audio is disabled in silent voice mode")
 
 
 def _rms(data: bytes) -> float:
@@ -32,12 +40,14 @@ def record_until_silence(
     silence_seconds: float = _SILENCE_SECONDS,
     startup_silence_seconds: float = _STARTUP_SILENCE_SECONDS,
     max_seconds: float = _MAX_RECORD_SECONDS,
+    cancelled: threading.Event | None = None,
 ) -> bytes:
     """Record from the default microphone until silence is detected.
 
     Returns raw WAV bytes (16-bit mono).
     Raises RuntimeError if sounddevice is not installed.
     """
+    require_audio_enabled()
     try:
         import sounddevice as sd
     except ImportError:
@@ -62,7 +72,11 @@ def record_until_silence(
         blocksize=_CHUNK,
     ) as stream:
         for _ in range(max_chunks):
+            if cancelled is not None and cancelled.is_set():
+                raise InterruptedError("Voice recording cancelled")
             raw, _ = stream.read(_CHUNK)
+            if cancelled is not None and cancelled.is_set():
+                raise InterruptedError("Voice recording cancelled")
             data = bytes(raw)
             frames.append(data)
 
@@ -96,6 +110,7 @@ def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
     If the bytes are a valid WAV file, sample rate is read from the header;
     otherwise ``sample_rate`` is used as a fallback.
     """
+    require_audio_enabled()
     try:
         import numpy as np
         import sounddevice as sd

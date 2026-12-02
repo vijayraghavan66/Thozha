@@ -146,3 +146,31 @@ def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypa
         ("kokoro", "bm_george"),
     ]
     assert played == [b"wav", b"wav"]
+
+
+def test_cancellation_after_synthesis_prevents_playback(monkeypatch):
+    import openjarvis.speech  # noqa: F401
+    from openjarvis.cli._voice_chat import speak
+    from openjarvis.core.registry import TTSRegistry
+    from openjarvis.speech.tts import TTSResult
+
+    session = _session()
+    played = []
+
+    class Backend(_Backend):
+        def health(self):
+            return True
+
+        def synthesize(self, text, **kwargs):
+            session.cancel()
+            return TTSResult(audio=b"mock", format="wav")
+
+    monkeypatch.setattr(TTSRegistry, "contains", lambda key: key == "kokoro")
+    monkeypatch.setattr(TTSRegistry, "get", lambda key: lambda: Backend(key))
+    monkeypatch.setattr(
+        "openjarvis.speech.voice_io.play_wav",
+        lambda audio, **kwargs: played.append(audio),
+    )
+    speak("answer", type("Console", (), {"print": lambda *args: None})(), session)
+    assert played == []
+    assert session.state == "cancelled"

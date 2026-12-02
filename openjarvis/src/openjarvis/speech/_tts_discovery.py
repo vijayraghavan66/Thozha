@@ -8,6 +8,7 @@ API server can reuse them instead of importing from the CLI package.
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Priority order: local first, then cloud.
-TTS_BACKEND_ORDER = ("kokoro", "openai_tts", "cartesia", "elevenlabs")
+TTS_BACKEND_ORDER = ("kokoro", "piper")
 
 # Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
@@ -38,12 +39,17 @@ def get_tts_backend(
     preferred: str = "",
     *,
     attempted: Optional[set[str]] = None,
+    fallback: tuple[str, ...] = TTS_BACKEND_ORDER,
 ) -> Optional[Any]:
-    """Return the first healthy TTS backend, preferring *preferred*.
+    """Return the first healthy backend from the configured and fallback list.
 
     ``attempted`` lets a caller carry state across calls so a backend that
     already failed is not retried; it is mutated in place.
+    Fallback defaults to local providers. Cloud providers must be named
+    explicitly by the caller.
     """
+    if os.environ.get("THOZHA_SILENT_VOICE") == "1":
+        return None
     # Import triggers built-in backend registration only when voice output is
     # actually requested.
     import openjarvis.speech  # noqa: F401
@@ -51,7 +57,7 @@ def get_tts_backend(
 
     seen = attempted if attempted is not None else set()
 
-    for key in dict.fromkeys((preferred, *TTS_BACKEND_ORDER)):
+    for key in dict.fromkeys((preferred, *fallback)):
         if not key or key in seen:
             continue
         seen.add(key)
@@ -70,11 +76,11 @@ def get_tts_backend(
 def voice_preferences(config: "JarvisConfig") -> tuple[str, str, float]:
     """Resolve ``(tts_backend, voice_id, speed)`` from *config*."""
     speech = getattr(config, "speech", None)
-    return (
-        getattr(speech, "tts_backend", "kokoro") or "kokoro",
-        getattr(speech, "voice_id", "") or "",
-        float(getattr(speech, "voice_speed", 1.0)),
-    )
+    backend = getattr(speech, "tts_backend", "kokoro") or "kokoro"
+    voice_id = getattr(speech, "voice_id", "") or ""
+    if backend == "piper" and voice_id == BACKEND_DEFAULT_VOICE["kokoro"]:
+        voice_id = ""
+    return backend, voice_id, float(getattr(speech, "voice_speed", 1.0))
 
 
 __all__ = [

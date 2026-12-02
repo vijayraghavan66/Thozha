@@ -142,6 +142,28 @@ class TestChatCommand:
         assert result.exception is None
         assert "Goodbye!" in result.output
 
+    def test_silent_voice_uses_mock_transcript_without_audio_devices(
+        self, monkeypatch
+    ) -> None:
+        from openjarvis.cli._voice_chat import record_voice
+
+        monkeypatch.setenv("THOZHA_SILENT_VOICE", "1")
+        monkeypatch.setenv("THOZHA_MOCK_TRANSCRIPT", "  mock hello  ")
+        console = MagicMock()
+        session = VoiceSession(JarvisConfig())
+
+        assert record_voice(console, session) == "mock hello"
+        assert session.state == "idle"
+        console.print.assert_called_once()
+
+    def test_silent_voice_skips_synthesis_and_playback(self, monkeypatch) -> None:
+        monkeypatch.setenv("THOZHA_SILENT_VOICE", "1")
+        session = VoiceSession(JarvisConfig())
+        with patch("openjarvis.speech.voice_io.play_wav") as play:
+            speak("answer", MagicMock(), session)
+        play.assert_not_called()
+        assert session.state == "idle"
+
 
 class TestReadInput:
     """Test the _read_input helper function."""
