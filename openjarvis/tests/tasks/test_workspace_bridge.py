@@ -60,6 +60,33 @@ def test_registry_persists_owner_bound_snapshot_and_scope(tmp_path):
     store.close()
 
 
+def test_workspace_registration_retry_is_idempotent_and_never_rewrites_baseline(tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "main.py"
+    source.write_text("before\n")
+    owner = "device:" + "f" * 32
+    task_id = _task(store, owner)
+    registry = WorkspaceRegistry(store)
+    original = registry.register_for_task(task_id, owner, str(root), ["main.py"])
+    registry.mark_staged(task_id, original["workspace_id"])
+
+    replay = registry.register_for_task(task_id, owner, str(root), ["main.py"])
+    assert replay["workspace_id"] == original["workspace_id"]
+    assert registry.is_staged(task_id, owner)
+    assert sum(
+        event["event_type"] == "workspace.snapshot_registered"
+        for event in store.events(task_id)
+    ) == 1
+
+    source.write_text("changed after registration\n")
+    with pytest.raises(CapabilityError, match="WORKSPACE_ALREADY_BOUND"):
+        registry.register_for_task(task_id, owner, str(root), ["main.py"])
+    assert registry.snapshot_for_task(task_id, owner)[1]["main.py"] == b"before\n"
+    store.close()
+
+
 def test_registry_refuses_wrong_owner_scope_and_hidden_paths(tmp_path):
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
     root = tmp_path / "project"
@@ -145,6 +172,82 @@ def test_patch_import_requires_exact_consumed_approval_and_unchanged_baseline(tm
     assert source.read_bytes() == after
     assert stat.S_IMODE(source.stat().st_mode) == 0o640
     assert store.events(task_id)[-1]["event_type"] == "workspace.patch_applied"
+    store.close()
+
+
+def test_task_scoped_patch_import_is_limited_to_immutable_selected_files(tmp_path):
+    from openjarvis.tasks.dev_capability import CapabilityStore
+    from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    capabilities = CapabilityStore(tmp_path / "capabilities.db")
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "main.py"
+    source.write_text("def add(a, b):\n    return -1\n")
+    owner = "device:" + "e" * 32
+    task_id = _task(store, owner)
+    registry = WorkspaceRegistry(store)
+    registry.register_for_task(task_id, owner, str(root), ["main.py"])
+    workspace_id = registry.snapshot_for_task(task_id, owner)[0]
+    registry.mark_staged(task_id, workspace_id)
+    after = b"def add(a, b):\n    return a + b\n"
+    patch = registry.build_patch(task_id, owner, lambda _path, **_kw: after)
+    adapter = DevelopmentCapabilityMCPAdapter(
+        store,
+        capabilities,
+        task_id=task_id,
+        user_id=owner,
+        workspace_root=str(root),
+        capability_ttl_s=600,
+        max_duration_s=900,
+    )
+    authorization = adapter.authorize_task_scoped_plan({
+        "plan_id": "task-patch-import-0001",
+        "allowed_ops": ["artifact_export"],
+        "allowed_paths": ["main.py"],
+        "max_file_bytes": 4096,
+        "max_total_bytes": 8192,
+        "max_writes": 0,
+        "max_test_runs": 0,
+        "max_repairs": 0,
+    })
+    assert authorization is not None and authorization.capability_id
+    export = adapter.artifact_export(
+        authorization.capability_id,
+        op_id="task-patch-export-0001",
+        rel_paths=["main.py"],
+        file_reader=lambda _path, _max_bytes: after,
+    )
+    assert export["file_manifest"][0]["path"] == "main.py"
+    assert adapter.allows_task_scoped_patch_import(
+        authorization.capability_id,
+        ["main.py"],
+        workspace_id=workspace_id,
+        patch_sha256=patch["patch_sha256"],
+    )
+
+    result = registry.apply_task_scoped_patch(
+        task_id,
+        owner,
+        patch,
+        capability_store=capabilities,
+        capability_id=authorization.capability_id,
+    )
+
+    assert result["files"] == ["main.py"]
+    assert source.read_bytes() == after
+    events = store.events(task_id)
+    assert next(item for item in events if item["event_type"] == "workspace.patch_applied")["payload"]["import_mode"] == "task_scope"
+    with pytest.raises(CapabilityError, match="PATCH_INVALID"):
+        registry.apply_task_scoped_patch(
+            task_id,
+            owner,
+            patch,
+            capability_store=capabilities,
+            capability_id=authorization.capability_id,
+        )
+    capabilities.close()
     store.close()
 
 

@@ -1,19 +1,20 @@
-"""Bounded development capability: the enforcement core for plan-level development approvals.
+"""Bounded development capability: enforcement core for task-scoped plans and approvals.
 
-A capability is issued only after the user approves a plan through the normal supervisor approval flow.
-It binds one device, one user, one canonical workspace root, explicit operation types, file restrictions,
-size and count quotas, a time limit and a bounded repair budget. Every operation is validated against it
-independently, and usage is recorded atomically. Anything outside the bounds is refused; nothing is
-expanded automatically.
+A capability binds one device, one user, one canonical workspace root, explicit operation types, file
+restrictions, quotas, a time limit, and a bounded repair budget. Every operation is validated independently
+and usage is recorded atomically. Reversible work can inherit an explicit owner-authorized workspace task
+only when the plan stays within that immutable snapshot and its conservative quotas. Scope expansion uses
+the normal exact supervisor approval flow.
 
-This module performs no approvals itself. The caller supplies an approval ID, but issuance succeeds only
-when the canonical supervisor database contains the live decision for the exact plan digest and paired
-device actor. Caller-provided approval labels are never treated as evidence.
+This module never decides or fabricates approvals. Approval-backed issuance requires a live supervisor
+decision for the exact plan digest and paired device actor; task-scope issuance is separately bound to the
+persisted owner, task, selected workspace snapshot, and plan digest. Caller-provided approval labels are
+never evidence.
 """
 from __future__ import annotations
 
-import hashlib
 import errno
+import hashlib
 import json
 import os
 import re
@@ -23,8 +24,8 @@ import sys
 import threading
 import time
 import uuid
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 OP_WRITE = "write_file"
@@ -322,6 +323,12 @@ class CapabilityStore:
                 plan_digest TEXT NOT NULL, approved_by TEXT NOT NULL,
                 created_at REAL NOT NULL, expires_at REAL NOT NULL)"""
         )
+        self._db.execute(
+            """CREATE TABLE IF NOT EXISTS dev_task_scope_issuances (
+                task_id TEXT PRIMARY KEY, capability_id TEXT NOT NULL UNIQUE,
+                requester_actor TEXT NOT NULL, plan_digest TEXT NOT NULL,
+                workspace_id TEXT NOT NULL, created_at REAL NOT NULL)"""
+        )
 
     def close(self) -> None:
         self._db.close()
@@ -391,7 +398,11 @@ class CapabilityStore:
 
         # Resolve only the canonical supervisor implementation; a model-provided object
         # or dictionary cannot assert that an approval exists.
-        from openjarvis.tasks.supervisor import SupervisorStore, operation_digest, utc_now
+        from openjarvis.tasks.supervisor import (
+            SupervisorStore,
+            operation_digest,
+            utc_now,
+        )
 
         if not isinstance(supervisor_store, SupervisorStore):
             raise CapabilityError("SUPERVISOR_REQUIRED", "capabilities can only be issued from SupervisorStore")
@@ -510,6 +521,133 @@ class CapabilityStore:
                 task_state=supervisor_store.get_task(task_id).get("state"),
             )
         return self._finalize_issuance_intent(intent)
+
+    def issue_from_task_scope(
+        self,
+        spec: CapabilitySpec,
+        *,
+        supervisor_store: Any,
+        task_id: str,
+        requester_actor: str,
+    ) -> str:
+        """Issue a capability from an owner-authorized, immutable workspace task.
+
+        This is separate from approval issuance and never creates or consumes an
+        approval. The only automatic authority is reversible work inside the
+        exact files in the task's registered snapshot.
+        """
+        spec.validate_bounds()
+        if canonical_workspace(spec.workspace_root) != spec.workspace_root:
+            raise CapabilityError("WORKSPACE_NOT_CANONICAL", "task workspace root must be canonical")
+        if digest_plan(_spec_fields(spec)) != spec.plan_digest:
+            raise CapabilityError("PLAN_MISMATCH", "capability bounds do not match the plan digest")
+        if not re.fullmatch(r"[0-9a-f]{32}", task_id or ""):
+            raise CapabilityError("TASK_INVALID", "task ID is invalid")
+        if requester_actor != f"device:{spec.device_id}" or spec.user_id != requester_actor:
+            raise CapabilityError("IDENTITY_MISMATCH", "task owner is not bound to the capability")
+
+        from openjarvis.tasks.supervisor import SupervisorStore
+        from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+        if not isinstance(supervisor_store, SupervisorStore):
+            raise CapabilityError("SUPERVISOR_REQUIRED", "task-scope issuance requires SupervisorStore")
+        task = supervisor_store.get_task(task_id)
+        run = supervisor_store.link_task_run(task_id)
+        if task is None or run is None:
+            raise CapabilityError("TASK_UNKNOWN", "development task does not exist")
+        try:
+            metadata = json.loads(task.get("recovery_json") or "{}")
+            run_scope = json.loads(run.get("scope") or "[]")
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise CapabilityError("TASK_INVALID", "task scope metadata is invalid") from exc
+        if (
+            metadata.get("source") != "jarvis_link"
+            or metadata.get("scope") != "development"
+            or metadata.get("capability_scope") != ["development"]
+            or metadata.get("owner_actor") != requester_actor
+            or run.get("owner_actor") != requester_actor
+            or run_scope != ["development"]
+        ):
+            raise CapabilityError("TASK_SCOPE_MISMATCH", "task source, owner, or scope differs")
+        if task.get("state") not in {"RUNNING", "PLANNING", "VERIFYING"}:
+            raise CapabilityError("TASK_INACTIVE", "development task is no longer active")
+
+        registry = WorkspaceRegistry(supervisor_store)
+        workspace_id, snapshot, _manifest = registry.snapshot_for_task(task_id, requester_actor)
+        if registry.root_for_task(task_id, requester_actor) != spec.workspace_root:
+            raise CapabilityError("WORKSPACE_MISMATCH", "plan workspace differs from the selected workspace")
+        if not spec.allowed_paths or not set(spec.allowed_paths) <= set(snapshot):
+            raise CapabilityError("PATH_NOT_PERMITTED", "plan paths exceed the selected file snapshot")
+        if not spec.allowed_ops <= ALLOWED_OPS:
+            raise CapabilityError("OP_NOT_PERMITTED", "plan includes an unsupported development operation")
+        if (
+            spec.max_file_bytes > 64 * 1024
+            or spec.max_total_bytes > 256 * 1024
+            or spec.max_writes > 8
+            or spec.max_test_runs > 8
+            or spec.max_repairs > 4
+            or spec.max_duration_s > 1800
+            or spec.ttl_s > 3600
+        ):
+            raise CapabilityError("TASK_SCOPE_QUOTA", "plan exceeds the reversible task-scope budget")
+
+        encoded = json.dumps(
+            {**spec.__dict__, "allowed_ops": sorted(spec.allowed_ops), "allowed_paths": list(spec.allowed_paths)},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        now = self._clock()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._db.execute(
+                    "SELECT capability_id,requester_actor,plan_digest,workspace_id "
+                    "FROM dev_task_scope_issuances WHERE task_id=?",
+                    (task_id,),
+                ).fetchone()
+                if existing:
+                    if (
+                        existing["requester_actor"] != requester_actor
+                        or existing["plan_digest"] != spec.plan_digest
+                        or existing["workspace_id"] != workspace_id
+                    ):
+                        raise CapabilityError("REPLAY", "task scope is already bound to a different plan")
+                    current = self._db.execute(
+                        "SELECT state,expires_at,revoked_at FROM dev_capabilities WHERE capability_id=?",
+                        (existing["capability_id"],),
+                    ).fetchone()
+                    if not current or current["state"] != "ACTIVE" or current["revoked_at"] is not None or now >= current["expires_at"]:
+                        raise CapabilityError("CAPABILITY_INACTIVE", "task-scoped capability expired or was revoked")
+                    self._db.execute("COMMIT")
+                    return existing["capability_id"]
+
+                capability_id = uuid.uuid4().hex
+                self._db.execute(
+                    "INSERT INTO dev_capabilities(capability_id,spec_json,state,issued_at,expires_at) VALUES(?,?,?,?,?)",
+                    (capability_id, encoded, "ACTIVE", now, now + spec.ttl_s),
+                )
+                self._db.execute(
+                    "INSERT INTO dev_task_scope_issuances(task_id,capability_id,requester_actor,plan_digest,workspace_id,created_at) VALUES(?,?,?,?,?,?)",
+                    (task_id, capability_id, requester_actor, spec.plan_digest, workspace_id, now),
+                )
+                self._audit(
+                    capability_id,
+                    "issued_with_task_scope",
+                    task_id=task_id,
+                    requester_actor=requester_actor,
+                    plan_id=spec.plan_id,
+                    plan_digest=spec.plan_digest,
+                    workspace_id=workspace_id,
+                    allowed_paths=sorted(spec.allowed_paths),
+                    allowed_ops=sorted(spec.allowed_ops),
+                    expires_at=now + spec.ttl_s,
+                )
+                self._db.execute("COMMIT")
+                return capability_id
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
 
     def _issuance_intent(self, approval_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -635,7 +773,16 @@ class CapabilityStore:
                 "SELECT approval_id,capability_id,task_id,requester_actor,plan_digest,approved_by FROM dev_capability_issuances WHERE capability_id=?",
                 (capability_id,),
             ).fetchone()
-        return dict(row) if row else None
+            if row:
+                return dict(row)
+            task_scope_row = self._db.execute(
+                "SELECT task_id,capability_id,requester_actor,plan_digest,workspace_id "
+                "FROM dev_task_scope_issuances WHERE capability_id=?",
+                (capability_id,),
+            ).fetchone()
+        if not task_scope_row:
+            return None
+        return {**dict(task_scope_row), "approval_id": None, "approved_by": dict(task_scope_row)["requester_actor"]}
 
     def revoke_for_supervisor_task(self, supervisor_store: Any, *, task_id: str, requester_actor: str) -> int:
         """Revoke task-bound capabilities only after supervisor cancellation is durable."""
@@ -660,6 +807,9 @@ class CapabilityStore:
             try:
                 rows = self._db.execute(
                     "SELECT capability_id FROM dev_capability_issuances WHERE task_id=?", (task_id,)
+                ).fetchall()
+                rows += self._db.execute(
+                    "SELECT capability_id FROM dev_task_scope_issuances WHERE task_id=?", (task_id,)
                 ).fetchall()
                 count = 0
                 for (capability_id,) in rows:
@@ -712,7 +862,12 @@ class CapabilityStore:
         issuance = self._issuance_for_capability(capability_id)
         if issuance is None:
             raise CapabilityError("ISSUANCE_MISSING", "capability is not bound to a supervisor approval")
-        if issuance["task_id"] != task_id or issuance["requester_actor"] != requester_actor or requester_actor != f"device:{device_id}":
+        if (
+            issuance["task_id"] != task_id
+            or issuance["requester_actor"] != requester_actor
+            or issuance["plan_digest"] != spec.get("plan_digest")
+            or requester_actor != f"device:{device_id}"
+        ):
             raise CapabilityError("TASK_BINDING_MISMATCH", "operation task or device does not match the approved capability")
         task = supervisor_store.get_task(task_id)
         if task is None:
@@ -725,6 +880,17 @@ class CapabilityStore:
             raise CapabilityError("TASK_BINDING_MISMATCH", "task source, scope, or device does not match the capability")
         if task.get("state") not in {"RUNNING", "PLANNING", "VERIFYING"}:
             raise CapabilityError("TASK_INACTIVE", "development capability is unusable outside an active task")
+        if issuance.get("approval_id") is None:
+            from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+            try:
+                workspace_id, _snapshot, _manifest = WorkspaceRegistry(
+                    supervisor_store
+                ).snapshot_for_task(task_id, requester_actor)
+            except CapabilityError as exc:
+                raise CapabilityError("WORKSPACE_NOT_AUTHORIZED", "task workspace authorization is inactive") from exc
+            if workspace_id != issuance.get("workspace_id"):
+                raise CapabilityError("WORKSPACE_MISMATCH", "task workspace changed after capability issuance")
         return spec, writes, tests, repairs, total
 
     # ---- operations --------------------------------------------------------------------------

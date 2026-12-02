@@ -123,7 +123,7 @@ fun HomeScreen(store: JarvisStore, onOpenSettings: () -> Unit, onOpenConnection:
     val entries = store.entriesInSession()
     val items = remember(entries, now) { ConversationPresentation.items(entries) { clockTime(it) } }
     val lastApiTerminal = entries.lastOrNull { row ->
-        row["transport"] == "api" && (row["state"] as? String)?.uppercase() in setOf("COMPLETED", "FAILED", "CANCELLED")
+        row["transport"] == "api" && (row["state"] as? String)?.uppercase() in setOf("COMPLETED", "FAILED", "REJECTED", "CANCELLED")
     }
     LaunchedEffect(lastApiTerminal?.get("message_id"), lastApiTerminal?.get("state")) {
         val requestId = lastApiTerminal?.get("message_id") as? String

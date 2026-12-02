@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from openjarvis.security.authorization_policy import PolicyDecision, record_decision
 from openjarvis.tasks.dev_capability import (
     PLAN_APPROVAL_OPERATION,
     CapabilityError,
@@ -46,6 +47,7 @@ class PlanApproval:
     args_digest: str
     plan_digest: str
     status: str
+    capability_id: str | None = None
 
 
 __all__ = ["DevelopmentCapabilityMCPAdapter", "PlanApproval"]
@@ -56,8 +58,8 @@ class DevelopmentCapabilityMCPAdapter:
 
     ``task_id``, ``user_id`` and ``workspace_root`` are server-side configuration,
     never model-provided tool arguments. The owner actor and device ID come from the
-    task's supervisor metadata. Plan quotas and operation/path lists remain user-visible
-    and are covered by the single supervisor approval before any capability is issued.
+    task's supervisor metadata. Plans within the Web owner's immutable task snapshot
+    may receive a bounded task-scope capability; scope expansions use exact approval.
     """
 
     def __init__(
@@ -223,7 +225,6 @@ class DevelopmentCapabilityMCPAdapter:
         digest = operation_digest(PLAN_APPROVAL_OPERATION, target, arguments)
         encoded_spec = self._encode_spec(spec)
         store = self.capability_store
-        from openjarvis.security.authorization_policy import PolicyDecision, record_decision
         from openjarvis.tasks.task_workspace import TaskWorkspace
 
         record_decision(
@@ -323,6 +324,140 @@ class DevelopmentCapabilityMCPAdapter:
             except Exception:
                 store._db.execute("ROLLBACK")
                 raise
+
+    def authorize_task_scoped_plan(
+        self, plan: dict[str, Any]
+    ) -> PlanApproval | None:
+        """Authorize a bounded plan under the Web task's explicit workspace scope.
+
+        Plans that expand the selected files, quotas, or consequence level return
+        ``None`` and continue through the existing exact approval path.
+        """
+        _task, owner, device_id = self._task_binding()
+        spec = build_spec(
+            plan=plan,
+            device_id=device_id,
+            user_id=self.user_id,
+            workspace_root=self.workspace_root,
+            ttl_s=self.capability_ttl_s,
+            max_duration_s=self.max_duration_s,
+        )
+        from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+        registry = WorkspaceRegistry(self.supervisor_store)
+        try:
+            workspace_id, snapshot, _manifest = registry.snapshot_for_task(
+                self.task_id, owner
+            )
+            registered_root = registry.root_for_task(self.task_id, owner)
+        except Exception:
+            return None
+        if (
+            registered_root != self.workspace_root
+            or not spec.allowed_paths
+            or not set(spec.allowed_paths) <= set(snapshot)
+            or spec.max_file_bytes > 64 * 1024
+            or spec.max_total_bytes > 256 * 1024
+            or spec.max_writes > 8
+            or spec.max_test_runs > 8
+            or spec.max_repairs > 4
+            or spec.max_duration_s > 1800
+            or spec.ttl_s > 3600
+        ):
+            return None
+        capability_id = self.capability_store.issue_from_task_scope(
+            spec,
+            supervisor_store=self.supervisor_store,
+            task_id=self.task_id,
+            requester_actor=owner,
+        )
+        target = f"workspace:{workspace_id}:plan:{spec.plan_digest}"
+        record_decision(
+            self.supervisor_store,
+            task_id=self.task_id,
+            operation=PLAN_APPROVAL_OPERATION,
+            target=target,
+            decision=PolicyDecision(
+                "ALLOWED_WITH_TASK_SCOPE",
+                "bounded plan fits owner-selected files and reversible task limits",
+                workspace_id,
+            ),
+            stage="task_scope_authorization",
+        )
+        return PlanApproval(
+            "",
+            operation_digest(PLAN_APPROVAL_OPERATION, target, plan_approval_arguments(spec)),
+            spec.plan_digest,
+            "ALLOWED_WITH_TASK_SCOPE",
+            capability_id,
+        )
+
+    def allows_task_scoped_patch_import(
+        self,
+        capability_id: str,
+        changed_paths: list[str],
+        *,
+        workspace_id: str,
+        patch_sha256: str,
+    ) -> bool:
+        """Prove that a verified patch remains inside this auto-authorized plan."""
+        _device_id, _user_id, owner = self._operation_context(capability_id)
+        if not isinstance(changed_paths, list) or not changed_paths or any(
+            not isinstance(path, str) for path in changed_paths
+        ):
+            return False
+        if (
+            not isinstance(workspace_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", workspace_id)
+            or not isinstance(patch_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", patch_sha256)
+        ):
+            return False
+        with self.capability_store._lock:
+            row = self.capability_store._db.execute(
+                "SELECT workspace_id,requester_actor,plan_digest FROM dev_task_scope_issuances "
+                "WHERE task_id=? AND capability_id=?",
+                (self.task_id, capability_id),
+            ).fetchone()
+            try:
+                spec, state, _issued, expires, _w, _t, _r, _b, revoked = self.capability_store._load(
+                    capability_id
+                )
+            except CapabilityError:
+                return False
+        if (
+            row is None
+            or row["requester_actor"] != owner
+            or row["plan_digest"] != spec.get("plan_digest")
+            or row["workspace_id"] != workspace_id
+            or state != "ACTIVE"
+            or revoked is not None
+            or self.capability_store._clock() >= expires
+            or "artifact_export" not in spec.get("allowed_ops", [])
+            or not set(changed_paths) <= set(spec.get("allowed_paths", []))
+        ):
+            return False
+        from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+        actual_workspace_id, _snapshot, _manifest = WorkspaceRegistry(
+            self.supervisor_store
+        ).snapshot_for_task(self.task_id, owner, require_staged=True)
+        if actual_workspace_id != row["workspace_id"]:
+            return False
+        target = f"workspace:{workspace_id}:patch:{patch_sha256}"
+        record_decision(
+            self.supervisor_store,
+            task_id=self.task_id,
+            operation="mcp:jarvis_dev:import_project_patch",
+            target=target,
+            decision=PolicyDecision(
+                "ALLOWED_WITH_TASK_SCOPE",
+                "verified patch changes only owner-selected files in the active task",
+                workspace_id,
+            ),
+            stage="patch_import",
+        )
+        return True
 
     @staticmethod
     def _validate_approval(

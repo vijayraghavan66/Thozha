@@ -64,6 +64,7 @@ export function taskIdentity(state?: string): IdentityState {
     case 'COMPLETED':
       return 'completed';
     case 'FAILED':
+    case 'REJECTED':
       return 'failed';
     case 'CANCELLED':
       return 'cancelled';

@@ -17,6 +17,7 @@ from openjarvis.tasks.dev_capability import (
 )
 from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
 from openjarvis.tasks.supervisor import SupervisorStore
+from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
 DEVICE = "8f31ca48f4bc2ea8b6bc88b4aad9f6ae"
 ACTOR = f"device:{DEVICE}"
@@ -46,7 +47,8 @@ def world(tmp_path):
     (workspace / "src").mkdir(parents=True)
     (workspace / "tests").mkdir()
     supervisor = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
-    capability = CapabilityStore(tmp_path / "capability.db", clock=Clock())
+    clock = Clock()
+    capability = CapabilityStore(tmp_path / "capability.db", clock=clock)
     task = supervisor.create_link_task(
         "Implement a bounded local code change",
         capability_scope=["development"],
@@ -69,6 +71,7 @@ def world(tmp_path):
         "workspace": workspace,
         "supervisor": supervisor,
         "capability": capability,
+        "clock": clock,
         "task_id": task_id,
         "adapter": adapter,
     }
@@ -139,6 +142,138 @@ def test_plan_too_large_for_complete_review_is_refused_before_creating_approval(
     with pytest.raises(CapabilityError, match="path list"):
         adapter.request_plan_approval(too_many_paths, reason="This must fail before approval.")
     assert world["supervisor"].pending_approvals() == []
+
+
+def test_bounded_plan_uses_owner_task_scope_without_fake_approval(world):
+    source = world["workspace"] / "src" / "main.py"
+    test_file = world["workspace"] / "tests" / "test_main.py"
+    source.write_text("def value(): return 1\n")
+    test_file.write_text("assert True\n")
+    registry = WorkspaceRegistry(world["supervisor"])
+    registered = registry.register_for_task(
+        world["task_id"], ACTOR, str(world["workspace"]), ["src/main.py", "tests/test_main.py"]
+    )
+    registry.mark_staged(world["task_id"], registered["workspace_id"])
+    plan = {
+        **PLAN,
+        "plan_id": "task-scope-plan-0001",
+        "allowed_ops": ["write_file", "run_tests", "artifact_manifest", "artifact_export"],
+        "allowed_paths": ["src/main.py", "tests/test_main.py"],
+        "max_file_bytes": 4096,
+        "max_total_bytes": 8192,
+        "max_writes": 1,
+        "max_test_runs": 2,
+        "max_repairs": 1,
+    }
+    adapter = DevelopmentCapabilityMCPAdapter(
+        world["supervisor"], world["capability"],
+        task_id=world["task_id"], user_id=ACTOR,
+        workspace_root=str(world["workspace"]), capability_ttl_s=600,
+        max_duration_s=900,
+    )
+    result = adapter.authorize_task_scoped_plan(plan)
+    assert result is not None
+    assert result.status == "ALLOWED_WITH_TASK_SCOPE"
+    assert result.capability_id
+    assert world["supervisor"].pending_approvals() == []
+    assert world["capability"].audit_events(result.capability_id)[0][0] == "issued_with_task_scope"
+    assert adapter.allows_task_scoped_patch_import(
+        result.capability_id,
+        ["src/main.py"],
+        workspace_id=registered["workspace_id"],
+        patch_sha256="a" * 64,
+    )
+    assert not adapter.allows_task_scoped_patch_import(
+        result.capability_id,
+        ["outside.py"],
+        workspace_id=registered["workspace_id"],
+        patch_sha256="b" * 64,
+    )
+
+    adapter.authorize_write(
+        result.capability_id,
+        op_id="task-scope-write-0001",
+        rel_path="src/main.py",
+        content="def value(): return 2\n",
+    )
+    with pytest.raises(CapabilityError, match="PATH_NOT_PERMITTED"):
+        adapter.authorize_write(
+            result.capability_id,
+            op_id="task-scope-write-0002",
+            rel_path="src/other.py",
+            content="pass\n",
+        )
+    replay = adapter.authorize_task_scoped_plan(plan)
+    assert replay is not None and replay.capability_id == result.capability_id
+    with pytest.raises(CapabilityError, match="REPLAY"):
+        adapter.authorize_task_scoped_plan({**plan, "max_writes": 2})
+    world["supervisor"].cancel_link_task(world["task_id"], actor=ACTOR)
+    assert adapter.revoke_after_cancellation() == 1
+    with pytest.raises(CapabilityError, match="TASK_INACTIVE"):
+        adapter.authorize_test(result.capability_id, op_id="task-scope-test-0001", command="unittest-tests")
+
+
+def test_scope_expansion_and_unreviewed_operations_stay_approval_gated(world):
+    source = world["workspace"] / "src" / "main.py"
+    source.write_text("def value(): return 1\n")
+    WorkspaceRegistry(world["supervisor"]).register_for_task(
+        world["task_id"], ACTOR, str(world["workspace"]), ["src/main.py"]
+    )
+    within = {
+        **PLAN,
+        "plan_id": "task-scope-plan-0002",
+        "allowed_ops": ["write_file", "run_tests", "artifact_export"],
+        "allowed_paths": ["src/main.py"],
+        "max_writes": 1,
+    }
+    expanded = {**within, "allowed_paths": ["src", "tests"]}
+    adapter = DevelopmentCapabilityMCPAdapter(
+        world["supervisor"], world["capability"],
+        task_id=world["task_id"], user_id=ACTOR,
+        workspace_root=str(world["workspace"]), capability_ttl_s=600,
+        max_duration_s=900,
+    )
+    assert adapter.authorize_task_scoped_plan(expanded) is None
+    world["supervisor"]._db.execute(
+        "UPDATE link_task_runs SET objective_text=? WHERE task_id=?",
+        ("Publish a downloadable artifact and repair the selected test", world["task_id"]),
+    )
+    world["supervisor"]._db.commit()
+    assert adapter.authorize_task_scoped_plan(within) is not None
+    with pytest.raises(CapabilityError, match="operation types"):
+        adapter.authorize_task_scoped_plan(
+            {**within, "allowed_ops": ["write_file", "git_push"]}
+        )
+
+
+def test_task_scoped_capability_expires_without_renewing_itself(world):
+    source = world["workspace"] / "src" / "main.py"
+    source.write_text("def value(): return 1\n")
+    WorkspaceRegistry(world["supervisor"]).register_for_task(
+        world["task_id"], ACTOR, str(world["workspace"]), ["src/main.py"]
+    )
+    adapter = DevelopmentCapabilityMCPAdapter(
+        world["supervisor"], world["capability"],
+        task_id=world["task_id"], user_id=ACTOR,
+        workspace_root=str(world["workspace"]), capability_ttl_s=600,
+        max_duration_s=900,
+    )
+    plan = {
+        **PLAN,
+        "plan_id": "task-scope-plan-expiry",
+        "allowed_paths": ["src/main.py"],
+        "max_writes": 1,
+    }
+    authorized = adapter.authorize_task_scoped_plan(plan)
+    assert authorized is not None and authorized.capability_id
+    world["clock"].now += 601
+    with pytest.raises(CapabilityError, match="EXPIRED"):
+        adapter.authorize_write(
+            authorized.capability_id,
+            op_id="task-scope-expired-write",
+            rel_path="src/main.py",
+            content="def value(): return 2\n",
+        )
 
 
 def test_orphaned_exact_pending_plan_approval_is_recovered_without_duplicate(world):

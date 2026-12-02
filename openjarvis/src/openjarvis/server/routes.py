@@ -556,6 +556,13 @@ def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, r
                     "",
                 )
                 if missing_evidence:
+                    reason = "supervisor_tool_evidence_missing"
+                    if any(
+                        event.get("event_type") == "authorization.decision"
+                        and str((event.get("payload") or {}).get("reason", "")).startswith("INTERACTIVE_REQUIRED:")
+                        for event in store.events(task_id)
+                    ):
+                        reason = "interactive_required"
                     store.record_event(
                         task_id,
                         "link_task.workflow_evidence_missing",
@@ -564,14 +571,14 @@ def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, r
                     store.finish_link_task(
                         task_id,
                         result_text=text,
-                        needs_review_reason="supervisor_tool_evidence_missing",
+                        needs_review_reason=reason,
                     )
                     current = store.get_task(task_id)
                     if current and current["state"] == "VERIFYING":
                         store.transition(
                             task_id,
                             "FAILED",
-                            error="supervisor_tool_evidence_missing",
+                            error=reason,
                             evidence={"missing_requirements": missing_evidence[:16]},
                         )
                 else:

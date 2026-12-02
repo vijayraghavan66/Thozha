@@ -21,6 +21,7 @@ from openjarvis.server.thozha_web_supervisor import (
     resolve_web_device_ids,
 )
 from openjarvis.tasks.artifact_store import ArtifactStore
+from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 from openjarvis.tasks.supervisor import SupervisorStore
 
 WEB_OWNER = "web-owner"
@@ -181,8 +182,8 @@ def _complete_task(
     device_id: str = DEVICE_A,
     scope: str = "read_only",
     idempotency_key: str = "complete-task-request-0001",
+    objective: str = "Complete a harmless fixture task.",
 ) -> str:
-    objective = "Complete a harmless fixture task."
     run = store.create_link_task(
         objective,
         capability_scope=[scope],
@@ -223,6 +224,59 @@ def test_web_task_submission_is_owner_bound_idempotent_and_queued(web_client):
         "/v1/web/tasks", json=_task_body("Different content, same key.")
     )
     assert conflict.status_code == 409
+
+
+def test_web_development_task_requires_owner_configured_workspace_preset(
+    web_client, monkeypatch, tmp_path
+):
+    client, store, runner = web_client
+    root = tmp_path / "repair-sample"
+    (root / "tests").mkdir(parents=True)
+    (root / "calculator.py").write_text("def add(a, b): return a - b\n", encoding="utf-8")
+    (root / "tests" / "test_calculator.py").write_text("fixture\n", encoding="utf-8")
+    (root / "README.md").write_text("Disposable test project\n", encoding="utf-8")
+    body = {
+        **_task_body(
+            "Run tests in the disposable repair sample and repair the failure.",
+            key="web-development-preset-0001",
+        ),
+        "capability_scope": ["development"],
+        "workspace_preset_id": "repair-sample",
+    }
+    assert client.post("/v1/web/tasks", json={**body, "workspace_preset_id": None}).status_code == 422
+    monkeypatch.setenv(
+        "THOZHA_WEB_WORKSPACE_PRESETS_JSON",
+        json.dumps({"repair-sample": {
+            "name": "Disposable repair sample",
+            "root": str(root),
+            "paths": ["README.md", "calculator.py", "tests/test_calculator.py"],
+        }}),
+    )
+    listing = client.get("/v1/web/workspaces")
+    assert listing.status_code == 200
+    assert listing.json() == {
+        "workspaces": [{"id": "repair-sample", "name": "Disposable repair sample", "file_count": 3}]
+    }
+    assert str(root) not in listing.text
+    submitted = client.post("/v1/web/tasks", json=body)
+    assert submitted.status_code == 202, submitted.text
+    task_id = submitted.json()["task_id"]
+    binding = WorkspaceRegistry(store)
+    snapshot = binding.snapshot_for_task(task_id, f"device:{DEVICE_A}")
+    assert set(snapshot[1]) == {"README.md", "calculator.py", "tests/test_calculator.py"}
+    assert runner.wakes == 1
+
+    monkeypatch.setenv(
+        "THOZHA_WEB_WORKSPACE_PRESETS_JSON",
+        json.dumps({"repair-sample": {
+            "name": "Changed file selection",
+            "root": str(root),
+            "paths": ["README.md", "calculator.py"],
+        }}),
+    )
+    changed_scope_replay = client.post("/v1/web/tasks", json=body)
+    assert changed_scope_replay.status_code == 422
+    assert runner.wakes == 1
 
 
 def test_readiness_reports_safe_component_states_without_secrets(web_client):
@@ -455,6 +509,52 @@ def test_web_artifacts_require_owned_completed_development_task(
         artifact_store.close()
 
 
+def test_web_downloads_only_supervisor_verified_research_report_artifact(
+    web_client, monkeypatch, tmp_path
+):
+    client, store, _ = web_client
+    urls = ["https://github.com/example/a", "https://github.com/example/b"]
+    task_id = _complete_task(
+        store,
+        scope="assistant",
+        idempotency_key="research-artifact-task-0001",
+        objective=f"Research {urls[0]} and compare {urls[1]}; create a Markdown report.",
+    )
+    files = {"research-report.md": b"# Verified report\n"}
+    artifact_store = ArtifactStore(
+        tmp_path / "artifact-root", tmp_path / "artifacts.db"
+    )
+    artifact = artifact_store.create_bundle(
+        task_id=task_id, device_id=DEVICE_A, export=_export(files)
+    )
+    for url in urls:
+        store.record_event(task_id, "research.repository_read", {"url": url})
+    store.record_event(
+        task_id,
+        "research.report_written",
+        {"artifact_id": artifact.artifact_id, "filename": "research-report.md"},
+    )
+    monkeypatch.setattr(
+        "openjarvis.server.thozha_web_supervisor._artifact_store",
+        lambda: artifact_store,
+    )
+    try:
+        listed = client.get(f"/v1/web/tasks/{task_id}/artifacts")
+        assert listed.status_code == 200
+        rows = listed.json()["artifacts"]
+        assert len(rows) == 1
+        assert rows[0]["artifact_id"] == artifact.artifact_id
+        downloaded = client.get(rows[0]["download_path"])
+        assert downloaded.status_code == 200
+        with zipfile.ZipFile(BytesIO(downloaded.content)) as archive:
+            assert archive.read("research-report.md") == files["research-report.md"]
+        assert hashlib.sha256(downloaded.content).hexdigest() == artifact.archive_sha256
+        monkeypatch.setenv("THOZHA_WEB_ALLOWED_DEVICE_IDS", DEVICE_B)
+        assert client.get(rows[0]["download_path"]).status_code == 404
+    finally:
+        artifact_store.close()
+
+
 def _waiting_approval(
     store: SupervisorStore,
     *,
@@ -516,6 +616,7 @@ def test_approval_review_and_reject_use_exact_shared_decision_path(web_client):
     assert decision.json()["status"] == "REJECTED"
     assert store.approval(approval_id)["status"] == "REJECTED"
     assert store.link_task_run(task_id)["status"] == "REJECTED"
+    assert store.get_task(task_id)["state"] == "REJECTED"
 
     replay = client.post(
         f"/v1/web/approvals/{approval_id}/decision",
@@ -529,6 +630,34 @@ def test_approval_review_and_reject_use_exact_shared_decision_path(web_client):
     )
     assert replay.status_code == 200
     assert replay.json()["status"] == "REJECTED"
+
+
+def test_rejected_task_is_terminal_in_web_history_even_for_legacy_paused_rows(web_client):
+    client, store, _ = web_client
+    task_id, approval_id, digest = _waiting_approval(
+        store, idempotency_key="web-decision-reject-history-0001"
+    )
+    assert store.decide_approval(
+        approval_id,
+        decision="reject",
+        expected_digest=digest,
+        task_id=task_id,
+        actor=f"device:{DEVICE_A}",
+        nonce="web-decision-reject-history-nonce",
+    )
+    store.reject_link_task_after_approval(task_id, approval_id)
+    assert store.get_task(task_id)["state"] == "REJECTED"
+
+    # Old rows could retain PAUSED after the link run had recorded rejection.
+    store._db.execute("UPDATE tasks SET state='PAUSED' WHERE id=?", (task_id,))
+    store._db.commit()
+    completed = client.get("/v1/web/tasks?state=completed").json()["tasks"]
+    active = client.get("/v1/web/tasks?state=active").json()["tasks"]
+
+    rejected = next(item for item in completed if item["task_id"] == task_id)
+    assert rejected["state"] == "REJECTED"
+    assert rejected["error_code"] == "approval_rejected"
+    assert all(item["task_id"] != task_id for item in active)
 
 
 def test_mismatched_or_expired_approval_never_dispatches(web_client):

@@ -155,6 +155,29 @@ class WorkspaceRegistry:
                     "VALUES(?,?,?,?,?)",
                     (workspace_id, owner_actor, root, "development", now),
                 )
+            previous = db.execute(
+                "SELECT workspace_id,manifest_json,snapshot_json,state FROM workspace_task_snapshots "
+                "WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            manifest_json = json.dumps(manifest, sort_keys=True)
+            if previous is not None:
+                if (
+                    previous["workspace_id"] != workspace_id
+                    or previous["manifest_json"] != manifest_json
+                ):
+                    raise CapabilityError(
+                        "WORKSPACE_ALREADY_BOUND",
+                        "task already has a different immutable workspace snapshot",
+                    )
+                # Registration retries must not rewrite the accepted baseline,
+                # reset STAGED state, or emit duplicate owner-scope events.
+                return {
+                    "workspace_id": workspace_id,
+                    "manifest": manifest,
+                    "file_count": len(files),
+                    "total_bytes": sum(map(len, files.values())),
+                }
             db.execute(
                 "INSERT INTO workspace_task_snapshots("
                 "task_id,workspace_id,manifest_json,snapshot_json,state,"
@@ -167,7 +190,7 @@ class WorkspaceRegistry:
                 (
                     task_id,
                     workspace_id,
-                    json.dumps(manifest, sort_keys=True),
+                    manifest_json,
                     json.dumps(encoded, sort_keys=True),
                     "SNAPSHOTTED",
                     now,
@@ -181,6 +204,7 @@ class WorkspaceRegistry:
                 {
                     "workspace_id": workspace_id,
                     "files": len(files),
+                    "paths": sorted(files),
                     "total_bytes": sum(map(len, files.values())),
                     "manifest_sha256": hashlib.sha256(
                         json.dumps(
@@ -699,7 +723,8 @@ class WorkspaceRegistry:
             self._recover_incomplete_patch_import(patch_id)
             try:
                 return self._apply_approved_patch_locked(
-                    task_id, owner_actor, patch, approval_id=approval_id
+                    task_id, owner_actor, patch, approval_id=approval_id,
+                    task_scope_authorized=False,
                 )
             except Exception:
                 # If the database commit failed after filesystem changes, the
@@ -714,10 +739,76 @@ class WorkspaceRegistry:
                     pass
                 raise
 
-    def _apply_approved_patch_locked(
-        self, task_id: str, owner_actor: str, patch: dict[str, Any], *, approval_id: str
+    def apply_task_scoped_patch(
+        self,
+        task_id: str,
+        owner_actor: str,
+        patch: dict[str, Any],
+        *,
+        capability_store: Any,
+        capability_id: str,
     ) -> dict[str, Any]:
-        """Apply VM changes only after owner approval binds the patch digest."""
+        """Import a verified patch inside the task's original selected-file scope."""
+        patch_id = patch.get("patch_id") if isinstance(patch, dict) else None
+        if not isinstance(patch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", patch_id):
+            raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
+        from openjarvis.tasks.dev_capability import CapabilityStore, OP_ARTIFACT_EXPORT
+
+        if not isinstance(capability_store, CapabilityStore):
+            raise CapabilityError("CAPABILITY_REQUIRED", "task-scoped patch import requires a live capability")
+        actor_match = _ACTOR.fullmatch(owner_actor or "")
+        if actor_match is None or not isinstance(capability_id, str):
+            raise CapabilityError("CAPABILITY_REQUIRED", "task-scoped patch identity is invalid")
+        with capability_store._lock:
+            spec, *_ = capability_store._check_live(
+                capability_id,
+                device_id=actor_match.group(1),
+                user_id=owner_actor,
+                supervisor_store=self.supervisor,
+                task_id=task_id,
+                requester_actor=owner_actor,
+            )
+        workspace_id, _snapshot, _manifest = self.snapshot_for_task(
+            task_id, owner_actor, require_staged=True
+        )
+        issuance = capability_store._db.execute(
+            "SELECT requester_actor,plan_digest,workspace_id FROM dev_task_scope_issuances "
+            "WHERE task_id=? AND capability_id=?",
+            (task_id, capability_id),
+        ).fetchone()
+        changed_paths = set(patch.get("files", {})) if isinstance(patch.get("files"), dict) else set()
+        if (
+            issuance is None
+            or issuance["requester_actor"] != owner_actor
+            or issuance["plan_digest"] != spec.get("plan_digest")
+            or issuance["workspace_id"] != workspace_id
+            or OP_ARTIFACT_EXPORT not in spec.get("allowed_ops", [])
+            or not changed_paths
+            or not changed_paths <= set(spec.get("allowed_paths", []))
+        ):
+            raise CapabilityError(
+                "PATCH_SCOPE",
+                "patch changes are outside the active owner task-scope capability",
+            )
+        with _exclusive_patch_import(self.supervisor.db_path, patch_id):
+            self._recover_incomplete_patch_import(patch_id)
+            try:
+                return self._apply_approved_patch_locked(
+                    task_id, owner_actor, patch, approval_id=None,
+                    task_scope_authorized=True,
+                )
+            except Exception:
+                try:
+                    self._recover_incomplete_patch_import(patch_id)
+                except Exception:
+                    pass
+                raise
+
+    def _apply_approved_patch_locked(
+        self, task_id: str, owner_actor: str, patch: dict[str, Any], *,
+        approval_id: str | None, task_scope_authorized: bool,
+    ) -> dict[str, Any]:
+        """Apply an exact patch through approval or a bounded task-scope grant."""
         workspace_id, original, _manifest = self.snapshot_for_task(
             task_id, owner_actor, require_staged=True
         )
@@ -812,11 +903,15 @@ class WorkspaceRegistry:
             except (TypeError, json.JSONDecodeError) as exc:
                 raise CapabilityError("TASK_INVALID", "supervisor task metadata is invalid") from exc
             if (
-                task_row["state"] not in {
-                    "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"
-                }
+                task_row["state"] not in (
+                    {"RUNNING", "VERIFYING"}
+                    if task_scope_authorized
+                    else {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"}
+                )
                 or task_metadata.get("owner_actor") != owner_actor
                 or task_metadata.get("scope") != "development"
+                or task_metadata.get("source") != "jarvis_link"
+                or task_metadata.get("capability_scope") != ["development"]
             ):
                 raise CapabilityError("TASK_INACTIVE", "task is no longer authorized to import a patch")
 
@@ -837,24 +932,28 @@ class WorkspaceRegistry:
                 or json.loads(current_patch["patch_json"]).get("patch_sha256") != digest
             ):
                 raise CapabilityError("PATCH_INVALID", "patch import state is unavailable")
-            approval_row = db.execute(
-                "SELECT task_id,operation,target,args_digest,status,decided_by "
-                "FROM operation_approvals WHERE id=?",
-                (approval_id,),
-            ).fetchone()
-            if (
-                not approval_row
-                or approval_row["task_id"] != task_id
-                or approval_row["operation"] != "mcp:jarvis_dev:import_project_patch"
-                or approval_row["target"] != expected_target
-                or approval_row["args_digest"] != expected_digest
-                or approval_row["status"] != "CONSUMED"
-                or approval_row["decided_by"] != owner_actor
-            ):
-                raise CapabilityError(
-                    "PATCH_APPROVAL_REQUIRED",
-                    "a consumed owner approval for this exact patch is required",
-                )
+            if task_scope_authorized:
+                if approval_id is not None:
+                    raise CapabilityError("PATCH_INVALID", "task-scope import cannot carry an approval")
+            else:
+                approval_row = db.execute(
+                    "SELECT task_id,operation,target,args_digest,status,decided_by "
+                    "FROM operation_approvals WHERE id=?",
+                    (approval_id,),
+                ).fetchone()
+                if (
+                    not approval_row
+                    or approval_row["task_id"] != task_id
+                    or approval_row["operation"] != "mcp:jarvis_dev:import_project_patch"
+                    or approval_row["target"] != expected_target
+                    or approval_row["args_digest"] != expected_digest
+                    or approval_row["status"] != "CONSUMED"
+                    or approval_row["decided_by"] != owner_actor
+                ):
+                    raise CapabilityError(
+                        "PATCH_APPROVAL_REQUIRED",
+                        "a consumed owner approval for this exact patch is required",
+                    )
             root_row = db.execute(
                 "SELECT canonical_root FROM authorized_workspaces "
                 "WHERE workspace_id=? AND owner_actor=? AND revoked_at IS NULL",
@@ -902,7 +1001,8 @@ class WorkspaceRegistry:
                 db,
                 task_id,
                 "workspace.patch_import_started",
-                {"workspace_id": workspace_id, "patch_id": patch_id, "patch_sha256": digest},
+                    {"workspace_id": workspace_id, "patch_id": patch_id, "patch_sha256": digest,
+                     "import_mode": "task_scope" if task_scope_authorized else "owner_approval"},
             )
 
         failure: CapabilityError | None = None
@@ -1060,6 +1160,7 @@ class WorkspaceRegistry:
                                 "workspace_id": workspace_id,
                                 "patch_sha256": digest,
                                 "files": sorted(contents),
+                                "import_mode": "task_scope" if task_scope_authorized else "owner_approval",
                             },
                         )
         if failure is not None:

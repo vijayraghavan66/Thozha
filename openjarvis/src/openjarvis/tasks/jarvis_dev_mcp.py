@@ -1,8 +1,10 @@
 """jarvis_dev: bounded project tools for the Link `development` scope.
 
-Tools: list_project_files, read_project_file (no approval), write_project_file and run_project_tests
-(each needs one exact supervisor approval, consumed once). The workspace boundary lives in
-jarvis_link_host.dev_workspace; this file only maps tool calls onto it and onto the supervisor.
+Read-only tools need no approval. Writes, tests, and artifact delivery require an active
+Supervisor-issued capability. The Supervisor may derive that capability from an explicitly
+owner-authorized task workspace when the plan stays within its selected files and quotas;
+scope expansion uses the exact owner-approval path. The workspace boundary lives in
+jarvis_link_host.dev_workspace; this file maps tool calls onto it and the Supervisor.
 
 Approval identifiers are immutable:
 - write_project_file: the approval binds the workspace-relative path, the SHA-256 and size of the proposed
@@ -36,15 +38,16 @@ for candidate in (HOST_SRC, OPENJARVIS_SRC):
         sys.path.insert(0, str(candidate))
 
 from jarvis_link_host import dev_workspace as dw  # noqa: E402
+
 from openjarvis.tasks.dev_capability import (
-    PLAN_APPROVAL_OPERATION,
-    CapabilityError,
-    CapabilityStore,
     MAX_FILE_BYTES_HARD,
     MAX_REPAIRS_HARD,
     MAX_TEST_RUNS_HARD,
     MAX_TOTAL_BYTES_HARD,
     MAX_WRITES_HARD,
+    PLAN_APPROVAL_OPERATION,
+    CapabilityError,
+    CapabilityStore,
     capability_db_path,
     plan_approval_arguments,
     plan_approval_target,
@@ -70,8 +73,11 @@ TOOLS = [
     {
         "name": "approve_plan",
         "description": (
-            "Request one exact owner approval for this project's bounded development plan. "
-            "Planning is allowed before approval; no files are changed and no tests run until approval. "
+            "Ask the Supervisor to authorize this bounded development plan. It may issue a "
+            "task-scoped capability without an approval record only when the plan fits the "
+            "owner-selected files and reversible limits; scope expansion requires one exact "
+            "owner approval. Do not write files, run tests, or export artifacts until an active "
+            "capability ID is returned. "
             "allowed_ops may include write_file, run_tests, artifact_manifest, artifact_export. "
             "artifact_export permits delivery of only explicitly listed files inside the same approved paths. allowed_paths are "
             "workspace-relative prefixes such as src, tests, README.md; do not use absolute paths, '.', '..', "
@@ -122,9 +128,9 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["capability_id", "paths"], "properties": {"capability_id": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": False}},
     {"name": "export_project_artifacts", "description": "Package explicitly listed files from the active approved development plan for the same paired device. This requires artifact_export in the digest-approved plan; only the final artifact metadata is returned to the model.",
      "inputSchema": {"type": "object", "required": ["capability_id", "paths"], "properties": {"capability_id": {"type": "string"}, "paths": {"type": "array", "minItems": 1, "maxItems": 2000, "items": {"type": "string", "maxLength": 240}}}, "additionalProperties": False}},
-    {"name": "export_project_patch", "description": "Generate a unified diff from the registered baseline and staged VM project, then request exact owner approval before importing it into the host project. Requires artifact_export in the approved plan.",
+    {"name": "export_project_patch", "description": "Generate a unified diff from the registered baseline and staged VM project. A verified patch confined to the same owner-selected files is imported automatically when the task-scoped capability covers artifact export; otherwise the Supervisor requests exact owner approval. Requires artifact_export in the active plan.",
      "inputSchema": {"type": "object", "required": ["capability_id"], "properties": {"capability_id": {"type": "string"}}, "additionalProperties": False}},
-    {"name": "import_project_patch", "description": "Import one exact verified project patch. This tool is available only after the supervisor consumes its owner approval.",
+    {"name": "import_project_patch", "description": "Import one exact verified patch only after the Supervisor consumes its owner approval. Task-scoped patches are imported by export_project_patch and should not be re-imported.",
      "inputSchema": {"type": "object", "required": ["patch_id", "workspace_id", "patch_sha256"], "properties": {"patch_id": {"type": "string"}, "workspace_id": {"type": "string"}, "patch_sha256": {"type": "string"}}, "additionalProperties": False}},
 ]
 WRITE_TOOLS = {"write_project_file", "run_project_tests"}
@@ -180,6 +186,14 @@ def _capability_store():
         _CAPABILITIES = CapabilityStore(str(CAPABILITY_DB))
         os.chmod(CAPABILITY_DB, 0o600)
     return _CAPABILITIES
+
+
+def _artifact_store():
+    from openjarvis.core.paths import get_config_dir
+    from openjarvis.tasks.artifact_store import ArtifactStore
+
+    root = get_config_dir()
+    return ArtifactStore(root / "artifacts", root / "artifact_store.sqlite3")
 
 
 def _bound_task() -> tuple[str, str, str]:
@@ -384,6 +398,43 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(reason, str):
                 return _text("approval reason must be text", True)
         adapter = _capability_adapter()
+        if not approved_dispatch:
+            # The Web task submission already authorized this exact owner, scope,
+            # and immutable file snapshot. Stage that read-only input, then let the
+            # adapter decide whether this bounded plan fits the granted task scope.
+            from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+            registry = WorkspaceRegistry(_store())
+            try:
+                workspace_id, snapshot, manifest = registry.snapshot_for_task(
+                    adapter.task_id, adapter.user_id
+                )
+                if not registry.is_staged(adapter.task_id, adapter.user_id):
+                    staging = workspace.stage_snapshot(snapshot, manifest)
+                    registry.mark_staged(adapter.task_id, workspace_id)
+                    _record_task_event("development.snapshot_staged", {
+                        "workspace_id": workspace_id, "files": staging["files"],
+                        "total_bytes": staging["total_bytes"],
+                        "manifest_sha256": hashlib.sha256(
+                            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+                        ).hexdigest(),
+                    })
+            except CapabilityError as exc:
+                return _text(f"Owner-authorized project snapshot unavailable ({exc.code}).", True)
+            scoped_plan = adapter.authorize_task_scoped_plan(plan)
+            if scoped_plan is not None:
+                _record_task_event("development.plan_authorized_with_task_scope", {
+                    "plan_digest": scoped_plan.plan_digest,
+                    "args_digest": scoped_plan.args_digest,
+                    "workspace_id": workspace_id,
+                    "capability_id_digest": hashlib.sha256(
+                        (scoped_plan.capability_id or "").encode("utf-8")
+                    ).hexdigest(),
+                })
+                return _text(
+                    "The bounded plan is authorized by the owner-selected task scope. "
+                    "No approval record was created. Use the capability only for its "
+                    f"listed paths and operations. capability_id={scoped_plan.capability_id}"
+                )
         approval = adapter.request_plan_approval(plan, reason=reason)
         if not approved_dispatch:
             _record_task_event("development.plan_approval_requested", {
@@ -422,13 +473,14 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
         registry = WorkspaceRegistry(_store())
         workspace_id, snapshot, manifest = registry.snapshot_for_task(adapter.task_id, adapter.user_id)
-        staging = workspace.stage_snapshot(snapshot, manifest)
-        registry.mark_staged(adapter.task_id, workspace_id)
-        _record_task_event("development.snapshot_staged", {
-            "workspace_id": workspace_id, "files": staging["files"],
-            "total_bytes": staging["total_bytes"],
-            "manifest_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-        })
+        if not registry.is_staged(adapter.task_id, adapter.user_id):
+            staging = workspace.stage_snapshot(snapshot, manifest)
+            registry.mark_staged(adapter.task_id, workspace_id)
+            _record_task_event("development.snapshot_staged", {
+                "workspace_id": workspace_id, "files": staging["files"],
+                "total_bytes": staging["total_bytes"],
+                "manifest_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            })
         capability_id = adapter.issue_approved_plan(approval_id)
         _record_task_event("development.plan_capability_issued", {
             "approval_id": approval_id,
@@ -581,10 +633,9 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 capability_id, op_id=uuid.uuid4().hex, rel_paths=paths,
                 file_reader=lambda path, max_bytes: workspace.read_bytes(path, max_bytes=max_bytes),
             )
-            from openjarvis.tasks.artifact_store import ArtifactStore
             _task_id, _source, _scope = _bound_task()
             _task, _link, owner_device = adapter._task_binding()
-            with ArtifactStore() as artifacts:
+            with _artifact_store() as artifacts:
                 artifact = artifacts.create_bundle(task_id=_task_id, device_id=owner_device, export=export)
         except CapabilityError as exc:
             _record_task_event("development.artifact_export_refused", {"error_code": exc.code})
@@ -616,20 +667,63 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 return _text(json.dumps({"changed": False, "workspace_id": patch["workspace_id"]}, separators=(",", ":")))
             # Consume the approved artifact-export quota and re-read each changed file
             # through the bounded VM reader before persisting the patch for review.
-            adapter.artifact_export(
+            export = adapter.artifact_export(
                 capability_id, op_id=uuid.uuid4().hex, rel_paths=changed,
                 file_reader=lambda path, max_bytes: workspace.read_bytes(path, max_bytes=max_bytes),
             )
+            _task_id, _source, owner_device = adapter._task_binding()
+            with _artifact_store() as artifacts:
+                artifact = artifacts.create_bundle(
+                    task_id=task_id, device_id=owner_device, export=export
+                )
+            _record_task_event("development.artifact_export_completed", {
+                "artifact_id": artifact.artifact_id,
+                "archive_sha256": artifact.archive_sha256,
+                "size_bytes": artifact.size_bytes,
+                "manifest_sha256": artifact.manifest_sha256,
+            })
+            if adapter.allows_task_scoped_patch_import(
+                capability_id,
+                changed,
+                workspace_id=patch["workspace_id"],
+                patch_sha256=patch["patch_sha256"],
+            ):
+                imported = registry.apply_task_scoped_patch(
+                    task_id,
+                    adapter.user_id,
+                    patch,
+                    capability_store=adapter.capability_store,
+                    capability_id=capability_id,
+                )
+                _record_task_event("development.patch_imported_with_task_scope", {
+                    "patch_id": patch["patch_id"],
+                    "patch_sha256": patch["patch_sha256"],
+                    "workspace_id": patch["workspace_id"],
+                    "files": changed,
+                })
+                return _text(json.dumps({
+                    "changed": True,
+                    "status": "imported_with_task_scope",
+                    "patch_id": patch["patch_id"],
+                    "patch_sha256": patch["patch_sha256"],
+                    "files": patch["files"],
+                    "unified_diff": patch["patch"],
+                    "artifact": artifact.to_wire(),
+                    "import": imported,
+                }, ensure_ascii=False, separators=(",", ":")))
             approval_id, digest = registry.request_patch_approval(task_id, adapter.user_id, patch)
             _record_task_event("development.patch_approval_requested", {
                 "approval_id": approval_id, "patch_id": patch["patch_id"],
                 "patch_sha256": patch["patch_sha256"], "files": changed,
+                "artifact_id": artifact.artifact_id,
+                "archive_sha256": artifact.archive_sha256,
             })
             return _text(json.dumps({
                 "changed": True, "workspace_id": patch["workspace_id"],
                 "patch_id": patch["patch_id"], "patch_sha256": patch["patch_sha256"],
                 "files": patch["files"], "unified_diff": patch["patch"],
                 "approval_id": approval_id, "operation_digest": digest,
+                "artifact": artifact.to_wire(),
                 "status": "waiting_for_owner_approval",
             }, ensure_ascii=False, separators=(",", ":")))
         except CapabilityError as exc:

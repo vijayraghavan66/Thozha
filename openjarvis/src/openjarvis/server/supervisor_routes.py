@@ -76,8 +76,13 @@ def _artifact_store():
     global _ARTIFACT_STORE
     if _ARTIFACT_STORE is None:
         from openjarvis.tasks.artifact_store import ArtifactStore
+        from openjarvis.core.paths import get_config_dir
 
-        _ARTIFACT_STORE = ArtifactStore()
+        root = get_config_dir()
+        _ARTIFACT_STORE = ArtifactStore(
+            root / "artifacts",
+            root / "artifact_store.sqlite3",
+        )
     return _ARTIFACT_STORE
 
 
@@ -144,6 +149,14 @@ def _link_task_progress_summary(store: Any, task_id: str, state: str, task: dict
             return "Approval expired before a decision. The operation was not run."
         if state == "FAILED":
             return "The task failed before completion."
+        if state == "NEEDS_REVIEW":
+            if task.get("last_error") == "interactive_required":
+                return "This step requires an interactive desktop session."
+            if task.get("last_error") == "worker_timeout":
+                return "The background worker timed out. Review any partial work before retrying."
+            if task.get("last_error") == "worker_interrupted":
+                return "The backend restarted during execution. Review the prior work before retrying."
+            return "This task ended without verified completion. Review the result before retrying."
         return {
             "approval": "Preparing an approval request.",
             "approved_operation": "Continuing within the approved plan.",
@@ -156,6 +169,14 @@ def _link_task_progress_summary(store: Any, task_id: str, state: str, task: dict
     for event in reversed(events):
         kind = event.get("event_type")
         payload = event.get("payload") or {}
+        if kind == "research.repository_started":
+            return "Reading an authorized public repository."
+        if kind == "research.repository_read":
+            return "Public repository source retrieved."
+        if kind == "research.report_written":
+            return "The research report was saved and verified."
+        if kind == "browser.task.started":
+            return "Running the authorized task in an isolated background browser."
         if kind == "development.artifact_export_completed":
             return "The approved archive is ready."
         if kind == "development.artifact_export_started":
@@ -283,6 +304,8 @@ def _supervisor_task_summary(store: Any, task: dict[str, Any]) -> str:
     if run is not None:
         scope = str(run.get("scope") or "")
         state = str(run.get("status") or task.get("state") or "UNKNOWN")
+        if state == "NEEDS_REVIEW" and run.get("result_text"):
+            return _client_friendly_result_text(str(run["result_text"]))[:1000]
         if state in {"COMPLETED", "FAILED", "CANCELLED"}:
             raw = str(run.get("result_text") or run.get("result_summary") or "")
             if scope == '["development"]':
@@ -415,6 +438,7 @@ def _task_event_label(kind: str, payload: dict[str, Any]) -> str:
             "VERIFYING": "Checking the result",
             "COMPLETED": "Task completed",
             "FAILED": "Task failed",
+            "REJECTED": "Task rejected",
             "CANCELLED": "Task cancelled",
             "WAITING_APPROVAL": "Waiting for approval",
             "PAUSED": "Task paused",
@@ -687,6 +711,8 @@ def _development_result_evidence(
             lines.append(f"Failure code: {safe_error}.")
         else:
             lines.append("Failure: recorded by the supervisor.")
+    elif state == "REJECTED":
+        lines.append("Approval rejected; the requested operation was not executed.")
     if test_runs:
         for index, result in enumerate(test_runs, 1):
             status = "passed" if result["passed"] and not result["timed_out"] else "failed"
@@ -787,7 +813,7 @@ def _link_result_for_client(
     *,
     last_error: str | None = None,
 ) -> str:
-    if scope != '["development"]' or state not in {"COMPLETED", "FAILED", "CANCELLED"}:
+    if scope != '["development"]' or state not in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}:
         return _client_friendly_result_text(result) if state == "COMPLETED" else bounded_result_text(result)
     evidence = _development_result_evidence(store, task_id, state, last_error=last_error)
     # For failed/cancelled tasks the durable lifecycle and event records are
@@ -2011,7 +2037,7 @@ async def get_link_task_status(idempotency_key: str, request: Request) -> dict[s
     result_text = str(record.get("result_text") or record.get("result_summary") or "")
     scope = str(record.get("scope") or "")
     development_task = scope == '["development"]'
-    if state in {"COMPLETED", "FAILED", "CANCELLED"} and development_task:
+    if state in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"} and development_task:
         summary = _link_result_for_client(
             store,
             record["task_id"],
@@ -2022,13 +2048,15 @@ async def get_link_task_status(idempotency_key: str, request: Request) -> dict[s
         )
     elif state == "COMPLETED":
         summary = _native_task_result_summary(store, record["task_id"], state) or _client_friendly_result_text(result_text)
+    elif state == "NEEDS_REVIEW" and result_text:
+        summary = _client_friendly_result_text(result_text)
     else:
         summary = _link_task_progress_summary(store, record["task_id"], str(state), task)
     if state == "EXPIRED":
         summary = "Approval expired before a decision. No operation ran; submit a new request if you still want it."
     if state == "REJECTED":
         summary = "Approval rejected. The operation was not run."
-    if state in {"FAILED", "CANCELLED", "REJECTED", "EXPIRED"}:
+    if state in {"FAILED", "CANCELLED", "REJECTED", "EXPIRED", "NEEDS_REVIEW"}:
         client_result_text = bounded_result_text(summary)
     else:
         client_result_text = (record.get("result_text") or record.get("result_summary") or "") if state == "COMPLETED" else None
@@ -2508,6 +2536,18 @@ async def run_link_fast_command(request: Request) -> dict[str, Any]:
             ) from exc
         if not created:
             return _fast_command_result(record, replay=True)
+
+        from openjarvis.security.authorization_policy import requires_interactive_session
+
+        if requires_interactive_session("open_app"):
+            record = store.finish_fast_command(
+                request_id,
+                state="FAILED",
+                executed=False,
+                success=False,
+                summary="INTERACTIVE_REQUIRED: the desktop session is reserved for the owner.",
+            ) or record
+            return _fast_command_result(record, replay=False)
 
         display_name = trusted_apps[bundle_id]
         if sys.platform != "darwin":

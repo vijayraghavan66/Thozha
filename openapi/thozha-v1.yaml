@@ -546,6 +546,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/WebSupervisorReadiness' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/web/workspaces:
+    get:
+      operationId: listWebWorkspacePresets
+      security:
+        - WebSessionCookie: []
+      x-web-enabled-when: browser auth and active mapped device configuration
+      tags: [companion]
+      description: >
+        Lists only server-configured development workspace names and relative-file counts.
+        Host paths remain on the Mac and are selected by opaque preset ID at task submission.
+      responses:
+        '200':
+          description: Owner-configured isolated development workspaces.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebWorkspacePresetList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /v1/web/tasks:
     post:
       operationId: submitWebSupervisorTask
@@ -1852,12 +1869,25 @@ components:
         capability_scope: { type: array, minItems: 1, maxItems: 1, items: { type: string, enum: [read_only, mac_read, assistant, development] } }
         idempotency_key: { type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
         requester_device_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        workspace_preset_id: { type: [string, 'null'], minLength: 1, maxLength: 48, pattern: '^[A-Za-z0-9_-]+$' }
+    WebWorkspacePreset:
+      type: object
+      required: [id, name, file_count]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 48, pattern: '^[A-Za-z0-9_-]+$' }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        file_count: { type: integer, minimum: 1, maximum: 2000 }
+    WebWorkspacePresetList:
+      type: object
+      required: [workspaces]
+      properties:
+        workspaces: { type: array, maxItems: 16, items: { $ref: '#/components/schemas/WebWorkspacePreset' } }
     WebTaskResult:
       type: object
       required: [task_id, state, summary, idempotent_replay]
       properties:
         task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
-        state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, CANCELLED] }
+        state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
         summary: { type: string }
         result_text: { type: [string, 'null'] }
         result_digest: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
@@ -1905,7 +1935,7 @@ components:
       required: [task_id, state, cancelled, action_may_have_started]
       properties:
         task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
-        state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, CANCELLED] }
+        state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
         cancelled: { type: boolean }
         action_may_have_started: { type: boolean }
     WebTaskEventPage:

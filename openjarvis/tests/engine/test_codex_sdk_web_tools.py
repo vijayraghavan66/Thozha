@@ -156,6 +156,30 @@ def test_codex_startup_guard_refuses_cancelled_task(tmp_path):
     store.close()
 
 
+def test_development_mcp_child_inherits_isolated_openjarvis_home(
+    tmp_path, monkeypatch
+):
+    from openjarvis.tasks.supervisor import bind_task
+
+    home = tmp_path / "isolated-openjarvis"
+    task_db = str(home / "supervisor.db")
+    monkeypatch.setenv("OPENJARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_SUPERVISOR_DB", task_db)
+    monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(tmp_path / "workspace"))
+
+    with bind_task("c" * 32, source="jarvis_link", scope="development"):
+        overrides = set(codex_sdk._config_overrides("basic"))
+
+    assert (
+        f"mcp_servers.jarvis_dev.env.OPENJARVIS_HOME={json.dumps(str(home))}"
+        in overrides
+    )
+    assert (
+        f"mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB={json.dumps(task_db)}"
+        in overrides
+    )
+
+
 def test_codex_startup_guard_serializes_process_registration_with_cancel(tmp_path):
     database = tmp_path / "supervisor.db"
     store = SupervisorStore(str(database), run_recovery=False)
@@ -904,6 +928,24 @@ def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
     assert audit[-1]["payload"] == {"operation": "get_system_info", "success": True}
     assert "uptime_seconds" not in json.dumps(audit)
     store.close()
+
+
+def test_development_mcp_child_inherits_isolated_openjarvis_home(
+    tmp_path, monkeypatch
+):
+    from openjarvis.tasks.supervisor import bind_task
+
+    home = tmp_path / "isolated-openjarvis"
+    task_db = str(home / "supervisor.db")
+    monkeypatch.setenv("OPENJARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_SUPERVISOR_DB", task_db)
+    monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(tmp_path / "workspace"))
+
+    with bind_task("c" * 32, source="jarvis_link", scope="development"):
+        overrides = set(codex_sdk._config_overrides("basic"))
+
+    assert f"mcp_servers.jarvis_dev.env.OPENJARVIS_HOME={json.dumps(str(home))}" in overrides
+    assert f"mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB={json.dumps(task_db)}" in overrides
 
 
 def test_mac_read_mcp_refuses_missing_supervisor_task_context(monkeypatch):

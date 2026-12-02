@@ -274,6 +274,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/web/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Lists only server-configured development workspace names and relative-file counts. Host paths remain on the Mac and are selected by opaque preset ID at task submission. */
+        get: operations["listWebWorkspacePresets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/web/tasks": {
         parameters: {
             query?: never;
@@ -903,16 +920,25 @@ export interface components {
             state: "ready" | "unavailable" | "unknown";
             reason?: string;
         };
+        WebWorkspacePresetList: {
+            workspaces: components["schemas"]["WebWorkspacePreset"][];
+        };
+        WebWorkspacePreset: {
+            id: string;
+            name: string;
+            file_count: number;
+        };
         WebTaskCreate: {
             objective: string;
             capability_scope: ("read_only" | "mac_read" | "assistant" | "development")[];
             idempotency_key: string;
             requester_device_id: string;
+            workspace_preset_id?: string | null;
         };
         WebTaskResult: {
             task_id: string;
             /** @enum {string} */
-            state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED";
+            state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
             summary: string;
             result_text?: string | null;
             result_digest?: string | null;
@@ -936,7 +962,7 @@ export interface components {
         WebTaskCancellation: {
             task_id: string;
             /** @enum {string} */
-            state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED";
+            state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
             cancelled: boolean;
             action_may_have_started: boolean;
         };
@@ -1791,6 +1817,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebSupervisorReadiness"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listWebWorkspacePresets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owner-configured isolated development workspaces. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebWorkspacePresetList"];
                 };
             };
             401: components["responses"]["Unauthorized"];

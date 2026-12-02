@@ -14,7 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -330,11 +330,18 @@ def _default_goal_executor(app: Any):
                 error_code=error_code,
             )
         if state == "NEEDS_REVIEW":
+            from openjarvis.goals.models import sanitize_public_summary
+
+            error = str(run.get("last_error") or "LINK_TASK_NEEDS_REVIEW").upper()
+            error = re.sub(r"[^A-Z0-9_]", "_", error)[:64]
+            result = sanitize_public_summary(str(run.get("result_text") or ""), limit=8_000)
+            if result:
+                checkpoint["final_result"] = result
             return GoalStepResult(
                 GoalDisposition.NEEDS_REVIEW,
                 "The supervised assistant task needs owner review before continuing.",
                 checkpoint=checkpoint,
-                error_code="LINK_TASK_NEEDS_REVIEW",
+                error_code=error if error and error[0].isalpha() else "LINK_TASK_NEEDS_REVIEW",
             )
         summary = (
             "The supervised assistant task is waiting for your approval."
@@ -364,11 +371,51 @@ def _missing_supervisor_tool_evidence(
     scope, _scope_id = scoped
     events = supervisor.events(task_id)
     completed: set[str] = set()
+    public_browser = scope.get("public_browser")
+    background_youtube = scope.get("background_youtube") is True
     for event in events:
         event_type = event.get("event_type")
         payload = event.get("payload")
         if not isinstance(payload, dict):
             payload = {}
+        if (
+            event_type == "browser.task.completed"
+            and payload.get("verified") is True
+            and payload.get("cleanup_verified") is True
+            and payload.get("headless") is True
+        ):
+            if (
+                payload.get("operation") == "background_browser_youtube_search"
+                and background_youtube
+                and isinstance(public_browser, dict)
+                and isinstance(public_browser.get("query"), str)
+                and payload.get("query_sha256") == hashlib.sha256(
+                    public_browser["query"].encode("utf-8")
+                ).hexdigest()
+                and isinstance(payload.get("page_url"), str)
+                and urlsplit(payload["page_url"]).scheme == "https"
+                and urlsplit(payload["page_url"]).netloc == "www.youtube.com"
+                and urlsplit(payload["page_url"]).path == "/results"
+                and parse_qs(urlsplit(payload["page_url"]).query).get("search_query")
+                == [public_browser["query"]]
+                and type(payload.get("result_count")) is int
+                and payload["result_count"] > 0
+                and isinstance(payload.get("results"), list)
+                and bool(payload["results"])
+            ):
+                completed.add("chrome:youtube_search")
+            if (
+                payload.get("operation") == "background_browser_diagnose_fixture"
+                and payload.get("page_url") == "http://thozha-fixture.invalid/index.html"
+                and isinstance(payload.get("javascript_exception"), dict)
+                and payload["javascript_exception"].get("source_url") == "http://thozha-fixture.invalid/app.js"
+                and payload["javascript_exception"].get("line") == 2
+                and isinstance(payload.get("failed_request"), dict)
+                and payload["failed_request"].get("url") == "http://127.0.0.1:1/thozha-fixture-missing.png"
+                and isinstance(payload["failed_request"].get("error"), str)
+                and payload["failed_request"]["error"].startswith("net::ERR_")
+            ):
+                completed.add("chrome:devtools_diagnosis")
         if event_type == "mac.finder.list_completed":
             operation = payload.get("operation")
             if operation in {"finder_list_directory", "finder_find_files"}:
@@ -444,8 +491,29 @@ def _missing_supervisor_tool_evidence(
         )
     if isinstance(scope.get("public_research"), dict):
         required.add("safari:public_research")
-    if isinstance(scope.get("public_browser"), dict):
-        required.add("safari:youtube_search")
+    if isinstance(public_browser, dict):
+        required.add("chrome:youtube_search" if background_youtube else "safari:youtube_search")
+
+    research = scope.get("repository_research")
+    if isinstance(research, dict):
+        projects = set(research["projects"])
+        required.add("research:sources")
+        retrieved: set[str] = set()
+        for event in events:
+            payload = event.get("payload") or {}
+            if event.get("event_type") == "research.repository_read" and payload.get("url") in projects:
+                retrieved.add(payload["url"])
+            if (
+                event.get("event_type") == "research.report_written"
+                and retrieved == projects
+                and payload.get("filename") == "research-report.md"
+                and bool(re.fullmatch(r"[0-9a-f]{64}", str(payload.get("sha256", ""))))
+            ):
+                completed.add("research:report")
+        if retrieved == projects:
+            completed.add("research:sources")
+        if research.get("write_report") is True:
+            required.add("research:report")
 
     public_search = scope.get("public_search")
     if isinstance(public_search, dict) and isinstance(public_search.get("query"), str):
@@ -547,9 +615,19 @@ def _missing_supervisor_tool_evidence(
         "intellij:diagnose_java": "IntelliJ Java diagnosis",
         "safari:public_research": "Safari public research",
         "safari:youtube_search": "YouTube search results",
+        "chrome:youtube_search": "verified headless YouTube search results",
         "chrome:public_search": "verified isolated Chrome public search and result observation",
         "chrome:devtools_diagnosis": "Chrome DevTools JavaScript error, source-line, and failed loopback request diagnosis",
+        "research:sources": "all requested public repository sources",
+        "research:report": "verified Markdown research artifact",
+        "desktop:interactive": "interactive desktop session",
     }
+    if not required and any(
+        event.get("event_type") == "authorization.decision"
+        and str((event.get("payload") or {}).get("reason", "")).startswith("INTERACTIVE_REQUIRED:")
+        for event in events
+    ):
+        required.add("desktop:interactive")
     return [labels[key] for key in sorted(required - completed)]
 
 

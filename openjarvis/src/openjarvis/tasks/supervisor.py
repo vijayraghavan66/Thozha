@@ -26,7 +26,7 @@ from typing import Any, Iterator
 
 from openjarvis.core.paths import get_config_dir
 
-TASK_STATES = {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"}
+TASK_STATES = {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED", "COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
 ACTIVE_STATES = {"PLANNING", "RUNNING", "VERIFYING"}
 LINK_SCOPE_CAPABILITIES = {
     # Restricted development scope: bounded project files and the fixed test runner only, inside one
@@ -53,9 +53,9 @@ _TRANSITIONS = {
     "PLANNING": {"RUNNING", "WAITING_APPROVAL", "FAILED", "CANCELLED", "PAUSED"},
     "RUNNING": {"VERIFYING", "WAITING_APPROVAL", "FAILED", "CANCELLED", "PAUSED"},
     "VERIFYING": {"RUNNING", "WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED", "PAUSED"},
-    "WAITING_APPROVAL": {"RUNNING", "PAUSED", "FAILED", "CANCELLED"},
-    "PAUSED": {"PLANNING", "RUNNING", "CANCELLED", "FAILED"},
-    "COMPLETED": set(), "FAILED": {"PLANNING"}, "CANCELLED": set(),
+    "WAITING_APPROVAL": {"RUNNING", "PAUSED", "FAILED", "REJECTED", "CANCELLED"},
+    "PAUSED": {"PLANNING", "RUNNING", "CANCELLED", "FAILED", "REJECTED"},
+    "COMPLETED": set(), "FAILED": {"PLANNING"}, "REJECTED": set(), "CANCELLED": set(),
 }
 APPROVAL_PENDING = "PENDING"
 APPROVAL_APPROVED = "APPROVED"
@@ -946,7 +946,29 @@ class SupervisorStore:
                 raise RuntimeError("Link task is not waiting for this approval")
             if approval["task_id"] != task_id or approval["status"] != "REJECTED":
                 raise PermissionError("Supervisor did not record this task approval as rejected")
-            db.execute("UPDATE link_task_runs SET status='REJECTED',objective_text=NULL,last_error='approval_rejected' WHERE task_id=?", (task_id,))
+            now = utc_now()
+            db.execute(
+                "UPDATE link_task_runs SET status='REJECTED',objective_text=NULL,"
+                "last_error='approval_rejected',result_summary=? WHERE task_id=?",
+                ("Rejected by owner; no approved action was executed.", task_id),
+            )
+            db.execute(
+                "UPDATE tasks SET state='REJECTED',current_step='approval_rejected',"
+                "updated_at=?,last_error='approval_rejected' WHERE id=?",
+                (now, task_id),
+            )
+            self._event(
+                db,
+                task_id,
+                "task.state",
+                {
+                    "from": task["state"],
+                    "to": "REJECTED",
+                    "step": "approval_rejected",
+                    "error": "approval_rejected",
+                    "verification": {},
+                },
+            )
             self._event(db, task_id, "link_task.approval_rejected", {"approval_id": approval_id})
 
     @staticmethod

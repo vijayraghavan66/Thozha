@@ -39,8 +39,8 @@ function actualMilestones(events: SupervisorEvent[], state?: string) {
     ],
     [
       'Finished',
-      reached.has('COMPLETED') || reached.has('FAILED') || reached.has('CANCELLED'),
-      transitions.find(item => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(item.state))?.at,
+      reached.has('COMPLETED') || reached.has('FAILED') || reached.has('REJECTED') || reached.has('CANCELLED'),
+      transitions.find(item => ['COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED'].includes(item.state))?.at,
     ],
   ] as const;
 }
@@ -328,6 +328,9 @@ export function TaskDetail({
         <Notice error>
           Supervisor task failed{task.error_code ? `: ${task.error_code}` : '.'}
         </Notice>
+      )}
+      {task?.state === 'REJECTED' && (
+        <Notice>Rejected by the owner. No approved action was executed.</Notice>
       )}
       {task?.state === 'WAITING_APPROVAL' && (
         <p className={muted}>

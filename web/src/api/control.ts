@@ -8,6 +8,7 @@ import { readEventStream } from './sse';
 type Schemas = components['schemas'];
 export type TaskInput = Schemas['WebTaskCreate'];
 export type TaskScope = TaskInput['capability_scope'][number];
+export type DevelopmentWorkspacePreset = components['schemas']['WebWorkspacePreset'];
 export type ApprovalInput = Schemas['WebApprovalDecision'];
 export type AutomationInput = Schemas['WebAutomationCreate'];
 export type AutomationPatch = Schemas['WebAutomationUpdate'];
@@ -17,6 +18,14 @@ const id = z.string().regex(/^[0-9a-f]{32}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const date = z.iso.datetime({ offset: true });
 const sequence = z.number().int().nonnegative();
+const developmentWorkspacePreset = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,48}$/),
+  name: z.string().min(1).max(100),
+  file_count: z.number().int().min(1).max(2000),
+}) satisfies z.ZodType<DevelopmentWorkspacePreset>;
+const developmentWorkspaceList = z.object({
+  workspaces: z.array(developmentWorkspacePreset).max(16),
+}) satisfies z.ZodType<components['schemas']['WebWorkspacePresetList']>;
 const object = z.record(z.string(), z.unknown());
 const componentReadiness = z.object({
   state: z.enum(['ready', 'unavailable', 'unknown']),
@@ -53,6 +62,7 @@ export const taskState = z.enum([
   'PAUSED',
   'COMPLETED',
   'FAILED',
+  'REJECTED',
   'CANCELLED',
 ]);
 const task = z.object({
@@ -223,7 +233,6 @@ const automationReceipt = z.object({
   supervisor_task_id: id.nullish(),
   state: z.string().optional(),
 });
-
 export type SupervisorTask = z.infer<typeof task>;
 export type SupervisorEvent = z.infer<typeof event>;
 export type PairedDevice = z.infer<typeof device>;
@@ -236,6 +245,7 @@ export type WebAutomation = z.infer<typeof automation>;
 export type AutomationCapabilities = z.infer<typeof capabilities>;
 
 const tasksPath: keyof paths = '/v1/web/tasks';
+const workspacePresetsPath: keyof paths = '/v1/web/workspaces';
 const pendingPath: keyof paths = '/v1/web/approvals/pending';
 const approvalsPath = '/v1/web/approvals';
 const devicesPath: keyof paths = '/v1/web/devices';
@@ -291,6 +301,8 @@ export function createControlApi(request: JsonRequest, exchange: Exchange, csrf:
   return {
     supervisorReadiness: (signal?: AbortSignal) =>
       request('/v1/web/supervisor/readiness' satisfies keyof paths, 200, readiness, { signal }),
+    listDevelopmentWorkspaces: (signal?: AbortSignal) =>
+      request(workspacePresetsPath, 200, developmentWorkspaceList, { signal }),
     listTasks: (state: 'active' | 'completed' | 'all', limit: number, signal?: AbortSignal) =>
       request(
         `${tasksPath}?state=${state}&limit=${limit}`,

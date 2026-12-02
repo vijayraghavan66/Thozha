@@ -387,7 +387,9 @@ def create_app(
             link_runner = LinkTaskExecutionRunner(
                 app=app,
                 store=app.state.supervisor_store,
-                concurrency=int(os.environ.get("OPENJARVIS_LINK_TASK_WORKERS", "2")),
+                concurrency=int(os.environ.get("OPENJARVIS_LINK_TASK_WORKERS", "1")),
+                min_available_memory_mib=int(os.environ.get("OPENJARVIS_LINK_MIN_AVAILABLE_MEMORY_MIB", "2048")),
+                execution_timeout=float(os.environ.get("OPENJARVIS_LINK_TASK_TIMEOUT_SECONDS", "900")),
             )
             app.state.link_task_runner = link_runner
             await link_runner.start()

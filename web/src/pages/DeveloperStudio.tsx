@@ -28,6 +28,7 @@ function TaskComposer({
   const [objective, setObjective] = useState(prefill);
   const [selection, setSelection] = useState('');
   const [scope, setScope] = useState<TaskScope>('read_only');
+  const [workspacePresetId, setWorkspacePresetId] = useState('');
   const [reviewing, setReviewing] = useState(Boolean(prefill));
   const [checking, setChecking] = useState(false);
   const [preflightError, setPreflightError] = useState('');
@@ -48,6 +49,12 @@ function TaskComposer({
     queryKey: ['task-form-readiness'],
     queryFn: ({ signal }) => api.supervisorReadiness(signal),
     enabled: connected,
+    retry: false,
+  });
+  const workspaces = useQuery({
+    queryKey: ['web-control', 'development-workspaces'],
+    queryFn: ({ signal }) => api.listDevelopmentWorkspaces(signal),
+    enabled: connected && scope === 'development',
     retry: false,
   });
   const blocker = readiness.isSuccess ? taskReadinessBlocker(readiness.data) : undefined;
@@ -82,8 +89,9 @@ function TaskComposer({
           requester_device_id: deviceId,
           capability_scope: [scope],
           idempotency_key: crypto.randomUUID(),
+          ...(scope === 'development' ? { workspace_preset_id: workspacePresetId } : {}),
         };
-    if (!body) return;
+    if (!body || (scope === 'development' && !workspacePresetId)) return;
     submitLock.current = true;
     setChecking(true);
     setPreflightError('');
@@ -165,6 +173,30 @@ function TaskComposer({
                     <option value="development">Development — allowlisted</option>
                   </select>
                 </label>
+                {scope === 'development' && (
+                  <label className="block text-xs">
+                    Project workspace
+                    <select
+                      className={`${field} mt-2`}
+                      value={workspacePresetId}
+                      onChange={event => setWorkspacePresetId(event.target.value)}
+                    >
+                      <option value="">Choose an owner-configured workspace</option>
+                      {(workspaces.data?.workspaces ?? []).map(workspace => (
+                        <option key={workspace.id} value={workspace.id}>
+                          {workspace.name} · {workspace.file_count} files
+                        </option>
+                      ))}
+                    </select>
+                    {workspaces.isPending && <span role="status">Loading configured workspaces…</span>}
+                    {workspaces.isError && (
+                      <span role="alert">{controlError(workspaces.error, 'load workspaces')}</span>
+                    )}
+                    <span className={`mt-1 block ${muted}`}>
+                      Verified edits may be imported within these selected files; expanding scope requires owner approval.
+                    </span>
+                  </label>
+                )}
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -213,6 +245,7 @@ function TaskComposer({
                 !deviceId ||
                 !objective.trim() ||
                 !verified ||
+                (scope === 'development' && !workspacePresetId) ||
                 checking ||
                 submit.isPending
               }
@@ -235,6 +268,7 @@ function TaskComposer({
 function taskGroup(state: string) {
   if (state === 'WAITING_APPROVAL') return 'Approvals';
   if (state === 'FAILED') return 'Failed';
+  if (state === 'REJECTED') return 'Rejected';
   if (state === 'COMPLETED' || state === 'CANCELLED') return 'Completed';
   return 'Active';
 }
@@ -329,6 +363,7 @@ export default function DeveloperStudio({
             ['Pending approvals', approvals.data?.count ?? 0],
             ['Completed / cancelled', counts.Completed ?? 0],
             ['Failed', counts.Failed ?? 0],
+            ['Rejected', counts.Rejected ?? 0],
           ].map(([label, value]) => (
             <div key={label}>
               <span>{label}</span>
@@ -362,7 +397,7 @@ export default function DeveloperStudio({
               >
                 <option value="all">All recent</option>
                 <option value="active">Active</option>
-                <option value="completed">Completed / failed / cancelled</option>
+                <option value="completed">Completed / failed / rejected / cancelled</option>
               </select>
               <button
                 type="button"

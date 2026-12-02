@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -38,6 +39,8 @@ from openjarvis.tasks.artifact_store import (
 )
 from openjarvis.tasks.supervisor import LINK_SCOPE_CAPABILITIES, is_link_scope
 
+logger = logging.getLogger(__name__)
+
 _DEVICE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _TASK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._~-]{16,128}$")
@@ -61,6 +64,14 @@ _EVENT_PAYLOAD_KEYS = frozenset(
         "bytes_written",
         "manifest_sha256",
         "artifact_sha256",
+        "artifact_id",
+        "archive_sha256",
+        "archive_filename",
+        "archive_bytes",
+        "filename",
+        "source_count",
+        "readme_sha256",
+        "elapsed_ms",
         "success",
     }
 )
@@ -73,6 +84,7 @@ class WebTaskCreate(BaseModel):
         min_length=16, max_length=128, pattern=_IDEMPOTENCY_RE.pattern
     )
     requester_device_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    workspace_preset_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,48}$")
 
     model_config = ConfigDict(extra="forbid")
 
@@ -264,6 +276,41 @@ def _task_metadata(store: Any, task_id: str) -> tuple[dict[str, Any], str]:
     return task, owner_actor
 
 
+def _web_workspace_presets() -> dict[str, dict[str, Any]]:
+    raw = os.environ.get("THOZHA_WEB_WORKSPACE_PRESETS_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        values = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=503, detail="Development workspace configuration is invalid") from exc
+    if not isinstance(values, dict) or len(values) > 16:
+        raise HTTPException(status_code=503, detail="Development workspace configuration is invalid")
+    from openjarvis.tasks.dev_capability import canonical_workspace
+
+    presets: dict[str, dict[str, Any]] = {}
+    for preset_id, item in values.items():
+        if (
+            not isinstance(preset_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", preset_id)
+            or not isinstance(item, dict)
+            or set(item) != {"name", "root", "paths"}
+            or not isinstance(item.get("name"), str)
+            or not 1 <= len(item["name"]) <= 100
+            or not isinstance(item.get("root"), str)
+            or not isinstance(item.get("paths"), list)
+            or not 1 <= len(item["paths"]) <= 2000
+            or any(not isinstance(path, str) or not path or len(path) > 240 for path in item["paths"])
+        ):
+            raise HTTPException(status_code=503, detail="Development workspace configuration is invalid")
+        try:
+            root = canonical_workspace(item["root"])
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Configured development workspace is unavailable") from exc
+        presets[preset_id] = {"id": preset_id, "name": item["name"], "root": root, "paths": list(item["paths"])}
+    return presets
+
+
 def _require_web_task_owner(
     store: Any, task_id: str, allowed_devices: frozenset[str]
 ) -> tuple[dict[str, Any], str]:
@@ -309,24 +356,32 @@ def _task_result(
 ) -> dict[str, Any]:
     task_id = task["id"]
     run = store.link_task_run(task_id) or {}
+    run_state = run.get("status")
+    state = (
+        run_state
+        if run_state in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
+        else task.get("state")
+    )
     return {
         "task_id": task_id,
-        "state": task.get("state"),
+        "state": state,
         "summary": str(run.get("result_summary") or ""),
         "result_text": run.get("result_text")
-        if task.get("state") == "COMPLETED"
+        if state == "COMPLETED"
         else None,
         "result_digest": run.get("result_digest")
-        if task.get("state") == "COMPLETED"
+        if state == "COMPLETED"
         else None,
         "idempotent_replay": replay,
         "error_code": (
             run.get("last_error")
-            if task.get("state") == "FAILED"
+            if state in {"FAILED", "REJECTED"}
             and isinstance(run.get("last_error"), str)
             and _ERROR_CODE_RE.fullmatch(run["last_error"])
             else "task_failed"
-            if task.get("state") == "FAILED"
+            if state == "FAILED"
+            else "approval_rejected"
+            if state == "REJECTED"
             else None
         ),
     }
@@ -351,6 +406,49 @@ def _require_owned_completed_development_task(
         or (store.link_task_run(task_id) or {}).get("status") != "COMPLETED"
     ):
         raise HTTPException(status_code=409, detail="Task artifacts are not ready")
+
+
+def _verified_research_artifact_ids(store: Any, task_id: str, device_id: str) -> set[str]:
+    task, owner_actor = _task_metadata(store, task_id)
+    if owner_actor != "device:" + device_id:
+        raise HTTPException(status_code=404, detail="Task not found")
+    run = store.link_task_run(task_id) or {}
+    try:
+        metadata = json.loads(task.get("recovery_json") or "{}")
+        scope = json.loads(run.get("scope") or "[]")
+    except (TypeError, json.JSONDecodeError):
+        raise HTTPException(status_code=404, detail="Task not found") from None
+    research = (metadata.get("authorization_scope") or {}).get("repository_research")
+    if (
+        task.get("state") != "COMPLETED"
+        or run.get("status") != "COMPLETED"
+        or scope != ["assistant"]
+        or not isinstance(research, dict)
+        or research.get("write_report") is not True
+    ):
+        return set()
+    return {
+        str((event.get("payload") or {}).get("artifact_id"))
+        for event in store.events(task_id)
+        if event.get("event_type") == "research.report_written"
+        and isinstance((event.get("payload") or {}).get("artifact_id"), str)
+    }
+
+
+def _task_artifacts_for_web(store: Any, task_id: str, device_id: str):
+    try:
+        _require_owned_completed_development_task(store, task_id, device_id)
+        return _artifact_store().list_for_task(task_id, device_id)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+    artifact_ids = _verified_research_artifact_ids(store, task_id, device_id)
+    if not artifact_ids:
+        raise HTTPException(status_code=409, detail="Task artifacts are not ready")
+    return [
+        artifact for artifact in _artifact_store().list_for_task(task_id, device_id)
+        if artifact.artifact_id in artifact_ids
+    ]
 
 
 def create_web_supervisor_router(
@@ -518,6 +616,22 @@ def create_web_supervisor_router(
             "components": components,
         }
 
+    @router.get("/workspaces")
+    async def list_development_workspaces(
+        request: Request,
+        response: Response,
+        principal=Depends(require_web_session),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        store = store_for(request)
+        devices_for(request, principal, store)
+        return {
+            "workspaces": [
+                {"id": item["id"], "name": item["name"], "file_count": len(item["paths"])}
+                for item in _web_workspace_presets().values()
+            ]
+        }
+
     @router.post("/tasks")
     async def submit_task(
         body: WebTaskCreate,
@@ -539,6 +653,21 @@ def create_web_supervisor_router(
             raise HTTPException(
                 status_code=403, detail="Requested task scope is not supported"
             )
+        workspace_preset = None
+        if body.capability_scope == ["development"]:
+            if not body.workspace_preset_id:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Select an owner-configured disposable workspace for coding tasks",
+                )
+            workspace_preset = _web_workspace_presets().get(body.workspace_preset_id)
+            if workspace_preset is None:
+                raise HTTPException(status_code=422, detail="Selected workspace is unavailable")
+        elif body.workspace_preset_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Workspace selection is only valid for development tasks",
+            )
         runner = getattr(request.app.state, "link_task_runner", None)
         if runner is None:
             raise HTTPException(
@@ -559,6 +688,41 @@ def create_web_supervisor_router(
             raise HTTPException(
                 status_code=409, detail="Task idempotency or scope conflict"
             ) from exc
+        if workspace_preset is not None:
+            from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+            registry = WorkspaceRegistry(store)
+            actor = "device:" + body.requester_device_id
+            try:
+                if run.get("created"):
+                    binding = registry.register_for_task(
+                        run["task_id"], actor,
+                        workspace_preset["root"], workspace_preset["paths"],
+                    )
+                    store.record_event(
+                        run["task_id"],
+                        "workspace.owner_registered",
+                        {"workspace_id": binding["workspace_id"], "files": binding["file_count"]},
+                    )
+                else:
+                    registered_root = registry.root_for_task(run["task_id"], actor)
+                    _workspace_id, registered_files, _manifest = registry.snapshot_for_task(
+                        run["task_id"], actor
+                    )
+                    if (
+                        registered_root != workspace_preset["root"]
+                        or set(registered_files) != set(workspace_preset["paths"])
+                    ):
+                        raise ValueError(
+                            "idempotent task workspace differs from its original request"
+                        )
+            except Exception as exc:
+                if run.get("created"):
+                    store.cancel_link_task(run["task_id"], actor=actor)
+                raise HTTPException(
+                    status_code=422,
+                    detail="Selected disposable workspace could not be registered safely",
+                ) from exc
         if not run.get("created"):
             status = run.get("status")
             if status in {"FAILED", "REJECTED", "CANCELLED"}:
@@ -600,7 +764,7 @@ def create_web_supervisor_router(
             "WAITING_APPROVAL",
             "PAUSED",
         }
-        completed_states = {"COMPLETED", "FAILED", "CANCELLED"}
+        completed_states = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
         items: list[dict[str, Any]] = []
         for task in store.recent_tasks(min(limit * 8, 500)):
             task_id = task.get("id")
@@ -612,11 +776,12 @@ def create_web_supervisor_router(
                 continue
             if actor.removeprefix("device:") not in allowed:
                 continue
-            if state == "active" and task.get("state") not in active_states:
+            result = _task_result(store, task)
+            if state == "active" and result.get("state") not in active_states:
                 continue
-            if state == "completed" and task.get("state") not in completed_states:
+            if state == "completed" and result.get("state") not in completed_states:
                 continue
-            items.append(_task_result(store, task))
+            items.append(result)
             if len(items) >= limit:
                 break
         return {"tasks": items}
@@ -715,7 +880,7 @@ def create_web_supervisor_router(
                         idle = 0
                     else:
                         task = store.get_task(task_id) or {}
-                        if task.get("state") in {"COMPLETED", "FAILED", "CANCELLED"}:
+                        if task.get("state") in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}:
                             return
                         idle += 1
                         if idle % 15 == 0:
@@ -875,9 +1040,7 @@ def create_web_supervisor_router(
         _, actor = _require_web_task_owner(store, task_id, allowed)
         device_id = actor.removeprefix("device:")
         try:
-            _require_owned_completed_development_task(store, task_id, device_id)
-            artifact_store = _artifact_store()
-            artifacts = artifact_store.list_for_task(task_id, device_id)
+            artifacts = _task_artifacts_for_web(store, task_id, device_id)
         except HTTPException:
             raise
         except ArtifactStoreError as exc:
@@ -912,7 +1075,14 @@ def create_web_supervisor_router(
         if not _ARTIFACT_ID_RE.fullmatch(artifact_id):
             raise HTTPException(status_code=404, detail="Artifact not found")
         try:
-            _require_owned_completed_development_task(store, task_id, device_id)
+            allowed_research_ids = _verified_research_artifact_ids(
+                store, task_id, device_id
+            )
+            if allowed_research_ids:
+                if artifact_id not in allowed_research_ids:
+                    raise HTTPException(status_code=404, detail="Artifact not found")
+            else:
+                _require_owned_completed_development_task(store, task_id, device_id)
             artifact, data = _artifact_store().download(task_id, device_id, artifact_id)
         except HTTPException:
             raise

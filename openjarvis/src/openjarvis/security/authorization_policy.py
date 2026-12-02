@@ -44,6 +44,22 @@ _DESTRUCTIVE_COMMAND = re.compile(
     r"dd\s+if=|diskutil\s+erase|git\s+push|DROP\s+TABLE|DELETE\s+FROM)\b",
     re.IGNORECASE,
 )
+_GITHUB_PROJECT = re.compile(
+    r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z"
+)
+
+_DESKTOP_SESSION_TOOLS = frozenset({
+    "capture_screen", "get_active_app", "desktop_status", "desktop_apps",
+    "desktop_observe", "desktop_action", "computer_use_observe",
+    "computer_use_action", "open_app", "open_browser_workspace",
+    "safari_youtube_search", "safari_public_research", "finder_open_file",
+    "finder_reveal_file", "intellij_open_project",
+})
+
+
+def requires_interactive_session(tool: str) -> bool:
+    """Reserve the desktop for the owner on a background-only installation."""
+    return os.environ.get("THOZHA_BACKGROUND_ONLY") == "1" and tool in _DESKTOP_SESSION_TOOLS
 
 
 @dataclass(frozen=True)
@@ -391,6 +407,10 @@ def derive_task_authorization_scope(
             "operations": ["navigate", "search", "read", "screenshot"],
             "query": query,
         }
+        if not re.search(r"\bsafari\b", objective, re.I) and not _is_negated_mention(
+            objective, "chrome"
+        ):
+            scope["background_youtube"] = True
     if "agent-browser" in apps:
         search_match = re.search(
             r"\bsearch\s+(?:Google|the web|online)\s+for\s+(.+?)"
@@ -438,6 +458,12 @@ def derive_task_authorization_scope(
             continue
     if explicit_urls:
         scope["explicit_https_urls"] = sorted(set(explicit_urls))
+        projects = sorted({url for url in explicit_urls if _GITHUB_PROJECT.fullmatch(url) and url.rsplit("/", 1)[1] not in {".", ".."}})
+        if 2 <= len(projects) <= 5 and re.search(r"\b(research|compare)\b", objective, re.I):
+            scope["repository_research"] = {
+                "projects": projects,
+                "write_report": bool(re.search(r"\b(?:create|write|save)\b.{0,70}\breport\b", objective, re.I)),
+            }
     mentioned_domains = set()
     domain_pattern = re.compile(
         r"\b(?:open|visit|browse|navigate\s+to|go\s+to|search\s+(?:on|at))\s+"
@@ -503,8 +529,57 @@ def classify_mac_operation(
         return PolicyDecision("DENIED", "the owner task is not actively running")
     scoped = task_authorization_scope(task)
     scope, scope_id = scoped if scoped is not None else ({}, None)
+    if requires_interactive_session(tool):
+        return PolicyDecision(
+            "DENIED",
+            "INTERACTIVE_REQUIRED: the desktop session is reserved for the owner",
+            scope_id,
+        )
 
     app = arguments.get("app")
+    if tool in {"background_research_read_repository", "background_research_save_report"}:
+        research = scope.get("repository_research")
+        if not isinstance(research, dict):
+            return PolicyDecision("DENIED", "repository research was not requested", scope_id)
+        if tool == "background_research_read_repository":
+            if set(arguments) == {"url"} and arguments["url"] in research["projects"]:
+                return PolicyDecision("ALLOWED_AUTOMATICALLY", "read one explicitly named public GitHub repository", scope_id)
+        elif (
+            research.get("write_report") is True
+            and set(arguments) == {"markdown"}
+            and isinstance(arguments["markdown"], str)
+            and 1 <= len(arguments["markdown"].encode("utf-8")) <= 24_000
+        ):
+            return PolicyDecision("ALLOWED_WITH_TASK_SCOPE", "write a single Markdown report in the task workspace", scope_id)
+        return PolicyDecision("DENIED", "research operation differs from the owner task scope", scope_id)
+
+    if tool in {"background_browser_youtube_search", "background_browser_diagnose_fixture"}:
+        if scoped is None or "agent-browser" not in allowlisted_apps:
+            return PolicyDecision("DENIED", "the task browser is not authorized", scope_id)
+        if tool == "background_browser_diagnose_fixture":
+            allowed = (
+                not arguments
+                and "agent-browser" in scope.get("apps", [])
+                and scope.get("browser_fixture") is True
+                and scope.get("chrome_devtools") is True
+            )
+        else:
+            browser = scope.get("public_browser")
+            allowed = (
+                scope.get("background_youtube") is True
+                and isinstance(browser, dict)
+                and set(arguments) == {"query"}
+                and isinstance(arguments["query"], str)
+                and arguments["query"] == browser.get("query")
+            )
+        if not allowed:
+            return PolicyDecision("DENIED", "browser operation differs from the owner task scope", scope_id)
+        return PolicyDecision(
+            "ALLOWED_WITH_TASK_SCOPE",
+            "fixed headless operation in a fresh task-owned browser session",
+            scope_id,
+        )
+
     if tool in {"desktop_status", "desktop_apps"}:
         if arguments:
             return PolicyDecision(

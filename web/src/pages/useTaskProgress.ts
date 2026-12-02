@@ -6,7 +6,7 @@ import { approvalsKey, httpStatus, tasksKey } from './controlState';
 
 const displayLimit = 200;
 export const isTerminalTask = (state: SupervisorTask['state']) =>
-  state === 'COMPLETED' || state === 'FAILED' || state === 'CANCELLED';
+  state === 'COMPLETED' || state === 'FAILED' || state === 'REJECTED' || state === 'CANCELLED';
 
 function subscribeVisibility(notify: () => void) {
   document.addEventListener('visibilitychange', notify);

@@ -1792,7 +1792,7 @@ def test_phone_assistant_reject_never_dispatches_or_continues(link_client, monke
     assert rejected.json()["status"] == "REJECTED"
     assert rejected.json()["executed"] is False
     assert store.approval(approval["id"])["status"] == "REJECTED"
-    assert store.get_task(task_id)["state"] == "PAUSED"
+    assert store.get_task(task_id)["state"] == "REJECTED"
     assert store.link_task_run(task_id)["status"] == "REJECTED"
     assert dispatched == []
     assert len(agent.calls) == 1
@@ -2537,6 +2537,7 @@ def test_mac_mcp_open_app_never_calls_launch_handler_without_exact_consumed_appr
             actor=owner, nonce=f"mcp-invalid-reject-{invalid_state}",
         )
         store.reject_link_task_after_approval(task_id, approval_id)
+        assert store.get_task(task_id)["state"] == "REJECTED"
     elif invalid_state == "expired":
         store.expire_approval(approval_id, reason="isolated_test_expiry")
     elif invalid_state == "unconsumed":

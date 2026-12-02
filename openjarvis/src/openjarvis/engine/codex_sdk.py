@@ -203,9 +203,9 @@ def _pid_is_running(pid: int) -> bool:
 def cancel_active_codex_task(task_id: str) -> dict[str, Any]:
     """Interrupt this task's Codex app-server and its task-scoped MCP subprocesses.
 
-    This is an in-process cancellation hook called only after the supervisor
-    has durably transitioned the owned Link task to CANCELLED. It never uses a
-    PID or process name supplied by the phone.
+    Call only after the Supervisor durably fences the owned task during
+    cancellation, timeout, or restart recovery. Process identity comes from
+    the registered client or the exact task marker in an owned process.
     """
     if not re.fullmatch(r"[0-9a-f]{32}", task_id):
         return {"active": False, "confirmed": False, "mcp_processes_stopped": 0}
@@ -220,12 +220,15 @@ def cancel_active_codex_task(task_id: str) -> dict[str, Any]:
     table = _process_table()
     root_pids: set[int] = set()
     if table is not None:
-        task_marker = f'mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_TASK_ID="{task_id}"'
+        task_markers = {
+            f'mcp_servers.{server}.env.JARVIS_SUPERVISOR_TASK_ID="{task_id}"'
+            for server in ("jarvis_dev", "jarvis_mac")
+        }
         root_pids = {
             pid
             for pid, _ppid, process_uid, command in table
             if process_uid == os.getuid()
-            and task_marker in command
+            and any(marker in command for marker in task_markers)
             and "app-server" in command
         }
 
@@ -369,9 +372,11 @@ For generic visual computer use, call `jarvis_mac.computer_use_observe` only for
 
 For Chrome, always use the isolated task browser alias `agent-browser` (or `open_browser_workspace` to create its task-owned profile). Never target `com.google.Chrome` or the user's personal Chrome profile. An empty `desktop_apps` list means no task-browser process is running; it does not mean the alias is disallowed. Launch only after the owner task explicitly names Chrome, and keep public navigation inside its authorized host scope. If foreground interaction is necessary, use the explicit foreground launch mode so the native Stop indicator and user-activity guard apply.
 
-For an explicitly requested local DevTools fixture, call `computer_use_create_fixture` and then navigate only to its returned `file:` URL with `open_browser_workspace`. Inspect the actual DevTools Console and Network panel, identify the `ReferenceError` at `app.js` line 2 and the fixture's failed loopback request to `127.0.0.1:1`, and claim each only when the observed UI supports it. The fixture makes no request to an external host. If foreground activation is blocked by user activity or a fullscreen app, do not retry through another input path; return a partial result and let Supervisor mark the workflow incomplete. The fixture is fixed and task-owned. Do not create or open arbitrary local files through this path.
+For an explicitly requested local Chrome DevTools fixture, use `jarvis_mac.background_browser_diagnose_fixture`. It collects browser-generated JavaScript and network evidence without foreground input. For an owner-requested public YouTube search without a Safari requirement, use `jarvis_mac.background_browser_youtube_search` with the exact requested query. Use only verified results from these tools. On INTERACTIVE_REQUIRED return the blocker for desktop steps. On a browser access challenge, report the site blocker.
 
-For a supervised development task, first call jarvis_dev.get_execution_context and verify the response identifies Linux ARM64, the `codex` user, the approved taskflow directory and the VM-only marker. If that check fails or is unavailable, stop without requesting approval or performing any project operation. Then create a concise bounded plan and call jarvis_dev.approve_plan before any write, test, repair, or artifact operation. Stop and wait for the supervisor to return the approved capability ID. Pass that capability ID to every subsequent development operation; never omit it, invent it, or request another per-file approval. Stay within the approved workspace paths, operation types, byte/count limits and lifetime. Use only the fixed project test command, review genuine results, spend a repair allowance before each repair attempt, and collect an artifact manifest before claiming delivery. Do not use shell or arbitrary commands for project work."""
+When the owner asks to research named public GitHub repositories and write a report, use `jarvis_mac.background_research_read_repository` on each exact URL, then `jarvis_mac.background_research_save_report` with the Markdown comparison. Cite all retrieved projects and return the verified report path and hash.
+
+For a supervised development task, first call jarvis_dev.get_execution_context and verify the response identifies Linux ARM64, the `codex` user, the approved taskflow directory and the VM-only marker. If that check fails or is unavailable, stop without requesting approval or performing any project operation. Then create a concise bounded plan and call jarvis_dev.approve_plan before any write, test, repair, or artifact operation. The supervisor may authorize a plan automatically only when its paths, operations and quotas fit the owner-selected task workspace; otherwise it will request the exact owner approval. Do not continue until the tool returns an active capability ID. Pass that capability ID to every subsequent development operation; never omit it, invent it, or request another per-file approval. Stay within the authorized workspace paths, operation types, byte/count limits and lifetime. Use only the fixed project test command, review genuine results, spend a repair allowance before each repair attempt, and collect an artifact manifest before claiming delivery. Do not use shell or arbitrary commands for project work."""
 
 _WEB_CHAT_INSTRUCTIONS = """You are Thozha in an informational browser conversation. No local tools, MCP servers, shell, filesystem, app-control, or supervisor actions are available in this conversation. Answer from the model context only. If the user requests an action, explain that they must use the separately authorized task workflow. Never claim an external action occurred."""
 
@@ -646,7 +651,7 @@ def _config_overrides(mode: str, *, disable_tools: bool = False) -> tuple[str, .
             'features.unified_exec_tty=false',
         ]
         for name in (
-            "JARVIS_SUPERVISOR_DB", "JARVIS_DEV_WORKER_CONFIG", "JARVIS_DEV_WORKSPACE",
+            "OPENJARVIS_HOME", "JARVIS_SUPERVISOR_DB", "JARVIS_DEV_WORKER_CONFIG", "JARVIS_DEV_WORKSPACE",
             "JARVIS_DEV_CAPABILITY_DB", "JARVIS_DEV_STAGING", "JARVIS_DEV_AUDIT",
         ):
             value = os.environ.get(name)
@@ -688,9 +693,11 @@ def _config_overrides(mode: str, *, disable_tools: bool = False) -> tuple[str, .
 def _mac_mcp_environment_overrides() -> list[str]:
     """Pass only administrator-configured Mac policy to the isolated MCP child."""
     names = (
+        "OPENJARVIS_HOME",
         "THOZHA_MAC_CONTROL_ALLOWED_APPS",
         "THOZHA_MAC_BACKGROUND_AX_APPS",
         "THOZHA_MAC_BACKGROUND_AX_APP_PATHS",
+        "THOZHA_BACKGROUND_ONLY",
     )
     return [
         f"mcp_servers.jarvis_mac.env.{name}="
@@ -983,6 +990,10 @@ def _approval_handler(mode: str):
         "intellij_open_project",
         "computer_use_action",
         "computer_use_create_fixture",
+        "background_browser_diagnose_fixture",
+        "background_browser_youtube_search",
+        "background_research_read_repository",
+        "background_research_save_report",
     }
     if open_app_mcp_enabled():
         control_tools.add("open_app")

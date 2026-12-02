@@ -1,6 +1,6 @@
 """Guard the model-facing development tool contract against redundant approval guidance."""
 
-from openjarvis.tasks.jarvis_dev_mcp import TOOLS
+from openjarvis.tasks.jarvis_dev_mcp import TOOLS, _artifact_store
 
 
 def test_plan_capability_tool_descriptions_preserve_independent_boundaries():
@@ -12,7 +12,9 @@ def test_plan_capability_tool_descriptions_preserve_independent_boundaries():
     patch_export = tools["export_project_patch"]["description"].lower()
     patch_import = tools["import_project_patch"]["description"].lower()
 
-    assert "approval" in approve and "no files are changed" in approve and "until approval" in approve
+    assert "task-scoped capability without an approval record" in approve
+    assert "scope expansion requires one exact owner approval" in approve
+    assert "active capability id" in approve
     assert "valid plan capability" in write
     assert "without another jarvis approval" in write
     assert "legacy exact per-file approval fallback" in write
@@ -27,5 +29,15 @@ def test_plan_capability_tool_descriptions_preserve_independent_boundaries():
     assert "artifact_export" in approve
     assert "explicitly listed files" in export
     assert "only the final artifact metadata" in export
-    assert "unified diff" in patch_export and "owner approval" in patch_export
+    assert "unified diff" in patch_export and "imported automatically" in patch_export
+    assert "exact owner approval" in patch_export
     assert "only after the supervisor consumes" in patch_import
+
+
+def test_development_artifacts_use_the_configured_isolated_data_root(tmp_path, monkeypatch):
+    home = tmp_path / "isolated-openjarvis"
+    monkeypatch.setenv("OPENJARVIS_HOME", str(home))
+
+    with _artifact_store() as artifacts:
+        assert artifacts.root == home / "artifacts"
+        assert artifacts.db_path == home / "artifact_store.sqlite3"

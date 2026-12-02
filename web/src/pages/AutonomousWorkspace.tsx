@@ -18,12 +18,13 @@ import {
   type SupervisorEvent,
   type SupervisorTask,
   type TaskInput,
+  type TaskScope,
 } from '../api/control';
 import { approvalsKey, controlError, tasksKey } from './controlState';
 import { isTerminalTask, useTaskProgress } from './useTaskProgress';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
 
-type TaskFilter = 'all' | 'active' | 'completed' | 'waiting-approval' | 'failed';
+type TaskFilter = 'all' | 'active' | 'completed' | 'waiting-approval' | 'failed' | 'rejected';
 
 function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
   const readiness = useQuery({
@@ -182,6 +183,7 @@ function TaskList({
         completed: 'completed',
         'waiting-approval': 'active',
         failed: 'active',
+        rejected: 'completed',
       };
       return api.listTasks(stateMap[filter], 100, signal);
     },
@@ -191,6 +193,7 @@ function TaskList({
   const filtered = (list.data?.tasks ?? []).filter(task => {
     if (filter === 'waiting-approval') return task.state === 'WAITING_APPROVAL';
     if (filter === 'failed') return task.state === 'FAILED';
+    if (filter === 'rejected') return task.state === 'REJECTED';
     if (filter === 'completed') return task.state === 'COMPLETED';
     return true;
   });
@@ -201,7 +204,7 @@ function TaskList({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Supervisor tasks</h2>
           <div className="flex flex-wrap gap-2">
-            {(['all', 'active', 'waiting-approval', 'failed', 'completed'] as TaskFilter[]).map(
+            {(['all', 'active', 'waiting-approval', 'failed', 'rejected', 'completed'] as TaskFilter[]).map(
               f => (
                 <button
                   key={f}
@@ -279,6 +282,14 @@ function NewTaskForm({
 }) {
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
+  const [scope, setScope] = useState<TaskScope>('read_only');
+  const [workspacePresetId, setWorkspacePresetId] = useState('');
+  const workspaces = useQuery({
+    queryKey: ['web-control', 'development-workspaces'],
+    queryFn: ({ signal }) => api.listDevelopmentWorkspaces(signal),
+    enabled: connected && scope === 'development',
+    retry: false,
+  });
   const submit = useMutation({
     mutationFn: (input: TaskInput) => api.submitTask(input),
     onSuccess: data => {
@@ -306,15 +317,19 @@ function NewTaskForm({
       }
       return;
     }
-    const capabilityRaw = data.getAll('capability') as string[];
-    const capabilityScope: TaskInput['capability_scope'] = capabilityRaw.length
-      ? (capabilityRaw as TaskInput['capability_scope'])
-      : ['read_only'];
+    const selectedScope = String(data.get('capability') || 'read_only') as TaskScope;
+    const capabilityScope: TaskInput['capability_scope'] = [selectedScope];
+    const workspace = String(data.get('workspace_preset_id') || '');
+    if (selectedScope === 'development' && !workspace) {
+      setError('Choose an owner-configured disposable workspace.');
+      return;
+    }
     submit.mutate({
       objective,
       capability_scope: capabilityScope,
       idempotency_key: crypto.randomUUID(),
       requester_device_id: deviceId,
+      ...(selectedScope === 'development' ? { workspace_preset_id: workspace } : {}),
     });
   }
 
@@ -357,16 +372,43 @@ function NewTaskForm({
             {['read_only', 'mac_read', 'assistant', 'development'].map(cap => (
               <label key={cap} className="flex items-center gap-2">
                 <input
-                  type="checkbox"
+                  type="radio"
                   name="capability"
                   value={cap}
                   defaultChecked={cap === 'read_only'}
+                  onChange={() => setScope(cap as TaskScope)}
                 />
                 <span className={muted}>{cap.replace(/_/g, ' ')}</span>
               </label>
             ))}
           </div>
         </fieldset>
+        {scope === 'development' && (
+          <label className="block text-xs">
+            Project workspace
+            <select
+              name="workspace_preset_id"
+              className={`${field} mt-2`}
+              value={workspacePresetId}
+              onChange={event => setWorkspacePresetId(event.target.value)}
+              required
+            >
+              <option value="">Choose an owner-configured workspace</option>
+              {(workspaces.data?.workspaces ?? []).map(workspace => (
+                <option key={workspace.id} value={workspace.id}>
+                  {workspace.name} · {workspace.file_count} selected files
+                </option>
+              ))}
+            </select>
+            {workspaces.isPending && <span role="status">Loading configured workspaces…</span>}
+            {workspaces.isError && (
+              <span role="alert">{controlError(workspaces.error, 'load workspaces')}</span>
+            )}
+            <span className={`mt-1 block ${muted}`}>
+              Verified edits may be imported within these selected files; expanding scope requires owner approval.
+            </span>
+          </label>
+        )}
         {error && <Notice error>{error}</Notice>}
         <div className="flex flex-wrap gap-2 pt-2">
           <button type="button" className={outline} onClick={onClose} disabled={submit.isPending}>

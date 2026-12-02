@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import asyncio
 import hashlib
 import json
 import os
@@ -1334,6 +1335,39 @@ def tool_list():
           {"name":"open_app","description":"Open a named macOS application at the user's request.","inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":120}},"required":["name"],"additionalProperties":False}},
         ]
     if MODE in {"control", "workspace"}:
+        common += [
+            {
+                "name": "background_browser_diagnose_fixture",
+                "description": "Read the real JavaScript exception and failed request on the fixed disposable Chrome fixture in a fresh headless session.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+            {
+                "name": "background_browser_youtube_search",
+                "description": "Type and submit the owner-scoped public YouTube query, then return verified visible results from a fresh headless session.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string", "minLength": 1, "maxLength": 120}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "background_research_read_repository",
+                "description": "Read metadata and a README excerpt from one public GitHub repository explicitly named by the owner.",
+                "inputSchema": {
+                    "type": "object", "properties": {"url": {"type": "string"}},
+                    "required": ["url"], "additionalProperties": False,
+                },
+            },
+            {
+                "name": "background_research_save_report",
+                "description": "Save a Markdown comparison in the task workspace after all owner-named repositories have been read. Cite every authorized repository URL.",
+                "inputSchema": {
+                    "type": "object", "properties": {"markdown": {"type": "string", "maxLength": 24000}},
+                    "required": ["markdown"], "additionalProperties": False,
+                },
+            },
+        ]
         common.append({"name":"computer_use_create_fixture","description":"Create one fixed harmless local webpage with a deliberate JavaScript ReferenceError in the private task workspace. Available only for an owner-scoped Chrome DevTools diagnosis. It writes no arbitrary model-supplied code; its only network request is a deterministic loopback request to 127.0.0.1:1 and it contacts no external host.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":False}})
     if MODE in {"control", "workspace"}:
         common += [
@@ -1380,6 +1414,136 @@ def tool_list():
         common = [tool for tool in common if tool.get("name") != "open_app"]
     return common
 
+def _run_background_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    from openjarvis.tools import task_browser
+
+    decision = _authorization_decision(name, args, stage="enforcement")
+    if (
+        MODE not in {"control", "workspace"}
+        or not _SUPERVISOR_AUTO_AUTHORIZED
+        or decision.outcome != "ALLOWED_WITH_TASK_SCOPE"
+    ):
+        return text_result(f"Background browser denied: {decision.reason}", True)
+    task_id = _SUPERVISOR_TASK_ID
+    store = _supervisor_store()
+
+    def cancelled() -> bool:
+        task = store.get_task(task_id)
+        return task is None or task["state"] != "RUNNING"
+
+    store.record_event(task_id, "browser.task.started", {"operation": name})
+    if name == "background_browser_diagnose_fixture":
+        result = asyncio.run(task_browser.diagnose_browser_fixture(task_id=task_id, cancelled=cancelled))
+    else:
+        result = asyncio.run(task_browser.search_youtube(task_id=task_id, query=args["query"], cancelled=cancelled))
+    evidence_keys = {
+        "browser_session_id", "workspace_id", "elapsed_ms", "headless", "cleanup_verified",
+        "result_count", "query_sha256", "page_url", "fixture_sha256",
+        "javascript_exception", "failed_request", "results", "error_code",
+        "error_type",
+    }
+    verified = (
+        result.get("verified") is True
+        and result.get("headless") is True
+        and result.get("cleanup_verified") is True
+        and not cancelled()
+    )
+    store.record_event(
+        task_id,
+        "browser.task.completed" if verified else "browser.task.incomplete",
+        {
+            **{key: result[key] for key in evidence_keys if key in result},
+            "operation": name,
+            "verified": verified,
+        },
+    )
+    return text_result(json.dumps({**result, "verified": verified}, ensure_ascii=False), not verified)
+
+
+def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    from openjarvis.core.paths import get_config_dir
+    from openjarvis.tools.repository_research import read_public_repository, write_report
+
+    decision = _authorization_decision(name, args, stage="enforcement")
+    if (
+        MODE not in {"control", "workspace"}
+        or not _SUPERVISOR_AUTO_AUTHORIZED
+        or decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}
+    ):
+        return text_result(f"Background research denied: {decision.reason}", True)
+    store = _supervisor_store()
+    task_id = _SUPERVISOR_TASK_ID
+    task = store.get_task(task_id)
+    scoped = task_authorization_scope(task)
+    if task is None or task["state"] != "RUNNING" or scoped is None:
+        return text_result("The task is no longer running.", True)
+    started = time.monotonic()
+    try:
+        if name == "background_research_read_repository":
+            url = args["url"]
+            store.record_event(task_id, "research.repository_started", {"url": url})
+            result = read_public_repository(url)
+            current = store.get_task(task_id)
+            if current is None or current["state"] != "RUNNING":
+                return text_result("The task ended during research.", True)
+            event_type = "research.repository_read"
+            evidence = {"url": url, "readme_sha256": result["readme_sha256"]}
+        else:
+            projects = set(scoped[0]["repository_research"]["projects"])
+            retrieved = {
+                event["payload"].get("url") for event in store.events(task_id)
+                if event["event_type"] == "research.repository_read"
+            }
+            if projects != retrieved or not all(url in args["markdown"] for url in projects):
+                return text_result("Read and cite each owner-scoped source before saving the report.", True)
+            result = write_report(task_id, args["markdown"], base_dir=get_config_dir() / "ResearchArtifacts")
+            report_bytes = args["markdown"].encode("utf-8")
+            file_manifest = [{
+                "path": "research-report.md",
+                "bytes": len(report_bytes),
+                "sha256": result["sha256"],
+            }]
+            manifest_sha256 = hashlib.sha256(
+                json.dumps(
+                    file_manifest,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            ).hexdigest()
+            task = store.get_task(task_id) or {}
+            metadata = json.loads(task.get("recovery_json") or "{}")
+            owner = str(metadata.get("owner_actor") or "")
+            device_id = owner.removeprefix("device:")
+            if not re.fullmatch(r"[0-9a-f]{32}", device_id):
+                raise ValueError("report task owner is invalid")
+            from openjarvis.server.supervisor_routes import _artifact_store
+
+            artifact = _artifact_store().create_bundle(
+                task_id=task_id,
+                device_id=device_id,
+                export={
+                    "file_manifest": file_manifest,
+                    "payloads": {"research-report.md": report_bytes},
+                    "bytes": len(report_bytes),
+                    "manifest_sha256": manifest_sha256,
+                },
+            )
+            result.update({
+                "artifact_id": artifact.artifact_id,
+                "archive_filename": artifact.file_name,
+                "archive_sha256": artifact.archive_sha256,
+                "archive_bytes": artifact.size_bytes,
+            })
+            event_type = "research.report_written"
+            evidence = {**result, "source_count": len(projects)}
+    except (OSError, ValueError, RuntimeError) as exc:
+        store.record_event(task_id, "research.operation_failed", {"operation": name, "error_type": type(exc).__name__})
+        return text_result(f"Research operation failed ({type(exc).__name__}).", True)
+    store.record_event(task_id, event_type, {**evidence, "elapsed_ms": int((time.monotonic() - started) * 1000)})
+    return text_result(json.dumps(result, ensure_ascii=False))
+
+
 def call_tool(name,args):
     if name in {"click", "type_text", "press_key", "scroll"}:
         return text_result(
@@ -1388,6 +1552,16 @@ def call_tool(name,args):
             True,
         )
     if not isinstance(args, dict): return text_result("Mac tool arguments must be an object.", True)
+    from openjarvis.security.authorization_policy import requires_interactive_session
+
+    if requires_interactive_session(name):
+        decision = _authorization_decision(name, args, stage="enforcement")
+        return text_result(decision.reason, True)
+    if name in {"background_browser_diagnose_fixture", "background_browser_youtube_search"}:
+        return _run_background_browser_tool(name, args)
+    if name in {"background_research_read_repository", "background_research_save_report"}:
+        return _run_background_research_tool(name, args)
+
     finder_read_tools = {
         "finder_list_directory",
         "finder_find_files",
