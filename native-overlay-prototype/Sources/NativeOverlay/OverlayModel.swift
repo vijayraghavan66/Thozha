@@ -158,6 +158,7 @@ public struct OverlayFrame: Equatable, Sendable {
 public struct SupervisorOverlayEvent: Decodable, Equatable, Sendable {
     public let task_id: String
     public let seq: Int
+    public let task_seq: Int?
     public let event_type: String
     public let payload: [String: EventValue]
 
@@ -177,9 +178,10 @@ public struct SupervisorOverlayEvent: Decodable, Equatable, Sendable {
         }
     }
 
-    public init(taskID: String, seq: Int, eventType: String, payload: [String: EventValue] = [:]) {
+    public init(taskID: String, seq: Int, taskSeq: Int? = nil, eventType: String, payload: [String: EventValue] = [:]) {
         task_id = taskID
         self.seq = seq
+        task_seq = taskSeq
         event_type = eventType
         self.payload = payload
     }
@@ -213,18 +215,19 @@ public struct SupervisorOverlayReducer: Sendable {
 
     @discardableResult
     public mutating func apply(_ event: SupervisorOverlayEvent) -> OverlayEventDisposition {
-        guard event.task_id == taskID, event.seq > 0, !event.event_type.isEmpty else { return .rejected }
-        guard event.seq > lastSequence else { return .duplicate }
-        if event.seq != lastSequence + 1 { return .gap(expected: lastSequence + 1, received: event.seq) }
+        let taskSequence = event.task_seq ?? event.seq
+        guard event.task_id == taskID, event.seq > 0, taskSequence > 0, !event.event_type.isEmpty else { return .rejected }
+        guard taskSequence > lastSequence else { return .duplicate }
+        if taskSequence != lastSequence + 1 { return .gap(expected: lastSequence + 1, received: taskSequence) }
 
         guard let projection = Self.project(event) else {
             // Persisted feeds include backend events outside the overlay's
             // display vocabulary. Advance their sequence without rendering
             // arbitrary event names or payload text.
-            lastSequence = event.seq
+            lastSequence = taskSequence
             return .ignored
         }
-        lastSequence = event.seq
+        lastSequence = taskSequence
         state = projection.state
         activityLabel = projection.label
         guidanceVisible = projection.guidanceVisible
@@ -238,12 +241,14 @@ public struct SupervisorOverlayReducer: Sendable {
         let state: OverlayTaskState
         if let mapped { state = mapped }
         else if kind.hasSuffix("waiting_approval") || kind == "approval.created" { state = .awaitingApproval }
+        else if kind == "approval.expired" { state = .attentionRequired }
+        else if kind == "link_task.approval_rejected" { state = .rejected }
         else if kind.contains("cancel") { state = .cancelled }
         else if kind.hasSuffix("completed") || kind == "approval.execution_completed" { state = .completed }
         else if kind.hasSuffix("failed") || kind == "approval.execution_failed" { state = .failed }
         else if ["task.state", "task.progress", "progress.updated", "agent.thinking", "agent.working", "agent.progress"].contains(kind)
             || kind.hasPrefix("link_task.") || kind.hasPrefix("development.") || kind.hasPrefix("workspace.")
-            || kind.hasPrefix("authorization.") || kind.hasPrefix("mac.") || kind.hasPrefix("finder.") || kind.hasPrefix("browser.") {
+            || kind.hasPrefix("authorization.") || kind.hasPrefix("approval.") || kind.hasPrefix("mac.") || kind.hasPrefix("finder.") || kind.hasPrefix("browser.") {
             state = .running
         } else { return nil }
 

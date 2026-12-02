@@ -160,6 +160,14 @@ final class OverlayModelTests: XCTestCase {
         XCTAssertEqual(reducer.activityLabel, "Rejected")
     }
 
+    func testExpiredApprovalRequiresAttentionAndHidesTargetGuidance() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-expired")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-expired", seq: 1, eventType: "approval.expired")), .applied)
+        XCTAssertEqual(reducer.state, .attentionRequired)
+        XCTAssertEqual(reducer.activityLabel, "Attention required")
+        XCTAssertFalse(reducer.guidanceVisible)
+    }
+
     func testReducerCanResumeFromPersistedSequenceAfterReconnect() {
         var reducer = SupervisorOverlayReducer(taskID: "task-reconnect", afterSequence: 8)
         XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-reconnect", seq: 9, eventType: "link_task.started")), .applied)
@@ -168,12 +176,24 @@ final class OverlayModelTests: XCTestCase {
     }
 
     func testSupervisorEventPayloadCannotInjectOverlayLabelOrGeometry() throws {
-        let data = #"{"task_id":"task-safe","seq":1,"event_type":"development.tests_completed","payload":{"step":"<script>steal</script>","target":"other app","state":"RUNNING"}}"#.data(using: .utf8)!
+        // Canonical backend SSE frame: the authorized task path is attached by
+        // the Web route; the event's payload never chooses its task identity.
+        let data = #"{"task_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","seq":9,"task_seq":1,"event_type":"development.tests_completed","created_at":"2026-12-02T00:00:00Z","payload":{"step":"<script>steal</script>","target":"other app","state":"RUNNING"}}"#.data(using: .utf8)!
         let event = try JSONDecoder().decode(SupervisorOverlayEvent.self, from: data)
-        var reducer = SupervisorOverlayReducer(taskID: "task-safe")
+        var reducer = SupervisorOverlayReducer(taskID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         XCTAssertEqual(reducer.apply(event), .applied)
         XCTAssertEqual(reducer.activityLabel, "Running tests")
         XCTAssertFalse(reducer.activityLabel.contains("script"))
+    }
+
+    func testSparseGlobalSequenceUsesContiguousPersistedTaskSequence() {
+        var reducer = SupervisorOverlayReducer(taskID: "task-global-seq")
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-global-seq", seq: 4, taskSeq: 1, eventType: "task.state")), .applied)
+        // Other tasks consume global SQLite seq values; task_seq is the cursor
+        // used to detect missing records within this task.
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-global-seq", seq: 9, taskSeq: 2, eventType: "task.progress")), .applied)
+        XCTAssertEqual(reducer.lastSequence, 2)
+        XCTAssertEqual(reducer.apply(SupervisorOverlayEvent(taskID: "task-global-seq", seq: 10, taskSeq: 4, eventType: "task.progress")), .gap(expected: 3, received: 4))
     }
 
     func testMultiDisplayCoordinateMappingHonorsOriginAndBackingScale() throws {

@@ -352,6 +352,7 @@ class SupervisorStore:
             );
             CREATE TABLE IF NOT EXISTS task_events(
               seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id),
+              task_seq INTEGER,
               event_type TEXT NOT NULL, created_at TEXT NOT NULL, payload_json TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS operation_approvals(
@@ -421,6 +422,14 @@ class SupervisorStore:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_decision_nonce ON operation_approvals(decision_nonce) WHERE decision_nonce IS NOT NULL;
             """)
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(operation_approvals)")}
+            event_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(task_events)")}
+            if "task_seq" not in event_columns:
+                self._db.execute("ALTER TABLE task_events ADD COLUMN task_seq INTEGER")
+                self._db.execute(
+                    "UPDATE task_events AS event SET task_seq=(SELECT COUNT(*) FROM task_events AS prior "
+                    "WHERE prior.task_id=event.task_id AND prior.seq<=event.seq)"
+                )
+            self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_task_events_task_sequence ON task_events(task_id,task_seq)")
             if "arguments_json" not in columns:
                 self._db.execute("ALTER TABLE operation_approvals ADD COLUMN arguments_json TEXT NOT NULL DEFAULT '{}'")
             link_columns = {row["name"] for row in self._db.execute("PRAGMA table_info(link_task_runs)")}
@@ -513,7 +522,9 @@ class SupervisorStore:
                 raise
 
     def _event(self, db: sqlite3.Connection, task_id: str, event_type: str, payload: dict[str, Any]) -> None:
-        db.execute("INSERT INTO task_events(task_id,event_type,created_at,payload_json) VALUES(?,?,?,?)", (task_id, event_type, utc_now(), canonical_json(_display_args(payload))))
+        row = db.execute("SELECT COALESCE(MAX(task_seq),0)+1 FROM task_events WHERE task_id=?", (task_id,)).fetchone()
+        task_seq = int(row[0])
+        db.execute("INSERT INTO task_events(task_id,task_seq,event_type,created_at,payload_json) VALUES(?,?,?,?,?)", (task_id, task_seq, event_type, utc_now(), canonical_json(_display_args(payload))))
 
     def create_task(self, request: str, *, capabilities: list[str] | None = None, metadata: dict[str, Any] | None = None) -> str:
         task_id = uuid.uuid4().hex
@@ -1491,19 +1502,43 @@ class SupervisorStore:
 
     def events(self, task_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._db.execute("SELECT seq,event_type,created_at,payload_json FROM task_events WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
-        return [{"seq":r["seq"],"event_type":r["event_type"],"created_at":r["created_at"],"payload":json.loads(r["payload_json"])} for r in rows]
+            rows = self._db.execute("SELECT seq,task_seq,event_type,created_at,payload_json FROM task_events WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
+        return [{"seq":r["seq"],"task_seq":r["task_seq"],"event_type":r["event_type"],"created_at":r["created_at"],"payload":json.loads(r["payload_json"])} for r in rows]
 
     def events_after(self, task_id: str, after_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         if after_seq < 0 or not 1 <= limit <= 200:
             raise ValueError("event cursor or limit is invalid")
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq,event_type,created_at,payload_json FROM task_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT ?",
+                "SELECT seq,task_seq,event_type,created_at,payload_json FROM task_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT ?",
                 (task_id, after_seq, limit),
             ).fetchall()
-        return [{"seq": r["seq"], "event_type": r["event_type"], "created_at": r["created_at"],
+        return [{"seq": r["seq"], "task_seq": r["task_seq"], "event_type": r["event_type"], "created_at": r["created_at"],
                  "payload": json.loads(r["payload_json"])} for r in rows]
+
+    def latest_event(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT seq,task_seq,event_type,created_at,payload_json FROM task_events "
+                "WHERE task_id=? ORDER BY seq DESC LIMIT 1", (task_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "seq": row["seq"], "task_seq": row["task_seq"],
+            "event_type": row["event_type"], "created_at": row["created_at"],
+            "payload": json.loads(row["payload_json"]),
+        }
+
+    def event_cursor_matches(self, task_id: str, seq: int, task_seq: int) -> bool:
+        if seq == 0 and task_seq == 0:
+            return True
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM task_events WHERE task_id=? AND seq=? AND task_seq=?",
+                (task_id, seq, task_seq),
+            ).fetchone()
+        return row is not None
 
     def approval(self, approval_id: str) -> dict[str, Any] | None:
         with self._lock:

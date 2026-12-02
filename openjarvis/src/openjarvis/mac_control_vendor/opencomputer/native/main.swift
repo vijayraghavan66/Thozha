@@ -45,6 +45,7 @@ final class Computer {
     var tally: [String:Int] = [:]
     var touched: Set<String> = []
     let overlay = ActivityOverlay()
+    var overlayIPCClient: OverlayIPCClient?
     let focus = FocusGuard()
     let interaction = InteractionGuard()
     var snapshots: [pid_t:Snapshot] = [:]
@@ -87,7 +88,14 @@ final class Computer {
         log.write(["event":"session","version":Computer.version,"helperPid":getpid(),"clients":ancestry(getppid()),"apps":Computer.listed(allowed,readable,clickable),"hosts":hosts.sorted(),"agent":cleanLabel(env["OPENCOMPUTER_AGENT"] ?? "Agent",limit:100)])
         // After the person had control, element IDs from before are stale: the agent must look again.
         overlay.onResume = { [weak self] in self?.snapshots = [:]; self?.captures = [:] }
+        if overlay.guidanceOnly,
+           let socketPath = env["THOZHA_OVERLAY_IPC_PATH"],
+           let taskID = env["JARVIS_SUPERVISOR_TASK_ID"],
+           taskID.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
+            overlayIPCClient = OverlayIPCClient(socketPath: socketPath, cursorDirectory: env["THOZHA_OVERLAY_CURSOR_DIR"], taskID: taskID, overlay: overlay)
+        }
     }
+    func stopOverlayIPC() { overlayIPCClient?.stop(); overlayIPCClient = nil }
     static let version = "0.5.0"
     // Methods that change an app. Read-only access refuses them before anything is resolved.
     static let acting: Set<String> = ["click","clickPoint","mouseMove","mouseClickPoint","mouseDragPoints","setValue","performAction","pressKey","typeText","scroll"]
@@ -1167,6 +1175,8 @@ final class Computer {
     func dispatch(_ request: [String: Any]) async throws -> [String: Any] {
         let method = try string(request, "method")
         switch method {
+        case "overlayStatus":
+            return ["activity":overlay.state()]
         case "status":
             return ["helperPid":getpid(), "platform": "macOS", "accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess(), "allowedApps": Computer.listed(allowed,readable,clickable), "protectedHosts": hosts.filter { shielded($0) }.sorted(), "frontmostApp": frontmost(), "version": Computer.version, "actionLog": log.path ?? NSNull(), "activity":overlay.state(), "focusProtectionBlocked":false, "focusRestorations":focus.restorations, "waitMs":defaultWait]
         case "requestAccessibilityPermission":
@@ -1529,6 +1539,6 @@ DispatchQueue.global(qos:.userInitiated).async {
         }
         completed.wait()
     }
-    DispatchQueue.main.async { computer.overlay.shutdown(); application.terminate(nil) }
+    DispatchQueue.main.async { computer.stopOverlayIPC(); computer.overlay.shutdown(); application.terminate(nil) }
 }
 application.run()

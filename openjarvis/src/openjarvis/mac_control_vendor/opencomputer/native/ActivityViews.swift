@@ -93,6 +93,8 @@ final class ActivityView: NSView {
     var action = "Working"
     var blocked = false
     var paused = false
+    var supervisorStatus: String?
+    var guidanceOnly = false
     var steps: [ActivityStep] = []
     var startedAt = Date()
     var hovered: CardButton?
@@ -110,6 +112,7 @@ final class ActivityView: NSView {
     var expandedHeight: CGFloat { ActivityView.bodyTop + bodyHeight + 10 + 28 + 12 }
     var statusColor: NSColor { blocked ? OverlayTheme.amber : paused ? NSColor.systemGray : agent.color }
     var statusText: String {
+        if let supervisorStatus { return supervisorStatus }
         if paused { return "Paused · you have control" }
         return blocked ? "Waiting for you" : "Working"
     }
@@ -177,7 +180,12 @@ final class ActivityView: NSView {
         if collapsedAlpha > 0.01 {
             NSGraphicsContext.saveGraphicsState()
             drawAlpha = collapsedAlpha; context.setAlpha(drawAlpha)
-            drawDots(theme,centerX:bounds.width - ActivityView.pillWidth / 2)
+            if guidanceOnly {
+                drawDots(theme,centerX:16)
+                drawText(supervisorStatus ?? "Working",NSRect(x:30,y:7,width:max(0,bounds.width - 38),height:16),.systemFont(ofSize:11.5,weight:.medium),theme.secondary)
+            } else {
+                drawDots(theme,centerX:bounds.width - ActivityView.pillWidth / 2)
+            }
             NSGraphicsContext.restoreGraphicsState()
         }
         if expandedAlpha > 0.01 {

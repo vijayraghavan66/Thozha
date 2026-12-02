@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import shutil
+import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,16 +17,18 @@ from fastapi.testclient import TestClient
 
 from openjarvis.engine import codex_sdk
 from openjarvis.server import supervisor_routes
+from openjarvis.server.overlay_ipc import OverlayIPCServer
 from openjarvis.server.thozha_web_auth import WebPrincipal
 from openjarvis.server.thozha_web_supervisor import (
+    _require_web_task_owner,
     create_web_supervisor_router,
     is_web_device_active,
     is_web_device_mapped,
     resolve_web_device_ids,
 )
 from openjarvis.tasks.artifact_store import ArtifactStore
-from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 from openjarvis.tasks.supervisor import SupervisorStore
+from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
 WEB_OWNER = "web-owner"
 DEVICE_A = "a" * 32
@@ -232,7 +238,9 @@ def test_web_development_task_requires_owner_configured_workspace_preset(
     client, store, runner = web_client
     root = tmp_path / "repair-sample"
     (root / "tests").mkdir(parents=True)
-    (root / "calculator.py").write_text("def add(a, b): return a - b\n", encoding="utf-8")
+    (root / "calculator.py").write_text(
+        "def add(a, b): return a - b\n", encoding="utf-8"
+    )
     (root / "tests" / "test_calculator.py").write_text("fixture\n", encoding="utf-8")
     (root / "README.md").write_text("Disposable test project\n", encoding="utf-8")
     body = {
@@ -243,19 +251,30 @@ def test_web_development_task_requires_owner_configured_workspace_preset(
         "capability_scope": ["development"],
         "workspace_preset_id": "repair-sample",
     }
-    assert client.post("/v1/web/tasks", json={**body, "workspace_preset_id": None}).status_code == 422
+    assert (
+        client.post(
+            "/v1/web/tasks", json={**body, "workspace_preset_id": None}
+        ).status_code
+        == 422
+    )
     monkeypatch.setenv(
         "THOZHA_WEB_WORKSPACE_PRESETS_JSON",
-        json.dumps({"repair-sample": {
-            "name": "Disposable repair sample",
-            "root": str(root),
-            "paths": ["README.md", "calculator.py", "tests/test_calculator.py"],
-        }}),
+        json.dumps(
+            {
+                "repair-sample": {
+                    "name": "Disposable repair sample",
+                    "root": str(root),
+                    "paths": ["README.md", "calculator.py", "tests/test_calculator.py"],
+                }
+            }
+        ),
     )
     listing = client.get("/v1/web/workspaces")
     assert listing.status_code == 200
     assert listing.json() == {
-        "workspaces": [{"id": "repair-sample", "name": "Disposable repair sample", "file_count": 3}]
+        "workspaces": [
+            {"id": "repair-sample", "name": "Disposable repair sample", "file_count": 3}
+        ]
     }
     assert str(root) not in listing.text
     submitted = client.post("/v1/web/tasks", json=body)
@@ -263,16 +282,24 @@ def test_web_development_task_requires_owner_configured_workspace_preset(
     task_id = submitted.json()["task_id"]
     binding = WorkspaceRegistry(store)
     snapshot = binding.snapshot_for_task(task_id, f"device:{DEVICE_A}")
-    assert set(snapshot[1]) == {"README.md", "calculator.py", "tests/test_calculator.py"}
+    assert set(snapshot[1]) == {
+        "README.md",
+        "calculator.py",
+        "tests/test_calculator.py",
+    }
     assert runner.wakes == 1
 
     monkeypatch.setenv(
         "THOZHA_WEB_WORKSPACE_PRESETS_JSON",
-        json.dumps({"repair-sample": {
-            "name": "Changed file selection",
-            "root": str(root),
-            "paths": ["README.md", "calculator.py"],
-        }}),
+        json.dumps(
+            {
+                "repair-sample": {
+                    "name": "Changed file selection",
+                    "root": str(root),
+                    "paths": ["README.md", "calculator.py"],
+                }
+            }
+        ),
     )
     changed_scope_replay = client.post("/v1/web/tasks", json=body)
     assert changed_scope_replay.status_code == 422
@@ -435,6 +462,15 @@ def test_task_status_events_and_cancel_are_persisted(web_client):
     events = client.get(f"/v1/web/tasks/{task_id}/events?after_seq=0&limit=20")
     assert events.status_code == 200
     assert events.json()["events"]
+    assert all(event["task_id"] == task_id for event in events.json()["events"])
+    assert all(
+        set(event)
+        == {"task_id", "seq", "task_seq", "event_type", "created_at", "payload"}
+        for event in events.json()["events"]
+    )
+    assert [event["task_seq"] for event in events.json()["events"]] == sorted(
+        event["task_seq"] for event in events.json()["events"]
+    )
     assert all(
         "objective" not in event.get("payload", {}) for event in events.json()["events"]
     )
@@ -460,7 +496,87 @@ def test_sse_replays_durable_sanitized_task_events(web_client):
     assert "id: " in response.text
     assert "event: task.state" in response.text
     assert '"to":"COMPLETED"' in response.text
+    assert f'"task_id":"{task_id}"' in response.text
+    assert '"task_seq":' in response.text
     assert "objective_text" not in response.text
+
+
+def test_overlay_ipc_authorizes_real_web_owner_device_mapping(web_client):
+    async def scenario():
+        _client, store, _runner = web_client
+        owned = store.create_link_task(
+            "Owner-mapped overlay task",
+            capability_scope=["assistant"],
+            idempotency_key="web-owner-overlay-task-0001",
+            owner_actor=f"device:{DEVICE_A}",
+        )["task_id"]
+        other = store.create_link_task(
+            "Different paired device task",
+            capability_scope=["assistant"],
+            idempotency_key="web-other-overlay-task-0001",
+            owner_actor=f"device:{DEVICE_B}",
+        )["task_id"]
+        principal = SimpleNamespace(user_id=WEB_OWNER)
+
+        def authorize_task(task_id: str) -> bool:
+            allowed = resolve_web_device_ids(principal, store)
+            _require_web_task_owner(store, task_id, allowed)
+            return True
+
+        socket_dir = Path("/tmp") / f"toipc-{uuid.uuid4().hex[:12]}"
+        bridge = OverlayIPCServer(
+            socket_path=socket_dir / "events.sock",
+            supervisor_store=store,
+            authorize_task=authorize_task,
+            poll_interval=0.05,
+        )
+        await bridge.start()
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(bridge.socket_path))
+            writer.write(
+                json.dumps(
+                    {
+                        "type": "subscribe",
+                        "task_id": owned,
+                        "after_seq": 0,
+                        "after_task_seq": 0,
+                    }
+                ).encode()
+                + b"\n"
+            )
+            await writer.drain()
+            assert (
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2))["type"]
+                == "subscribed"
+            )
+            writer.close()
+            await writer.wait_closed()
+
+            denied_reader, denied_writer = await asyncio.open_unix_connection(
+                str(bridge.socket_path)
+            )
+            denied_writer.write(
+                json.dumps(
+                    {
+                        "type": "subscribe",
+                        "task_id": other,
+                        "after_seq": 0,
+                        "after_task_seq": 0,
+                    }
+                ).encode()
+                + b"\n"
+            )
+            await denied_writer.drain()
+            assert json.loads(
+                await asyncio.wait_for(denied_reader.readline(), timeout=2)
+            ) == {"type": "denied"}
+            denied_writer.close()
+            await denied_writer.wait_closed()
+        finally:
+            await bridge.close()
+            shutil.rmtree(socket_dir, ignore_errors=True)
+
+    asyncio.run(scenario())
 
 
 def test_web_artifacts_require_owned_completed_development_task(
@@ -632,7 +748,9 @@ def test_approval_review_and_reject_use_exact_shared_decision_path(web_client):
     assert replay.json()["status"] == "REJECTED"
 
 
-def test_rejected_task_is_terminal_in_web_history_even_for_legacy_paused_rows(web_client):
+def test_rejected_task_is_terminal_in_web_history_even_for_legacy_paused_rows(
+    web_client,
+):
     client, store, _ = web_client
     task_id, approval_id, digest = _waiting_approval(
         store, idempotency_key="web-decision-reject-history-0001"

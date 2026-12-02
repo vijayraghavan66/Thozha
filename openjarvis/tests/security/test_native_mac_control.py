@@ -508,6 +508,8 @@ def test_native_overlay_guidance_is_nonactivating_clickthrough_and_demand_driven
     assert "targetPID == app.processIdentifier" in overlay
     assert "highlight.orderOut(nil)" in overlay
     assert "final class TargetHighlightView: NSView" in views
+    assert "drawText(supervisorStatus ?? \"Working\"" in views
+    assert "let compactWidth: CGFloat = guidanceOnly ? 196" in overlay
     assert "CGEventPost" not in overlay + views
     assert "CGWarpMouseCursorPosition" not in overlay + views
     init_body = overlay.split("init(pointer:", 1)[1].split("private func startTimer", 1)[0]

@@ -6,6 +6,8 @@ import asyncio
 import logging
 import os
 import pathlib
+import stat
+import sys
 import threading
 import time
 
@@ -335,6 +337,7 @@ def create_app(
     app.state.goal_runtime_unavailable_reason = "not_started"
     app.state.web_automation_scheduler = None
     app.state.web_automation_scheduler_store = None
+    app.state.native_overlay_ipc = None
 
     @app.on_event("startup")
     async def _start_durable_link_task_runner() -> None:
@@ -416,6 +419,62 @@ def create_app(
             await link_runner.stop()
             app.state.link_task_runner = None
             app.state.link_task_runner_unavailable_reason = "runner_stopped"
+
+    @app.on_event("startup")
+    async def _start_native_overlay_ipc() -> None:
+        """Opt-in same-user IPC; it is never a public TCP listener."""
+        if sys.platform != "darwin" or os.environ.get("THOZHA_NATIVE_OVERLAY_IPC_ENABLED") != "1":
+            return
+        context = getattr(app.state, "thozha_web_auth", None)
+        auth_config = getattr(context, "config", None)
+        store = getattr(app.state, "supervisor_store", None)
+        if auth_config is None or store is None:
+            app.state.native_overlay_ipc_reason = "web_owner_auth_unavailable"
+            return
+        try:
+            from types import SimpleNamespace
+            from openjarvis.core.paths import get_config_dir
+            from openjarvis.server.thozha_web_supervisor import (
+                _require_web_task_owner,
+                resolve_web_device_ids,
+            )
+            from openjarvis.server.overlay_ipc import OverlayIPCServer
+
+            owner_principal = SimpleNamespace(user_id=auth_config.owner_id)
+
+            def authorize_task(task_id: str) -> bool:
+                allowed = resolve_web_device_ids(owner_principal, store)
+                _require_web_task_owner(store, task_id, allowed)
+                return True
+
+            socket_path = get_config_dir() / "native-overlay" / "events.sock"
+            cursor_dir = socket_path.parent / "cursors"
+            cursor_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cursor_info = cursor_dir.lstat()
+            if cursor_info.st_uid != os.getuid() or not stat.S_ISDIR(cursor_info.st_mode):
+                raise PermissionError("overlay cursor directory is not owned by this user")
+            os.chmod(cursor_dir, 0o700)
+            os.environ["THOZHA_OVERLAY_IPC_PATH"] = str(socket_path)
+            os.environ["THOZHA_OVERLAY_CURSOR_DIR"] = str(cursor_dir)
+            os.environ["THOZHA_OVERLAY_GUIDANCE_ONLY"] = "1"
+            bridge = OverlayIPCServer(
+                socket_path=socket_path,
+                supervisor_store=store,
+                authorize_task=authorize_task,
+            )
+            await bridge.start()
+            app.state.native_overlay_ipc = bridge
+            app.state.native_overlay_ipc_reason = None
+        except Exception as exc:
+            app.state.native_overlay_ipc_reason = "startup_failed"
+            logger.warning("Native overlay IPC disabled error_type=%s", type(exc).__name__)
+
+    @app.on_event("shutdown")
+    async def _stop_native_overlay_ipc() -> None:
+        bridge = getattr(app.state, "native_overlay_ipc", None)
+        if bridge is not None:
+            await bridge.close()
+            app.state.native_overlay_ipc = None
 
     # Exposed so WebSocket handlers can authenticate the handshake (the HTTP
     # AuthMiddleware never sees WS upgrade requests). Empty = auth disabled.

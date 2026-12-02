@@ -322,7 +322,12 @@ def _require_web_task_owner(
     return task, actor
 
 
-def _safe_event(event: dict[str, Any]) -> dict[str, Any]:
+def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
+    """Project a persisted event under the task ID authorized by its route.
+
+    The task ID is deliberately bound from the request path after owner checks;
+    it is never copied from event payload data.
+    """
     payload = event.get("payload")
     safe_payload = (
         {
@@ -344,7 +349,9 @@ def _safe_event(event: dict[str, Any]) -> dict[str, Any]:
     ):
         event_type = "event"
     return {
+        "task_id": task_id,
         "seq": event.get("seq"),
+        "task_seq": event.get("task_seq"),
         "event_type": event_type,
         "created_at": event.get("created_at"),
         "payload": safe_payload,
@@ -816,7 +823,7 @@ def create_web_supervisor_router(
         next_seq = events[-1]["seq"] if events else after_seq
         return {
             "task_id": task_id,
-            "events": [_safe_event(item) for item in events],
+            "events": [_safe_event(item, task_id=task_id) for item in events],
             "next_seq": next_seq,
         }
 
@@ -865,7 +872,7 @@ def create_web_supervisor_router(
                         next_identity_check = time.monotonic() + 10
                     page = store.events_after(task_id, cursor, 100)
                     for item in page:
-                        safe = _safe_event(item)
+                        safe = _safe_event(item, task_id=task_id)
                         cursor = int(item["seq"])
                         payload = json.dumps(
                             safe, separators=(",", ":"), ensure_ascii=False

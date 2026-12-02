@@ -48,6 +48,13 @@ func axElement(_ value: CFTypeRef?) -> AXUIElement? {
 func cleanLabel(_ value: String, limit: Int = 100) -> String {
     String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && ![0x202A,0x202B,0x202D,0x202E,0x202C,0x2066,0x2067,0x2068,0x2069].contains(Int($0.value)) }.prefix(limit))
 }
+enum OverlaySupervisorState: String {
+    case queued = "CREATED", planning = "PLANNING", running = "RUNNING", verifying = "VERIFYING"
+    case awaitingApproval = "WAITING_APPROVAL", paused = "PAUSED"
+    case attentionRequired = "NEEDS_REVIEW", expired = "EXPIRED"
+    case completed = "COMPLETED", failed = "FAILED", rejected = "REJECTED", cancelled = "CANCELLED"
+    var isAttentionRequired: Bool { self == .attentionRequired || self == .expired }
+}
 struct AgentIdentity {
     let name: String
     let bundle: String?
@@ -102,6 +109,14 @@ final class ActivityOverlay {
     /// Requests in flight. A slow action never counts as idle.
     var busy = 0
     var registryReady = false
+    var supervisorTaskID: String?
+    var supervisorTaskSequence = 0
+    var supervisorGlobalSequence = 0
+    var supervisorTaskActive = false
+    var supervisorIPCConnected = false
+    var supervisorLastReceivedGlobalSequence = 0
+    var supervisorLastReceivedTaskSequence = 0
+    var supervisorLastIPCError = ""
     /// The person pressed Take over: mutations are refused until they press Resume.
     /// Survives release, so an agent cannot end the pause by finishing its session.
     var paused = false
@@ -135,6 +150,7 @@ final class ActivityOverlay {
         ghostView.setAccessibilityHidden(true)
         panel.setAccessibilityLabel("OpenComputer activity. Hover to expand.")
         view.onButton = { [weak self] button in MainActor.assumeIsolated { self?.press(button) } }
+        view.guidanceOnly = guidanceOnly
         applyMask()
         do {
             try FileManager.default.createDirectory(at:registry,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -266,9 +282,14 @@ final class ActivityOverlay {
         if !active, let target { track(target,action:"Waiting for you to resume") }
         throw Failure(code:"PAUSED_BY_USER",message:"The person pressed Take over on the activity indicator, so nothing was dispatched. Actions stay refused until they press Resume there. Ask them in chat if you need to continue, then observe again before acting.",details:["dispatched":false])
     }
-    func release() {
+    func release(preserveSupervisorCursor: Bool = false) {
         stopTimer()
         active = false; app = nil; foregroundPreparing = false; window = nil; targetElement = nil; pointOffset = nil; windowID = nil
+        supervisorTaskActive = false
+        if !preserveSupervisorCursor {
+            supervisorTaskID = nil; supervisorTaskSequence = 0; supervisorGlobalSequence = 0
+        }
+        view.supervisorStatus = nil
         panel.orderOut(nil); ghost.orderOut(nil); highlight.orderOut(nil); view.expanded = false
         revealFrom = 0; revealTo = 0; view.reveal = 0; cardHeight = 0
         view.steps = []; view.blocked = false
@@ -337,7 +358,7 @@ final class ActivityOverlay {
         // Kept up while a request runs, a question waits for an answer (or for the agent's retry to pick
         // the answer up), or the pointer is on the card. A pause survives this like it survives release:
         // the card comes back with Resume if the agent acts again.
-        if idleTimeout > 0, busy == 0, now.timeIntervalSince(lastActivity) > idleTimeout, now.timeIntervalSince(lastHover) > 1 {
+        if !supervisorTaskActive, idleTimeout > 0, busy == 0, now.timeIntervalSince(lastActivity) > idleTimeout, now.timeIntervalSince(lastHover) > 1 {
             release(); return
         }
         let expanded = !guidanceOnly && now.timeIntervalSince(lastHover) < 0.25
@@ -360,7 +381,8 @@ final class ActivityOverlay {
         // Height changes glide instead of jumping.
         cardHeight = cardHeight == 0 || reveal < 0.05 ? view.expandedHeight : cardHeight + (view.expandedHeight - cardHeight) * 0.3
         if abs(cardHeight - view.expandedHeight) < 0.5 { cardHeight = view.expandedHeight }
-        let size = NSSize(width:round(ActivityView.pillWidth + (ActivityView.cardWidth - ActivityView.pillWidth) * reveal),
+        let compactWidth: CGFloat = guidanceOnly ? 196 : ActivityView.pillWidth
+        let size = NSSize(width:round(compactWidth + (ActivityView.cardWidth - compactWidth) * reveal),
                           height:round(ActivityView.pillHeight + (cardHeight - ActivityView.pillHeight) * reveal))
         let target = NSRect(x:frame.maxX-size.width-16,y:frame.maxY-size.height-12-offset,width:size.width,height:size.height)
         if panel.frame != target {
@@ -368,6 +390,7 @@ final class ActivityOverlay {
             applyMask()
             panel.invalidateShadow()
         }
+        view.guidanceOnly = guidanceOnly
         // Only the fully open card takes clicks, for its buttons. The dots and the ghost never do.
         panel.ignoresMouseEvents = guidanceOnly || !(view.expanded && reveal > 0.95)
         view.hovered = guidanceOnly
@@ -453,12 +476,137 @@ final class ActivityOverlay {
         ["enabled":enabled,"active":active,"agent":view.agent.name,"app":app?.bundleIdentifier ?? "", "action":view.action,"windowTitle":view.windowTitle,
          "pillVisible":panel.isVisible,"ghostVisible":ghost.isVisible,"targetHighlightVisible":highlight.isVisible,"ghostFloating":ghost.isVisible && ghostMotion.isFloating(at:Date.timeIntervalSinceReferenceDate),"ghostReason":ghostReason,"expanded":view.expanded,"stackRow":row,
          "nonActivating":!panel.canBecomeKey && !panel.canBecomeMain && !ghost.canBecomeKey,
-         "paused":paused,"idleTimeout":idleTimeout,"steps":view.steps.count,"controlsInteractive":!panel.ignoresMouseEvents,
+         "paused":paused,"idleTimeout":idleTimeout,"guidanceOnly":guidanceOnly,"supervisorIPCConnected":supervisorIPCConnected,"supervisorLastReceivedGlobalSequence":supervisorLastReceivedGlobalSequence,"supervisorLastReceivedTaskSequence":supervisorLastReceivedTaskSequence,"supervisorLastIPCError":supervisorLastIPCError,"supervisorTaskId":supervisorTaskID ?? "","supervisorTaskSequence":supervisorTaskSequence,"supervisorTaskActive":supervisorTaskActive,"steps":view.steps.count,"controlsInteractive":!panel.ignoresMouseEvents,
          "clickThrough":panel.ignoresMouseEvents && ghost.ignoresMouseEvents,
          "pillWindowId":panel.windowNumber,"ghostWindowId":ghost.windowNumber,
          "pillFrame":["screenY":(NSScreen.screens.first?.frame.maxY ?? 0)-panel.frame.maxY,"x":panel.frame.minX,"y":panel.frame.minY,"width":panel.frame.width,"height":panel.frame.height],
          "buttons":buttonCenters()]
     }
+    /// Apply one event received from the authenticated local Supervisor bridge.
+    /// The expected task ID is fixed by the MCP process environment before the
+    /// helper starts; event content can never switch the subscription.
+    func applySupervisorEvent(_ event: [String:Any]) -> Bool {
+        let expected = ProcessInfo.processInfo.environment["JARVIS_SUPERVISOR_TASK_ID"] ?? ""
+        guard guidanceOnly else { supervisorLastIPCError = "guidance_mode_disabled"; return false }
+        guard !expected.isEmpty, event["task_id"] as? String == expected else { supervisorLastIPCError = "task_binding_mismatch"; return false }
+        guard let seq = event["seq"] as? Int, seq > 0,
+              let taskSeq = event["task_seq"] as? Int, taskSeq > 0,
+              let kind = event["event_type"] as? String else { supervisorLastIPCError = "invalid_event_frame"; return false }
+        if taskSeq <= supervisorTaskSequence { return true }
+        guard taskSeq == supervisorTaskSequence + 1 else { supervisorLastIPCError = "task_sequence_gap"; return false }
+        let payload = event["payload"] as? [String:Any] ?? [:]
+        let stateValue = (payload["state"] as? String ?? "").uppercased()
+        let state = stateValue.isEmpty ? nil : OverlaySupervisorState(rawValue: stateValue)
+        let normalizedKind = kind.lowercased()
+        if normalizedKind == "overlay.noop" { return recordSupervisorCursor(taskID: expected, seq: seq, taskSeq: taskSeq) }
+
+        let status: String
+        if normalizedKind == "task.cancelled" || state == .cancelled {
+            supervisorTaskSequence = taskSeq; supervisorGlobalSequence = seq
+            release(preserveSupervisorCursor: true)
+            return true
+        } else if normalizedKind == "approval.expired" || state?.isAttentionRequired == true {
+            status = "Attention required"
+        } else if normalizedKind.contains("waiting_approval") || normalizedKind == "approval.created" || state == .awaitingApproval {
+            status = "Waiting for approval"
+        } else if state == .paused {
+            status = "Paused"
+        } else if state == .completed || normalizedKind.hasSuffix(".completed") {
+            status = "Completed"
+        } else if state == .failed || normalizedKind.hasSuffix(".failed") {
+            status = "Failed"
+        } else if state == .rejected || normalizedKind == "link_task.approval_rejected" {
+            status = "Rejected"
+        } else if normalizedKind == "agent.thinking" {
+            status = "Thinking"
+        } else if normalizedKind == "mac.target.identified" {
+            status = "Target identified"
+        } else if normalizedKind.contains("research") || normalizedKind.contains("browser") {
+            status = "Researching"
+        } else if normalizedKind.contains("test") {
+            status = "Running tests"
+        } else if normalizedKind.contains("inspect") || normalizedKind.contains("finder") || normalizedKind.contains("intellij") {
+            status = "Inspecting an authorized app"
+        } else if state == .queued || state == .planning {
+            status = stateValue == "PLANNING" ? "Planning" : "Queued"
+        } else {
+            status = "Working"
+        }
+
+        supervisorTaskID = expected
+        supervisorTaskSequence = taskSeq
+        supervisorGlobalSequence = seq
+        supervisorTaskActive = state != .completed && state != .failed && state != .rejected
+            && !normalizedKind.hasSuffix(".completed") && !normalizedKind.hasSuffix(".failed")
+        if !active { view.startedAt = Date(); view.steps = [] }
+        active = true; foregroundPreparing = true; lastActivity = Date()
+        view.supervisorStatus = status
+        view.action = status
+        view.blocked = state == .awaitingApproval || state?.isAttentionRequired == true
+        startTimer()
+        tick()
+        if !supervisorTaskActive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, self.supervisorTaskID == expected, self.supervisorTaskSequence == taskSeq else { return }
+                self.release()
+            }
+        }
+        return true
+    }
+    func noteSupervisorEventReceived(globalSequence: Int, taskSequence: Int) {
+        supervisorLastReceivedGlobalSequence = globalSequence
+        supervisorLastReceivedTaskSequence = taskSequence
+        supervisorLastIPCError = ""
+    }
+    func noteSupervisorEventRejected() { supervisorLastIPCError = "overlay_reducer_rejected" }
+    private func recordSupervisorCursor(taskID: String, seq: Int, taskSeq: Int) -> Bool {
+        supervisorTaskID = taskID
+        supervisorGlobalSequence = seq
+        supervisorTaskSequence = taskSeq
+        return true
+    }
+    private func scheduleTerminalHide(taskID: String, taskSequence: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.supervisorTaskID == taskID, self.supervisorTaskSequence == taskSequence else { return }
+            self.release()
+        }
+    }
+    func supervisorSubscriptionConnected(taskID: String, globalSequence: Int, taskSequence: Int, state: String?) {
+        let expected = ProcessInfo.processInfo.environment["JARVIS_SUPERVISOR_TASK_ID"] ?? ""
+        guard !expected.isEmpty, taskID == expected, globalSequence >= 0, taskSequence >= 0 else { return }
+        supervisorIPCConnected = true
+        supervisorTaskID = taskID
+        supervisorGlobalSequence = globalSequence
+        supervisorTaskSequence = taskSequence
+        guard let state, let mapped = OverlaySupervisorState(rawValue: state.uppercased()) else { return }
+        guard mapped != .queued else { return }
+        let label: String
+        switch mapped {
+        case .planning: label = "Planning"
+        case .awaitingApproval: label = "Waiting for approval"
+        case .paused: label = "Paused"
+        case .attentionRequired, .expired: label = "Attention required"
+        case .completed: label = "Completed"
+        case .failed: label = "Failed"
+        case .rejected: label = "Rejected"
+        case .cancelled: return
+        case .running, .verifying: label = "Working"
+        case .queued: return
+        }
+        supervisorTaskActive = mapped == .planning || mapped == .running || mapped == .verifying
+            || mapped == .awaitingApproval || mapped == .paused || mapped.isAttentionRequired
+        active = true; foregroundPreparing = true; lastActivity = Date()
+        view.supervisorStatus = label; view.action = label
+        view.blocked = mapped == .awaitingApproval || mapped.isAttentionRequired
+        startTimer()
+        tick()
+        if !supervisorTaskActive { scheduleTerminalHide(taskID: taskID, taskSequence: taskSequence) }
+    }
+    func supervisorSubscriptionEndedTerminal() {
+        supervisorIPCConnected = false
+        if !supervisorTaskActive && view.supervisorStatus == nil { release() }
+    }
+    func supervisorSubscriptionClosed() { supervisorIPCConnected = false; release() }
     /// Centers of the open card's buttons in screen points from the top left, for tests and the demo.
     func buttonCenters() -> [[String:Any]] {
         guard view.expanded, view.reveal > 0.9 else { return [] }
