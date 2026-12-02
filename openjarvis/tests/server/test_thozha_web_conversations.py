@@ -289,6 +289,26 @@ def test_stream_endpoint_marks_codex_output_buffered(tmp_path):
     store.close()
 
 
+def test_stream_endpoint_honors_codex_sdk_native_stream_capability(tmp_path):
+    engine = FakeEngine(stream_chunks=["Incremental", " response."])
+    engine.engine_id = "codex_sdk"
+    engine.web_chat_stream_mode = lambda: "engine_stream"
+    client, _, store = make_client(tmp_path, engine=engine)
+    conversation_id = create_conversation(client)
+    response = client.post(
+        f"/v1/web/conversations/{conversation_id}/messages/stream",
+        headers={"Idempotency-Key": "codex-stream-capability-0001"},
+        json={"content": "Explain"},
+    )
+    assert response.status_code == 200
+    assert '"mode":"engine_stream"' in response.text
+    assert '"content":"Incremental"' in response.text
+    assert '"content":" response."' in response.text
+    assert engine.stream_calls == 1
+    assert engine.calls == []
+    store.close()
+
+
 @pytest.mark.asyncio
 async def test_cancel_closes_engine_while_waiting_for_text():
     import asyncio

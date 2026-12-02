@@ -7,6 +7,12 @@ from openjarvis.core.types import Message, Role
 from openjarvis.engine.codex_sdk import CodexSDKEngine
 
 
+def test_pinned_codex_sdk_exposes_native_web_stream_api():
+    pytest.importorskip("openai_codex")
+    engine = CodexSDKEngine()
+    assert engine.web_chat_stream_mode() == "engine_stream"
+
+
 @pytest.mark.asyncio
 async def test_codex_web_stream_only_yields_final_answer_and_checks_canonical(
     monkeypatch,
