@@ -2648,6 +2648,130 @@ async def run_link_fast_command(request: Request) -> dict[str, Any]:
     raise HTTPException(status_code=422, detail="Unsupported fast command")
 
 
+def _post_cancel_link_task_cleanup(
+    store: Any, task_id: str, actor: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Stop host/guest execution and persist retryable cleanup after cancellation."""
+    if result.get("state") != "CANCELLED":
+        return result
+
+    model_cancel_pending = False
+    model_cancel_active = False
+    try:
+        from openjarvis.engine.codex_sdk import cancel_active_codex_task
+
+        model_result = cancel_active_codex_task(task_id)
+        model_cancel_active = bool(model_result.get("active"))
+        model_cancel_pending = not bool(model_result.get("confirmed"))
+        store.record_model_process_cleanup(
+            task_id,
+            confirmed=not model_cancel_pending,
+            error_type="termination_unconfirmed" if model_cancel_pending else None,
+        )
+        store.record_event(task_id, "task.model_process_cancelled", {
+            "active": model_cancel_active,
+            "confirmed": not model_cancel_pending,
+            "mcp_processes_stopped": int(model_result.get("mcp_processes_stopped", 0)),
+        })
+    except Exception as exc:
+        model_cancel_active = True
+        model_cancel_pending = True
+        try:
+            store.record_model_process_cleanup(
+                task_id, confirmed=False, error_type=type(exc).__name__
+            )
+        except Exception:
+            logger.warning(
+                "Codex cleanup retry state could not be persisted (%s)", type(exc).__name__
+            )
+        logger.warning(
+            "Codex process cleanup after cancellation failed (%s)", type(exc).__name__
+        )
+
+    capability_revoked = 0
+    try:
+        from openjarvis.tasks.dev_capability import CapabilityStore, capability_db_path
+
+        capability_path = Path(capability_db_path())
+        task = store.get_task(task_id) or {}
+        metadata = json.loads(task.get("recovery_json") or "{}")
+        owner_actor = metadata.get("owner_actor")
+        if capability_path.is_file() and isinstance(owner_actor, str):
+            capabilities = CapabilityStore(str(capability_path))
+            try:
+                capability_revoked = capabilities.revoke_for_supervisor_task(
+                    store, task_id=task_id, requester_actor=owner_actor
+                )
+            finally:
+                capabilities.close()
+            store.record_event(task_id, "development.capabilities_revoked", {
+                "count": capability_revoked,
+                "device_match": owner_actor == actor,
+            })
+    except Exception as exc:
+        # Task state is already cancelled and all capabilities recheck it.
+        logger.warning(
+            "Development capability revocation after cancellation failed (%s)",
+            type(exc).__name__,
+        )
+    result["development_capabilities_revoked"] = capability_revoked
+
+    cleanup_confirmed = True
+    guest_workspace_present = False
+    registry = None
+    try:
+        task = store.get_task(task_id) or {}
+        metadata = json.loads(task.get("recovery_json") or "{}")
+        from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+        registry = WorkspaceRegistry(store)
+        owner_actor = metadata.get("owner_actor", "")
+        guest_workspace_present = registry.has_task_workspace(task_id, owner_actor)
+        if guest_workspace_present:
+            from openjarvis.tasks.remote_dev_worker import (
+                RemoteMcpWorkerClient,
+                RemoteWorkerConfig,
+            )
+
+            config_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG", "")
+            config = RemoteWorkerConfig.load(config_path)
+            RemoteMcpWorkerClient(config, task_id=task_id).cancel_task()
+            registry.mark_cancelled(task_id, cleanup_succeeded=True)
+    except Exception as exc:
+        cleanup_confirmed = False
+        try:
+            if registry is not None:
+                registry.mark_cancelled(
+                    task_id, cleanup_succeeded=False, error_type=type(exc).__name__
+                )
+        except Exception:
+            pass
+        logger.warning(
+            "Guest workspace cleanup after cancellation failed (%s)", type(exc).__name__
+        )
+    result["cleanup_pending"] = not cleanup_confirmed or model_cancel_pending
+    result["model_process_cancel_pending"] = model_cancel_pending
+    if model_cancel_pending:
+        result["summary"] = (
+            "Cancellation was recorded, but Codex process termination could not be "
+            "confirmed. Cleanup will retry; check task history before resubmitting."
+        )
+    elif not cleanup_confirmed:
+        result["summary"] = (
+            "Cancellation was recorded, but VM cleanup could not be confirmed. "
+            "Cleanup will be retried; do not resubmit this task yet."
+        )
+    elif result.get("action_may_have_started"):
+        result["summary"] = (
+            "Task cancelled. A Mac action had already started; check its result before retrying."
+        )
+    elif guest_workspace_present:
+        result["summary"] = "Task cancelled. The VM worker stopped and its task workspace was cleaned up."
+    else:
+        result["summary"] = "Task cancelled. No VM workspace had been staged."
+    return result
+
+
 @router.post("/link/tasks/{idempotency_key}/cancel")
 async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, Any]:
     """Stop a Link task, revoke its pending approvals, and preserve a durable audit event."""
@@ -2667,110 +2791,7 @@ async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, 
         raise HTTPException(status_code=403, detail="This task belongs to another paired device") from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail="This task can no longer be cancelled") from exc
-    if result["state"] == "CANCELLED":
-        model_cancel_pending = False
-        model_cancel_active = False
-        try:
-            from openjarvis.engine.codex_sdk import cancel_active_codex_task
-
-            model_result = cancel_active_codex_task(record["task_id"])
-            model_cancel_active = bool(model_result.get("active"))
-            model_cancel_pending = not bool(model_result.get("confirmed"))
-            store.record_model_process_cleanup(
-                record["task_id"],
-                confirmed=not model_cancel_pending,
-                error_type="termination_unconfirmed" if model_cancel_pending else None,
-            )
-            store.record_event(record["task_id"], "task.model_process_cancelled", {
-                "active": model_cancel_active,
-                "confirmed": not model_cancel_pending,
-                "mcp_processes_stopped": int(model_result.get("mcp_processes_stopped", 0)),
-            })
-        except Exception as exc:
-            model_cancel_active = True
-            model_cancel_pending = True
-            try:
-                store.record_model_process_cleanup(
-                    record["task_id"],
-                    confirmed=False,
-                    error_type=type(exc).__name__,
-                )
-            except Exception:
-                logger.warning(
-                    "Codex cleanup retry state could not be persisted (%s)",
-                    type(exc).__name__,
-                )
-            logger.warning("Codex process cleanup after cancellation failed (%s)", type(exc).__name__)
-        capability_revoked = 0
-        try:
-            from openjarvis.tasks.dev_capability import (
-                CapabilityStore,
-                capability_db_path,
-            )
-
-            capability_path = Path(capability_db_path())
-            task = store.get_task(record["task_id"]) or {}
-            metadata = json.loads(task.get("recovery_json") or "{}")
-            owner_actor = metadata.get("owner_actor")
-            if capability_path.is_file() and isinstance(owner_actor, str):
-                capabilities = CapabilityStore(str(capability_path))
-                try:
-                    capability_revoked = capabilities.revoke_for_supervisor_task(
-                        store, task_id=record["task_id"], requester_actor=owner_actor,
-                    )
-                finally:
-                    capabilities.close()
-                store.record_event(record["task_id"], "development.capabilities_revoked", {
-                    "count": capability_revoked,
-                    "device_match": owner_actor == actor,
-                })
-        except Exception as exc:
-            # Task cancellation remains durable; every capability operation also checks task state.
-            logger.warning("Development capability revocation after cancellation failed (%s)", type(exc).__name__)
-        result["development_capabilities_revoked"] = capability_revoked
-        # A registered snapshot may still be SNAPSHOTTED while staging is in
-        # progress. Always stop/clean a task-bound guest workspace, regardless
-        # of whether the final STAGED marker was committed yet.
-        cleanup_confirmed = True
-        guest_workspace_present = False
-        registry = None
-        try:
-            task_id = record["task_id"]
-            task = store.get_task(task_id) or {}
-            metadata = json.loads(task.get("recovery_json") or "{}")
-            from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
-            registry = WorkspaceRegistry(store)
-            owner_actor = metadata.get("owner_actor", "")
-            guest_workspace_present = registry.has_task_workspace(task_id, owner_actor)
-            if guest_workspace_present:
-                from openjarvis.tasks.remote_dev_worker import (
-                    RemoteMcpWorkerClient,
-                    RemoteWorkerConfig,
-                )
-                config_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG", "")
-                config = RemoteWorkerConfig.load(config_path)
-                RemoteMcpWorkerClient(config, task_id=task_id).cancel_task()
-                registry.mark_cancelled(task_id, cleanup_succeeded=True)
-        except Exception as exc:
-            cleanup_confirmed = False
-            try:
-                if registry is not None:
-                    registry.mark_cancelled(record["task_id"], cleanup_succeeded=False, error_type=type(exc).__name__)
-            except Exception:
-                pass
-            logger.warning("Guest workspace cleanup after cancellation failed (%s)", type(exc).__name__)
-        result["cleanup_pending"] = not cleanup_confirmed
-        result["model_process_cancel_pending"] = model_cancel_pending
-        if model_cancel_pending:
-            result["summary"] = "Cancellation was recorded, but Codex process termination could not be confirmed. VM cleanup will retry if needed; check task history before resubmitting."
-        elif not cleanup_confirmed:
-            result["summary"] = "Cancellation was recorded, but VM cleanup could not be confirmed. Cleanup will be retried; do not resubmit this task yet."
-        elif result["action_may_have_started"]:
-            result["summary"] = "Task cancelled. A Mac action had already started; check its result before retrying."
-        elif guest_workspace_present:
-            result["summary"] = "Task cancelled. The VM worker stopped and its task workspace was cleaned up."
-        else:
-            result["summary"] = "Task cancelled. No VM workspace had been staged."
+    result = _post_cancel_link_task_cleanup(store, record["task_id"], actor, result)
     return {"task_id": record["task_id"], **result}
 
 

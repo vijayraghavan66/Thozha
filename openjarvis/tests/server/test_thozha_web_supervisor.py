@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import json
 import shutil
+import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -126,6 +128,18 @@ def web_client(tmp_path, monkeypatch):
     principal = WebPrincipal(
         WEB_OWNER, "test-session", int(datetime.now(timezone.utc).timestamp()) + 3600
     )
+
+    class FakeWebSessionStore:
+        active = True
+
+        def get(self, session_id):
+            if not self.active or session_id != principal.session_id:
+                return None
+            return SimpleNamespace(
+                user_id=WEB_OWNER, expires_at=principal.expires_at
+            )
+
+    web_session_store = FakeWebSessionStore()
     runner = FakeRunner()
     app = FastAPI()
     app.state.supervisor_store = store
@@ -134,7 +148,9 @@ def web_client(tmp_path, monkeypatch):
     app.state.engine = SimpleNamespace(health=lambda: True)
     app.state.web_automation_scheduler = None
     app.state.thozha_web_auth = SimpleNamespace(
-        config=SimpleNamespace(owner_id=WEB_OWNER)
+        config=SimpleNamespace(owner_id=WEB_OWNER),
+        store=web_session_store,
+        clock=time.time,
     )
     app.include_router(
         create_web_supervisor_router(
@@ -451,8 +467,19 @@ def test_cross_device_task_reads_are_hidden(web_client, monkeypatch):
     assert client.get(f"/v1/web/tasks/{task['task_id']}/events").status_code == 404
 
 
-def test_task_status_events_and_cancel_are_persisted(web_client):
+def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tmp_path):
+    import openjarvis.engine.codex_sdk as codex_sdk
+    import openjarvis.tasks.dev_capability as dev_capability
+
     client, store, _ = web_client
+    monkeypatch.setattr(
+        codex_sdk,
+        "cancel_active_codex_task",
+        lambda _task_id: {"active": False, "confirmed": True, "mcp_processes_stopped": 0},
+    )
+    monkeypatch.setattr(
+        dev_capability, "capability_db_path", lambda: str(tmp_path / "capabilities.db")
+    )
     submitted = client.post("/v1/web/tasks", json=_task_body())
     task_id = submitted.json()["task_id"]
     detail = client.get(f"/v1/web/tasks/{task_id}")
@@ -482,8 +509,69 @@ def test_task_status_events_and_cancel_are_persisted(web_client):
         "state": "CANCELLED",
         "cancelled": True,
         "action_may_have_started": False,
+        "development_capabilities_revoked": 0,
+        "cleanup_pending": False,
+        "model_process_cancel_pending": False,
+        "summary": "Task cancelled. No VM workspace had been staged.",
     }
     assert store.get_task(task_id)["state"] == "CANCELLED"
+
+
+def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, monkeypatch, tmp_path):
+    import openjarvis.engine.codex_sdk as codex_sdk
+    import openjarvis.tasks.dev_capability as dev_capability
+    import openjarvis.tasks.remote_dev_worker as remote_worker
+    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+    from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+
+    client, store, _runner = web_client
+    owner_actor = f"device:{DEVICE_A}"
+    run = store.create_link_task(
+        "Cancel a disposable VM workspace",
+        capability_scope=["development"],
+        idempotency_key="web-cancel-guest-workspace-0001",
+        owner_actor=owner_actor,
+    )
+    project = tmp_path / "approved-project"
+    project.mkdir()
+    (project / "README.md").write_text("disposable task input\n", encoding="utf-8")
+    registry = WorkspaceRegistry(store)
+    registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
+    stopped = []
+
+    class FakeWorkerConfig:
+        pass
+
+    class FakeWorker:
+        def __init__(self, _config, *, task_id):
+            self.task_id = task_id
+
+        def cancel_task(self):
+            stopped.append(self.task_id)
+
+    monkeypatch.setattr(
+        codex_sdk,
+        "cancel_active_codex_task",
+        lambda _task_id: {"active": True, "confirmed": True, "mcp_processes_stopped": 1},
+    )
+    monkeypatch.setattr(
+        dev_capability,
+        "capability_db_path",
+        lambda: str(tmp_path / "missing-capabilities.db"),
+    )
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(tmp_path / "worker.json"))
+    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeWorkerConfig())
+    monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FakeWorker)
+
+    response = client.post(f"/v1/web/tasks/{run['task_id']}/cancel")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["state"] == "CANCELLED"
+    assert body["cleanup_pending"] is False
+    assert body["model_process_cancel_pending"] is False
+    assert body["development_capabilities_revoked"] == 0
+    assert stopped == [run["task_id"]]
+    assert registry.has_task_workspace(run["task_id"], owner_actor) is False
 
 
 def test_sse_replays_durable_sanitized_task_events(web_client):
@@ -499,6 +587,33 @@ def test_sse_replays_durable_sanitized_task_events(web_client):
     assert f'"task_id":"{task_id}"' in response.text
     assert '"task_seq":' in response.text
     assert "objective_text" not in response.text
+
+
+def test_task_sse_stops_after_web_session_revocation(web_client):
+    client, store, _ = web_client
+    task_id = store.create_link_task(
+        "Observe a cancellable task stream",
+        capability_scope=["assistant"],
+        idempotency_key="web-session-revoke-stream-0001",
+        owner_actor=f"device:{DEVICE_A}",
+    )["task_id"]
+    session_store = client.app.state.thozha_web_auth.store
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(
+            client.get,
+            f"/v1/web/tasks/{task_id}/events/stream?after_seq=0",
+        )
+        time.sleep(0.15)
+        session_store.active = False
+        store.record_event(
+            task_id,
+            "task.progress",
+            {"step": "private-after-session-revoke"},
+        )
+        response = pending.result(timeout=3)
+    assert response.status_code == 200
+    assert "task.created" in response.text
+    assert "private-after-session-revoke" not in response.text
 
 
 def test_overlay_ipc_authorizes_real_web_owner_device_mapping(web_client):

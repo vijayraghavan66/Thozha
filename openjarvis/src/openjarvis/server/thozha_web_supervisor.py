@@ -30,6 +30,7 @@ from openjarvis.server.supervisor_routes import (
     _approval_payload,
     _artifact_store,
     _decide_approval_for_actor,
+    _post_cancel_link_task_cleanup,
     get_supervisor_store,
 )
 from openjarvis.tasks.artifact_store import (
@@ -320,6 +321,34 @@ def _require_web_task_owner(
     if actor.removeprefix("device:") not in allowed_devices:
         raise HTTPException(status_code=404, detail="Task not found")
     return task, actor
+
+
+def _web_session_active_for_stream(request: Request, principal: Any) -> bool:
+    """Revalidate the original browser session while a long-lived SSE is open."""
+    context = getattr(request.app.state, "thozha_web_auth", None)
+    config = getattr(context, "config", None)
+    session_store = getattr(context, "store", None)
+    owner_id = _principal_user_id(principal)
+    session_id = getattr(principal, "session_id", "")
+    clock = getattr(context, "clock", time.time)
+    now = int(clock()) if callable(clock) else int(time.time())
+    expires_at = getattr(principal, "expires_at", 0)
+    if (
+        config is None
+        or session_store is None
+        or owner_id != getattr(config, "owner_id", None)
+        or not isinstance(session_id, str)
+        or not session_id
+        or not isinstance(expires_at, int)
+        or expires_at <= now
+    ):
+        return False
+    session = session_store.get(session_id)
+    return bool(
+        session
+        and getattr(session, "user_id", None) == owner_id
+        and getattr(session, "expires_at", 0) > now
+    )
 
 
 def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
@@ -857,19 +886,21 @@ def create_web_supervisor_router(
         async def events():
             nonlocal cursor
             idle = 0
-            next_identity_check = time.monotonic() + 10
+            next_device_check = time.monotonic() + 10
             try:
                 while True:
                     if await request.is_disconnected():
                         return
-                    if time.monotonic() >= next_identity_check:
+                    if not _web_session_active_for_stream(request, principal):
+                        return
+                    if time.monotonic() >= next_device_check:
                         try:
                             current_devices = devices_for(request, principal, store)
                         except HTTPException:
                             return
                         if task_device_id not in current_devices:
                             return
-                        next_identity_check = time.monotonic() + 10
+                        next_device_check = time.monotonic() + 10
                     page = store.events_after(task_id, cursor, 100)
                     for item in page:
                         safe = _safe_event(item, task_id=task_id)
@@ -938,6 +969,7 @@ def create_web_supervisor_router(
             raise HTTPException(
                 status_code=409, detail="Task can no longer be cancelled"
             ) from exc
+        result = _post_cancel_link_task_cleanup(store, task_id, actor, result)
         return {"task_id": task_id, **result}
 
     @router.get("/approvals/pending")

@@ -574,7 +574,9 @@ paths:
       description: >
         Creates a durable Link task owned by an explicitly mapped paired device.
         Only existing Link scopes are accepted. Execution uses the existing Link
-        runner; approvals and sandbox restrictions are unchanged.
+        runner. Explicit owner-selected development snapshots can receive a
+        bounded task-scoped capability for reversible operations; scope expansion
+        and consequential actions still require exact approval.
       requestBody:
         required: true
         content:
@@ -1932,12 +1934,24 @@ components:
     WebTaskCancellation:
       type: object
       additionalProperties: false
-      required: [task_id, state, cancelled, action_may_have_started]
+      required:
+        - task_id
+        - state
+        - cancelled
+        - action_may_have_started
+        - development_capabilities_revoked
+        - cleanup_pending
+        - model_process_cancel_pending
+        - summary
       properties:
         task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
         state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
         cancelled: { type: boolean }
         action_may_have_started: { type: boolean }
+        development_capabilities_revoked: { type: integer, minimum: 0 }
+        cleanup_pending: { type: boolean }
+        model_process_cancel_pending: { type: boolean }
+        summary: { type: string, maxLength: 1000 }
     WebTaskEventPage:
       type: object
       required: [task_id, events, next_seq]
