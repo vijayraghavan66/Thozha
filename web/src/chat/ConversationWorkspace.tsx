@@ -24,6 +24,7 @@ import type { WebConversationStreamMode } from '../../../contracts/web-api/v1';
 import { Chip, Loading, Notice } from '../components/ui';
 import { formatDate, muted, outline } from '../components/styles';
 import { MarkdownMessage } from './MarkdownMessage';
+import { VoiceOutputDemo } from './VoiceOutputDemo';
 import { LivingPulseMark } from '../auth/LivingPulseStartup';
 import { SilverIntelligence } from '../components/SilverIntelligence';
 import { WorkspaceIcon } from '../components/WorkspaceIcon';
@@ -220,6 +221,9 @@ function Message({
         THOZHA
       </div>
       {message.status === 'completed' && <MarkdownMessage content={message.content} />}
+      {message.status === 'completed' && import.meta.env.VITE_SILENT_VOICE === '1' && (
+        <VoiceOutputDemo text={message.content} />
+      )}
       {isPendingResponse(message.status) && (
         <div className="flex flex-wrap items-center gap-3">
           <span role="status" className={muted}>
