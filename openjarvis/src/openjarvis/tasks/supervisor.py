@@ -1121,6 +1121,78 @@ class SupervisorStore:
                 self._event(db, task_id, "approval.expired", {"approval_id": approval["id"], "reason": "task_cancelled"})
             return {"state": "CANCELLED", "cancelled": True, "action_may_have_started": claimed}
 
+    def _interrupt_link_execution(
+        self, db: sqlite3.Connection, task_id: str, previous: str, *,
+        state: str, reason: str, now: str,
+    ) -> None:
+        """Fence an interrupted Link turn and queue cleanup in its transaction."""
+        db.execute(
+            "UPDATE tasks SET state=?,current_step=?,updated_at=?,last_error=? WHERE id=?",
+            (state, reason, now, reason, task_id),
+        )
+        db.execute(
+            "UPDATE link_task_runs SET status='NEEDS_REVIEW',objective_text=NULL,"
+            "completed_at=?,last_error=? WHERE task_id=?",
+            (now, reason, task_id),
+        )
+        pending = db.execute(
+            "SELECT id FROM operation_approvals WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+            (task_id,),
+        ).fetchall()
+        db.execute(
+            "UPDATE operation_approvals SET status='EXPIRED',last_error=?,arguments_json='{}' "
+            "WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+            (reason, task_id),
+        )
+        for approval in pending:
+            self._event(db, task_id, "approval.expired", {
+                "approval_id": approval["id"], "reason": reason,
+            })
+        db.execute(
+            "INSERT OR IGNORE INTO task_process_cleanup(task_id,state,updated_at) "
+            "VALUES(?,'PENDING',?)",
+            (task_id, now),
+        )
+        self._event(db, task_id, "task.model_process_cleanup_pending", {"reason": reason})
+        workspace_schema = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_task_snapshots'"
+        ).fetchone()
+        if workspace_schema and db.execute(
+            "UPDATE workspace_task_snapshots SET state='CLEANUP_PENDING',updated_at=? "
+            "WHERE task_id=? AND state IN ('SNAPSHOTTED','STAGED')",
+            (now, task_id),
+        ).rowcount:
+            self._event(db, task_id, "workspace.guest_cleanup_pending", {"reason": reason})
+        self._event(db, task_id, "link_task.needs_review", {"error": reason})
+        self._event(db, task_id, "task.state", {
+            "from": previous, "to": state, "step": reason, "error": reason,
+        })
+
+    def expire_link_worker_turn(self, task_id: str) -> bool:
+        """Expire only the initial durable worker turn, if it still owns execution."""
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT t.state,r.status FROM tasks t JOIN link_task_runs r ON r.task_id=t.id "
+                "WHERE t.id=?",
+                (task_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row["status"] != "RUNNING"
+                or row["state"] not in {"RUNNING", "VERIFYING", "WAITING_APPROVAL"}
+                or db.execute(
+                    "SELECT 1 FROM task_events WHERE task_id=? "
+                    "AND event_type='approval.consumed' LIMIT 1",
+                    (task_id,),
+                ).fetchone()
+            ):
+                return False
+            self._interrupt_link_execution(
+                db, task_id, row["state"], state="FAILED", reason="worker_timeout",
+                now=utc_now(),
+            )
+            return True
+
     def record_model_process_cleanup(
         self, task_id: str, *, confirmed: bool, error_type: str | None = None
     ) -> None:
@@ -1133,11 +1205,17 @@ class SupervisorStore:
             else None
         )
         with self._tx() as db:
-            task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            task = db.execute("SELECT state,last_error FROM tasks WHERE id=?", (task_id,)).fetchone()
             if task is None:
                 raise KeyError(task_id)
-            if task["state"] != "CANCELLED":
-                raise RuntimeError("process cleanup can only be recorded for a cancelled task")
+            if task["state"] != "CANCELLED" and (
+                (task["state"], task["last_error"])
+                not in {("FAILED", "worker_timeout"), ("PAUSED", "worker_interrupted")}
+                or db.execute(
+                    "SELECT 1 FROM task_process_cleanup WHERE task_id=?", (task_id,),
+                ).fetchone() is None
+            ):
+                raise RuntimeError("process cleanup requires cancellation or worker interruption")
             db.execute(
                 "INSERT INTO task_process_cleanup(task_id,state,attempts,last_error,updated_at) "
                 "VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET "
@@ -1155,7 +1233,7 @@ class SupervisorStore:
             )
 
     def pending_model_process_cleanup_tasks(self, limit: int = 100) -> list[str]:
-        """Return cancelled Link tasks whose host process tree still needs cleanup."""
+        """Return cancelled or interrupted Link tasks needing host process cleanup."""
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("process cleanup limit must be an integer")
         limit = min(max(limit, 1), 1000)
@@ -1163,7 +1241,9 @@ class SupervisorStore:
             rows = self._db.execute(
                 "SELECT c.task_id FROM task_process_cleanup c "
                 "JOIN tasks t ON t.id=c.task_id "
-                "WHERE c.state='PENDING' AND t.state='CANCELLED' "
+                "WHERE c.state='PENDING' AND (t.state='CANCELLED' "
+                "OR (t.state='FAILED' AND t.last_error='worker_timeout') "
+                "OR (t.state='PAUSED' AND t.last_error='worker_interrupted')) "
                 "ORDER BY c.updated_at,c.task_id LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -1786,14 +1866,40 @@ class SupervisorStore:
             return True
 
     def recover_after_restart(self) -> None:
-        """Pause in-flight tasks; leave approvals pending and never execute them."""
-        now=utc_now()
+        """Pause in-flight work and preserve only durably established approval waits."""
+        now = utc_now()
         with self._tx() as db:
-            rows=db.execute("SELECT id,state FROM tasks WHERE state IN ('PLANNING','RUNNING','VERIFYING','WAITING_APPROVAL')").fetchall()
+            rows = db.execute(
+                "SELECT t.id,t.state,r.status AS link_status FROM tasks t "
+                "LEFT JOIN link_task_runs r ON r.task_id=t.id "
+                "WHERE t.state IN ('PLANNING','RUNNING','VERIFYING','WAITING_APPROVAL') "
+                "OR (t.state='PAUSED' AND t.last_error='service restart; explicit resume required' "
+                "AND r.status='RUNNING')"
+            ).fetchall()
             for row in rows:
+                if row["link_status"] == "RUNNING":
+                    self._interrupt_link_execution(
+                        db, row["id"], row["state"], state="PAUSED",
+                        reason="worker_interrupted", now=now,
+                    )
+                    continue
                 db.execute("UPDATE tasks SET state='PAUSED',updated_at=?,last_error='service restart; explicit resume required' WHERE id=?",(now,row["id"]))
                 self._event(db,row["id"],"task.recovered_paused",{"previous_state":row["state"]})
-            db.execute("UPDATE operation_approvals SET status='EXPIRED' WHERE status='PENDING' AND expires_at<=?",(now,))
+            expired = db.execute(
+                "SELECT id,task_id FROM operation_approvals "
+                "WHERE status='PENDING' AND expires_at<=?", (now,),
+            ).fetchall()
+            for approval in expired:
+                db.execute(
+                    "UPDATE operation_approvals SET status='EXPIRED',last_error='expired' WHERE id=?",
+                    (approval["id"],),
+                )
+                self._event(db, approval["task_id"], "approval.expired", {
+                    "approval_id": approval["id"], "reason": "expired",
+                })
+                self._terminalize_expired_link_approval(
+                    db, approval["task_id"], approval["id"], now=now,
+                )
 
     def close(self) -> None:
         with self._lock: self._db.close()

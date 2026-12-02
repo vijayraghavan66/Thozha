@@ -16,6 +16,8 @@ import time
 import traceback
 from typing import Any
 
+import psutil
+
 from openjarvis.server.performance import PERF_LOGGER
 
 logger = logging.getLogger(__name__)
@@ -36,17 +38,34 @@ def _perf(trace: str, event: str, started_ns: int | None = None, **fields: Any) 
 
 
 class LinkTaskExecutionRunner:
-    def __init__(self, *, app: Any, store: Any, concurrency: int = 2, poll_interval: float = 0.25) -> None:
+    def __init__(
+        self,
+        *,
+        app: Any,
+        store: Any,
+        concurrency: int = 1,
+        poll_interval: float = 0.25,
+        min_available_memory_mib: int = 2048,
+        execution_timeout: float = 900,
+    ) -> None:
         if not 1 <= concurrency <= 8:
             raise ValueError("Link task concurrency must be between 1 and 8")
         if not 0.05 <= poll_interval <= 5.0:
             raise ValueError("Link task poll interval must be between 0.05 and 5 seconds")
+        if not 0 <= min_available_memory_mib <= 1024 * 1024:
+            raise ValueError("Link task minimum available memory must be between 0 and 1048576 MiB")
+        if not 0.05 <= execution_timeout <= 3600:
+            raise ValueError("Link task execution timeout must be between 0.05 and 3600 seconds")
         self.app = app
         self.store = store
         self.concurrency = concurrency
         self.poll_interval = poll_interval
+        self.min_available_memory_mib = min_available_memory_mib
+        self.execution_timeout = execution_timeout
         self._active: dict[str, asyncio.Task] = {}
         self._wake = asyncio.Event()
+        self._cleanup_wake = asyncio.Event()
+        self._resource_deferred_task: str | None = None
         self._stopping = False
         self._loop_task: asyncio.Task | None = None
         self._cleanup_retry_task: asyncio.Task | None = None
@@ -73,6 +92,7 @@ class LinkTaskExecutionRunner:
     async def _retry_pending_cleanups(self) -> None:
         """Keep retrying durable host/guest cleanup records until shutdown."""
         while not self._stopping:
+            self._cleanup_wake.clear()
             try:
                 await self._recover_pending_guest_cleanup()
             except Exception:
@@ -80,13 +100,14 @@ class LinkTaskExecutionRunner:
             if self._stopping:
                 return
             try:
-                await asyncio.wait_for(asyncio.sleep(30), timeout=31)
+                await asyncio.wait_for(self._cleanup_wake.wait(), timeout=30)
+            except TimeoutError:
+                pass
             except asyncio.CancelledError:
                 return
 
     async def _recover_pending_guest_cleanup(self) -> None:
         """Retry durable host process and isolated guest cleanup failures."""
-        from openjarvis.engine.codex_sdk import cancel_active_codex_task
         from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
         registry = WorkspaceRegistry(self.store)
@@ -143,31 +164,7 @@ class LinkTaskExecutionRunner:
         for task_id in pending_model:
             if self._stopping:
                 return
-            try:
-                result = await asyncio.to_thread(cancel_active_codex_task, task_id)
-                confirmed = bool(result.get("confirmed"))
-                await asyncio.to_thread(
-                    self.store.record_model_process_cleanup,
-                    task_id,
-                    confirmed=confirmed,
-                    error_type=None if confirmed else "termination_unconfirmed",
-                )
-                if not confirmed:
-                    logger.warning("Model process cleanup retry remains pending task=%s", task_id[:8])
-            except Exception as exc:
-                logger.warning(
-                    "Model process cleanup retry failed task=%s error=%s",
-                    task_id[:8], type(exc).__name__,
-                )
-                try:
-                    await asyncio.to_thread(
-                        self.store.record_model_process_cleanup,
-                        task_id,
-                        confirmed=False,
-                        error_type=type(exc).__name__,
-                    )
-                except Exception:
-                    pass
+            await self._stop_model_process(task_id)
 
         if config is None or not pending_guest:
             return
@@ -201,11 +198,56 @@ class LinkTaskExecutionRunner:
                     task_id[:8], type(exc).__name__,
                 )
 
+    async def _stop_model_process(self, task_id: str) -> None:
+        from openjarvis.engine.codex_sdk import cancel_active_codex_task
+
+        confirmed = False
+        error_type = None
+        try:
+            result = await asyncio.to_thread(cancel_active_codex_task, task_id)
+            confirmed = result.get("confirmed") is True
+            if not confirmed:
+                error_type = "termination_unconfirmed"
+        except Exception as exc:
+            error_type = type(exc).__name__
+        try:
+            await asyncio.to_thread(
+                self.store.record_model_process_cleanup, task_id,
+                confirmed=confirmed, error_type=error_type,
+            )
+        except Exception as exc:
+            logger.warning("Could not persist model process cleanup task=%s error=%s", task_id[:8], type(exc).__name__)
+        if not confirmed:
+            logger.warning("Model process cleanup remains pending task=%s error=%s", task_id[:8], error_type)
+
     def wake(self) -> None:
         self._wake.set()
 
+    async def _admit_worker(self, task_id: str) -> bool:
+        if not self.min_available_memory_mib:
+            return True
+        try:
+            memory_mib = psutil.virtual_memory().available // (1024 * 1024)
+        except (OSError, psutil.Error):
+            memory_mib = None
+        if memory_mib is not None and memory_mib >= self.min_available_memory_mib:
+            self._resource_deferred_task = None
+            return True
+        if task_id != self._resource_deferred_task:
+            await asyncio.to_thread(
+                self.store.record_event, task_id, "link_task.resource_deferred",
+                {
+                    "reason": "memory_measurement_unavailable" if memory_mib is None else "low_available_memory",
+                    "available_memory_mib": memory_mib,
+                    "minimum_memory_mib": self.min_available_memory_mib,
+                },
+            )
+            self._resource_deferred_task = task_id
+        return False
+
     async def _run(self) -> None:
         while not self._stopping:
+            self._wake.clear()
             self._prune()
             capacity = self.concurrency - len(self._active)
             if capacity > 0:
@@ -218,20 +260,23 @@ class LinkTaskExecutionRunner:
                     task_id = row.get("task_id")
                     if not isinstance(task_id, str) or task_id in self._active:
                         continue
-                    if len(self._active) >= self.concurrency:
+                    if self._stopping or len(self._active) >= self.concurrency:
+                        break
+                    try:
+                        if not await self._admit_worker(task_id):
+                            break
+                    except Exception:
+                        logger.exception("Link task resource admission failed task=%s", task_id[:8])
+                        break
+                    if self._stopping:
                         break
                     worker = asyncio.create_task(self._execute(row), name=f"jarvis-link-{task_id[:8]}")
                     self._active[task_id] = worker
-            self._wake.clear()
-            if self._active:
-                try:
-                    await asyncio.wait(list(self._active.values()), timeout=self.poll_interval, return_when=asyncio.FIRST_COMPLETED)
-                except asyncio.CancelledError:
-                    raise
-            else:
+                    worker.add_done_callback(lambda _worker: self.wake())
+            if not self._stopping:
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=self.poll_interval)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         self._prune()
 
@@ -241,6 +286,8 @@ class LinkTaskExecutionRunner:
                 continue
             try:
                 worker.result()
+            except asyncio.CancelledError:
+                logger.warning("Link task worker was cancelled task=%s", task_id[:8])
             except Exception:
                 logger.exception("Link task worker failed unexpectedly task=%s", task_id)
             self._active.pop(task_id, None)
@@ -300,17 +347,32 @@ class LinkTaskExecutionRunner:
                 return
             model_started_ns = time.perf_counter_ns()
             _perf(trace, "agent_execution_started", model_started_ns, task_id=task_id[:8])
-            await asyncio.to_thread(
-                _run_supervised_agent,
-                task_id,
-                None,
-                agent,
-                model,
-                request,
-                None,
-                trace_store=getattr(self.app.state, "trace_store", None),
-                bus=getattr(self.app.state, "bus", None),
+            execution = asyncio.create_task(
+                asyncio.to_thread(
+                    _run_supervised_agent,
+                    task_id,
+                    None,
+                    agent,
+                    model,
+                    request,
+                    None,
+                    trace_store=getattr(self.app.state, "trace_store", None),
+                    bus=getattr(self.app.state, "bus", None),
+                ),
+                name=f"jarvis-link-model-{task_id[:8]}",
             )
+            done, _ = await asyncio.wait({execution}, timeout=self.execution_timeout)
+            if not done and await asyncio.to_thread(self.store.expire_link_worker_turn, task_id):
+                _perf(trace, "runner_task_timed_out", model_started_ns, task_id=task_id[:8])
+                self._cleanup_wake.set()
+            # A timed-out turn keeps its slot until its thread exits. The
+            # cleanup sweep can stop its task-owned processes in parallel.
+            try:
+                await asyncio.shield(execution)
+            except Exception:
+                current = await asyncio.to_thread(self.store.get_task, task_id)
+                if not current or current.get("last_error") != "worker_timeout":
+                    raise
             _perf(trace, "agent_execution_returned", model_started_ns, task_id=task_id[:8])
             current = self.store.get_task(task_id) or {}
             if current.get("state") == "WAITING_APPROVAL":
@@ -360,6 +422,7 @@ class LinkTaskExecutionRunner:
     async def stop(self, *, drain_timeout: float = 2.0) -> None:
         self._stopping = True
         self.wake()
+        self._cleanup_wake.set()
         if self._cleanup_retry_task is not None:
             try:
                 await asyncio.wait_for(

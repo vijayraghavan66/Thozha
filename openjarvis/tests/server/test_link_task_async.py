@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 import hashlib
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -42,7 +43,10 @@ class GateAgent:
         return AgentResult(content="real fake answer: " + text)
 
 
-def _client(tmp_path, monkeypatch, agent: GateAgent, *, workers: int = 2):
+def _client(
+    tmp_path, monkeypatch, agent: GateAgent, *,
+    workers: int = 2, min_available_memory_mib: int = 0, execution_timeout: float = 900,
+):
     store = SupervisorStore(str(tmp_path / "supervisor.db"))
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
     monkeypatch.setenv("OPENJARVIS_API_KEY", "async-link-test-admin")
@@ -51,7 +55,11 @@ def _client(tmp_path, monkeypatch, agent: GateAgent, *, workers: int = 2):
     app.state.engine = FakeCodexEngine()
     app.state.model = "gpt-6-luna"
     app.state.agent = agent
-    runner = LinkTaskExecutionRunner(app=app, store=store, concurrency=workers, poll_interval=0.05)
+    runner = LinkTaskExecutionRunner(
+        app=app, store=store, concurrency=workers, poll_interval=0.05,
+        min_available_memory_mib=min_available_memory_mib,
+        execution_timeout=execution_timeout,
+    )
     app.state.link_task_runner = runner
 
     @app.on_event("startup")
@@ -170,6 +178,106 @@ def test_async_worker_persists_failure_state(tmp_path, monkeypatch):
         monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
+def test_resource_pressure_leaves_queue_intact_until_memory_recovers(tmp_path, monkeypatch):
+    import openjarvis.server.link_task_runner as runner_module
+
+    available_mib = 1500
+    monkeypatch.setattr(
+        runner_module.psutil, "virtual_memory",
+        lambda: SimpleNamespace(available=available_mib * 1024 * 1024),
+    )
+    agent = GateAgent()
+    client, store, _, _ = _client(tmp_path, monkeypatch, agent, min_available_memory_mib=2048)
+    headers = {"Authorization": "Bearer async-link-test-admin"}
+    try:
+        with client:
+            result = client.post(
+                "/v1/jarvis/link/tasks?mode=async", headers=headers,
+                json=_body("memory-pressure-request-0001"),
+            )
+            assert result.status_code == 202
+            task_id = result.json()["task_id"]
+            assert not agent.started.wait(timeout=0.25)
+            assert store.get_task(task_id)["state"] == "CREATED"
+            events = [
+                event for event in store.events(task_id)
+                if event["event_type"] == "link_task.resource_deferred"
+            ]
+            assert len(events) == 1
+            assert events[0]["payload"] == {
+                "reason": "low_available_memory",
+                "available_memory_mib": 1500,
+                "minimum_memory_mib": 2048,
+            }
+            available_mib = 2300
+            assert agent.started.wait(timeout=2)
+            agent.release.set()
+    finally:
+        agent.release.set()
+        client.close()
+        store.close()
+        monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_timeout_fences_task_and_keeps_slot_until_worker_returns(tmp_path, monkeypatch):
+    import openjarvis.engine.codex_sdk as codex_sdk
+
+    cleanup_started = threading.Event()
+    cleanup_tasks = []
+
+    def stop_model_process(task_id):
+        cleanup_tasks.append(task_id)
+        cleanup_started.set()
+        return {"active": True, "confirmed": False}
+
+    monkeypatch.setattr(codex_sdk, "cancel_active_codex_task", stop_model_process)
+    agent = GateAgent()
+    client, store, _, _ = _client(tmp_path, monkeypatch, agent, workers=1, execution_timeout=0.1)
+    headers = {"Authorization": "Bearer async-link-test-admin"}
+    try:
+        with client:
+            first = client.post(
+                "/v1/jarvis/link/tasks?mode=async", headers=headers,
+                json=_body("timeout-hung-request-0001"),
+            )
+            assert first.status_code == 202
+            first_task = first.json()["task_id"]
+            assert agent.started.wait(timeout=2)
+            assert cleanup_started.wait(timeout=2)
+            assert cleanup_tasks == [first_task]
+            assert store.get_task(first_task)["state"] == "FAILED"
+            run = store.link_task_run(first_task)
+            assert run["status"] == "NEEDS_REVIEW"
+            assert run["last_error"] == "worker_timeout"
+            assert store.pending_model_process_cleanup_tasks() == [first_task]
+
+            second = client.post(
+                "/v1/jarvis/link/tasks?mode=async", headers=headers,
+                json=_body("timeout-wait-request-0002"),
+            )
+            assert second.status_code == 202
+            second_task = second.json()["task_id"]
+            time.sleep(0.15)
+            assert store.get_task(second_task)["state"] == "CREATED"
+            assert len(agent.calls) == 1
+
+            agent.release.set()
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if store.get_task(second_task)["state"] == "COMPLETED":
+                    break
+                time.sleep(0.025)
+            assert store.get_task(second_task)["state"] == "COMPLETED"
+            assert len(agent.calls) == 2
+            assert store.link_task_run(first_task)["status"] == "NEEDS_REVIEW"
+            assert store.link_task_run(first_task)["result_text"] is None
+    finally:
+        agent.release.set()
+        client.close()
+        store.close()
+        monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
 def test_android_follow_up_uses_persistent_owner_bound_context(tmp_path, monkeypatch):
     agent = GateAgent()
     client, store, _, _runner = _client(tmp_path, monkeypatch, agent, workers=1)
@@ -269,9 +377,52 @@ def test_restart_resumes_only_unclaimed_persisted_tasks(tmp_path):
         assert [row["task_id"] for row in queued_rows] == [queued["task_id"]]
         assert queued_rows[0]["objective_text"] == "resume from durable queue"
         assert recovered.get_task(running["task_id"])["state"] == "PAUSED"
-        assert recovered.link_task_run(running["task_id"])["objective_text"] is None
+        run = recovered.link_task_run(running["task_id"])
+        assert run["objective_text"] is None
+        assert run["status"] == "NEEDS_REVIEW"
+        assert run["last_error"] == "worker_interrupted"
+        assert recovered.pending_model_process_cleanup_tasks() == [running["task_id"]]
     finally:
         recovered.close()
+
+
+def test_timeout_revokes_uncommitted_approval_but_preserves_committed_wait(tmp_path):
+    store = SupervisorStore(str(tmp_path / "approval-timeout.db"))
+    try:
+        for committed in (False, True):
+            task = store.create_link_task(
+                "Perform a scoped Mac action", capability_scope=["assistant"],
+                idempotency_key=f"timeout-approval-request-{int(committed)}",
+            )
+            task_id = task["task_id"]
+            store.start_link_task(
+                task_id, objective_digest=task["objective_digest"],
+                objective_text_digest=task["objective_digest"], capability_scope=["assistant"],
+                idempotency_key=task["idempotency_key"],
+            )
+            operation = "mcp:jarvis_mac:open_app"
+            arguments = {"name": "TextEdit"}
+            approval_id, _ = store.create_approval(
+                task_id, operation, "TextEdit", arguments, "Test-only approval workflow",
+            )
+            if committed:
+                store.mark_link_task_waiting_approval(task_id, approval_id)
+                assert not store.expire_link_worker_turn(task_id)
+                assert store.approval(approval_id)["status"] == "PENDING"
+                assert store.link_task_run(task_id)["status"] == "WAITING_APPROVAL"
+            else:
+                assert store.expire_link_worker_turn(task_id)
+                assert not store.expire_link_worker_turn(task_id)
+                approval = store.approval(approval_id)
+                assert approval["status"] == "EXPIRED"
+                assert approval["last_error"] == "worker_timeout"
+                assert approval["arguments_json"] == "{}"
+                assert not store.consume_approval(
+                    approval_id, task_id=task_id, operation=operation, target="TextEdit",
+                    arguments=arguments,
+                )
+    finally:
+        store.close()
 
 
 def test_cancelled_queued_task_is_not_recovered_or_executed(tmp_path):
