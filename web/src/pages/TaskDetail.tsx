@@ -10,6 +10,7 @@ import { isTerminalTask, useTaskProgress } from './useTaskProgress';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { SilverIntelligence } from '../components/SilverIntelligence';
 import { taskIdentity } from '../components/motion';
+import { CancellationStatus } from './CancellationStatus';
 
 function actualMilestones(events: SupervisorEvent[], state?: string) {
   const transitions = events
@@ -39,8 +40,13 @@ function actualMilestones(events: SupervisorEvent[], state?: string) {
     ],
     [
       'Finished',
-      reached.has('COMPLETED') || reached.has('FAILED') || reached.has('REJECTED') || reached.has('CANCELLED'),
-      transitions.find(item => ['COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED'].includes(item.state))?.at,
+      reached.has('COMPLETED') ||
+        reached.has('FAILED') ||
+        reached.has('REJECTED') ||
+        reached.has('CANCELLED'),
+      transitions.find(item =>
+        ['COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED'].includes(item.state)
+      )?.at,
     ],
   ] as const;
 }
@@ -344,15 +350,7 @@ export function TaskDetail({
       {task?.state === 'PAUSED' && (
         <p className={muted}>Paused by the supervisor. There is no Web task resume control.</p>
       )}
-      {cancel.data && (
-        <Notice>
-          {cancel.data.cancelled
-            ? 'Cancellation recorded.'
-            : `Task is ${cancel.data.state.toLowerCase()} and was not cancelled.`}
-          {cancel.data.action_may_have_started &&
-            ' An approved action may already have started and cannot be undone here.'}
-        </Notice>
-      )}
+      {cancel.data && <CancellationStatus result={cancel.data} />}
       {task && !terminal && (
         <button
           type="button"

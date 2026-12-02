@@ -311,6 +311,20 @@ test('rejects unauthorized task writes and records cancellation and failure from
     detail: 'Requester device is not mapped to this Web owner',
   });
   const task = await submitTask(page, 'Fixture slow task');
+  await page.route(/\/v1\/web\/tasks\/[a-f0-9]{32}\/cancel$/, async route => {
+    const response = await route.fetch();
+    const result = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...result,
+        cleanup_pending: true,
+        model_process_cancel_pending: true,
+        development_capabilities_revoked: 1,
+        summary: 'Guest workspace cleanup is still running.',
+      },
+    });
+  });
   const cancellation = page.waitForResponse(response =>
     response.url().endsWith(`/${task.id}/cancel`)
   );
@@ -320,15 +334,80 @@ test('rejects unauthorized task writes and records cancellation and failure from
     state: 'CANCELLED',
     cancelled: true,
     action_may_have_started: false,
+    cleanup_pending: true,
+    model_process_cancel_pending: true,
+    development_capabilities_revoked: 1,
   });
-  await expect(page.getByText('Cancellation recorded.')).toBeVisible();
-  await page.reload();
   const detail = page.getByRole('region', { name: 'Supervisor task detail' });
+  await expect(detail.getByText('Supervisor cancellation recorded.')).toBeVisible();
+  await expect(detail.getByText('Workspace cleanup: pending.')).toBeVisible();
+  await expect(detail.getByText('Model process cancellation: pending.')).toBeVisible();
+  await expect(detail.getByText('Development capabilities revoked: 1.')).toBeVisible();
+  await expect(detail.getByText('Guest workspace cleanup is still running.')).toBeVisible();
+  await page.reload();
   await expect(detail.getByText('CANCELLED', { exact: true })).toBeVisible();
   await expect(detail.getByText('task.cancelled', { exact: true })).toBeVisible();
-  await submitTask(page, 'Fixture supervisor failure');
+  const failed = await submitTask(page, 'Fixture supervisor failure');
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(`${taskPath}/${failed.id}`);
+      return response.ok() ? ((await response.json()) as { state: string }).state : 'unavailable';
+    })
+    .toBe('FAILED');
   await expect(detail.getByRole('alert')).toContainText('Supervisor task failed');
   await expect(detail.getByText('RESULT SHA-256 VERIFIED')).toHaveCount(0);
+});
+
+test('Autonomous Workspace displays Supervisor cancellation separately from pending cleanup', async ({
+  page,
+}) => {
+  const taskId = 'e'.repeat(32);
+  const detailPath = `**/v1/web/tasks/${taskId}`;
+  const task = {
+    task_id: taskId,
+    state: 'RUNNING',
+    summary: 'Fixture task with cleanup pending',
+    result_text: null,
+    result_digest: null,
+    idempotent_replay: false,
+    error_code: null,
+  };
+  await page.route(/\/v1\/web\/tasks\?/, route => route.fulfill({ json: { tasks: [task] } }));
+  await page.route(detailPath, route =>
+    route.request().method() === 'GET' ? route.fulfill({ json: task }) : route.fallback()
+  );
+  await page.route(`${detailPath}/events?**`, route =>
+    route.fulfill({ json: { task_id: taskId, events: [], next_seq: 0 } })
+  );
+  await page.route(`${detailPath}/events/stream?**`, route =>
+    route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: '' })
+  );
+  await page.route(`${detailPath}/cancel`, route =>
+    route.fulfill({
+      status: 200,
+      json: {
+        task_id: taskId,
+        state: 'CANCELLED',
+        cancelled: true,
+        action_may_have_started: true,
+        cleanup_pending: true,
+        model_process_cancel_pending: true,
+        development_capabilities_revoked: 2,
+        summary: 'Guest workspace cleanup is pending confirmation.',
+      },
+    })
+  );
+
+  await signIn(page, `/#/autonomous-workspace?task=${taskId}`);
+  await expect(page.getByRole('heading', { name: 'Task detail' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel task', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(page.getByText('Supervisor cancellation recorded.')).toBeVisible();
+  await expect(page.getByText('Workspace cleanup: pending.')).toBeVisible();
+  await expect(page.getByText('Model process cancellation: pending.')).toBeVisible();
+  await expect(page.getByText('Development capabilities revoked: 2.')).toBeVisible();
+  await expect(page.getByText('Guest workspace cleanup is pending confirmation.')).toBeVisible();
+  await expect(page.getByText('An approved action may already have started')).toBeVisible();
 });
 
 test('reviews the exact operation, rejects digest mismatch, and records explicit decisions', async ({
@@ -642,7 +721,9 @@ test('uses only the nested invitation payload and reviews identity before granti
     pairing.getByRole('button', { name: 'Copy signed invitation for manual import' })
   ).toBeVisible();
   await pairing.getByText('Manual import JSON', { exact: true }).click();
-  await expect(pairing.getByLabel('Signed pairing invitation JSON')).toHaveValue(JSON.stringify(payload));
+  await expect(pairing.getByLabel('Signed pairing invitation JSON')).toHaveValue(
+    JSON.stringify(payload)
+  );
   await expect(pairing).toContainText('never into a search engine');
   await page.screenshot({
     path: testInfo.outputPath('pairing-invitation.png'),

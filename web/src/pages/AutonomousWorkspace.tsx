@@ -24,6 +24,7 @@ import { approvalsKey, controlError, tasksKey } from './controlState';
 import { isTerminalTask, useTaskProgress } from './useTaskProgress';
 import { taskListState, type TaskFilter } from './taskFilterState';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
+import { CancellationStatus } from './CancellationStatus';
 
 function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
   const readiness = useQuery({
@@ -56,15 +57,19 @@ function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean
       </div>
       {readiness.data && (
         <p className={`mt-2 text-[11px] ${muted}`}>
-          Supervisor worker: {worker?.state ?? 'unknown'} · Engine: {engine?.state ?? 'unknown'} · Device mapping:{' '}
-          {readiness.data.components.device_mapping.state}
+          Supervisor worker: {worker?.state ?? 'unknown'} · Engine: {engine?.state ?? 'unknown'} ·
+          Device mapping: {readiness.data.components.device_mapping.state}
         </p>
       )}
       <p className={`mt-2 text-[11px] ${muted}`}>
         Web v1 reports service readiness; installed-agent inventory is not exposed.
       </p>
       {readiness.isError && (
-        <button type="button" className={`${outline} mt-2`} onClick={() => void readiness.refetch()}>
+        <button
+          type="button"
+          className={`${outline} mt-2`}
+          onClick={() => void readiness.refetch()}
+        >
           Retry status
         </button>
       )}
@@ -193,18 +198,25 @@ function TaskList({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Supervisor tasks</h2>
           <div className="flex flex-wrap gap-2">
-            {(['all', 'active', 'waiting-approval', 'failed', 'rejected', 'completed'] as TaskFilter[]).map(
-              f => (
-                <button
-                  key={f}
-                  type="button"
-                  className={f === filter ? solid : outline}
-                  onClick={() => setFilter(f)}
-                >
-                  {f.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
-                </button>
-              )
-            )}
+            {(
+              [
+                'all',
+                'active',
+                'waiting-approval',
+                'failed',
+                'rejected',
+                'completed',
+              ] as TaskFilter[]
+            ).map(f => (
+              <button
+                key={f}
+                type="button"
+                className={f === filter ? solid : outline}
+                onClick={() => setFilter(f)}
+              >
+                {f.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+              </button>
+            ))}
             <button
               type="button"
               className={outline}
@@ -394,7 +406,8 @@ function NewTaskForm({
               <span role="alert">{controlError(workspaces.error, 'load workspaces')}</span>
             )}
             <span className={`mt-1 block ${muted}`}>
-              Verified edits may be imported within these selected files; expanding scope requires owner approval.
+              Verified edits may be imported within these selected files; expanding scope requires
+              owner approval.
             </span>
           </label>
         )}
@@ -520,11 +533,16 @@ function TaskDetailPanel({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [showResult, setShowResult] = useState(false);
   const [showArtifacts, setShowArtifacts] = useState(false);
+  const [cancelResult, setCancelResult] = useState<{
+    taskId: string;
+    result: Awaited<ReturnType<WorkspaceApi['cancelTask']>>;
+  }>();
   const cache = useQueryClient();
 
   const cancel = useMutation({
     mutationFn: () => api.cancelTask(taskId),
-    onSuccess: () => {
+    onSuccess: result => {
+      setCancelResult({ taskId, result });
       setConfirmCancel(false);
       void cache.invalidateQueries({ queryKey: tasksKey });
       void cache.invalidateQueries({ queryKey: approvalsKey });
@@ -648,6 +666,7 @@ function TaskDetailPanel({
         </button>
       )}
       <div className="mt-5">
+        {cancelResult?.taskId === taskId && <CancellationStatus result={cancelResult.result} />}
         <TaskTimeline task={task} events={timeline.events} mode={mode} />
       </div>
       {confirmCancel && (

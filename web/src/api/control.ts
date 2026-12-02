@@ -80,7 +80,11 @@ const cancellation = z.object({
   state: taskState,
   cancelled: z.boolean(),
   action_may_have_started: z.boolean(),
-});
+  cleanup_pending: z.boolean(),
+  model_process_cancel_pending: z.boolean(),
+  development_capabilities_revoked: z.number().int().nonnegative(),
+  summary: z.string(),
+}) satisfies z.ZodType<Schemas['WebTaskCancellation']>;
 const event = z.object({
   seq: sequence.positive(),
   event_type: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
@@ -235,6 +239,7 @@ const automationReceipt = z.object({
 });
 export type SupervisorTask = z.infer<typeof task>;
 export type SupervisorEvent = z.infer<typeof event>;
+export type SupervisorCancellation = z.infer<typeof cancellation>;
 export type PairedDevice = z.infer<typeof device>;
 export type PairingInvitation = z.infer<typeof pairingInvitation>;
 export type PairingInvitationStatus = z.infer<typeof pairingInvitationStatus>;

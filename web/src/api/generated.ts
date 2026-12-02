@@ -965,6 +965,10 @@ export interface components {
             state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
             cancelled: boolean;
             action_may_have_started: boolean;
+            cleanup_pending: boolean;
+            model_process_cancel_pending: boolean;
+            development_capabilities_revoked: number;
+            summary: string;
         };
         Approval: {
             id: string;
