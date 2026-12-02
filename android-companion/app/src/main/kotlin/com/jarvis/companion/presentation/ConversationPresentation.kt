@@ -38,7 +38,7 @@ object ConversationPresentation {
             val created = (record["created_at_unix_ms"] as? Number)?.toLong()
             val updated = (record["updated_at_unix_ms"] as? Number)?.toLong() ?: created
             val state = record["state"] as? String
-            val summary = (record["summary"] as? String).orEmpty().trim()
+            val summary = readableTaskSummary((record["summary"] as? String).orEmpty())
             val tone = TaskStates.toneFor(state)
 
             if (text.isNotBlank()) {
@@ -60,7 +60,11 @@ object ConversationPresentation {
                 speaker = Speaker.JARVIS,
                 text = reply.first,
                 tone = tone,
-                statusLabel = if (tone == TaskTone.UNKNOWN) TaskStates.label(tone) else null,
+                statusLabel = when {
+                    state?.equals("NEEDS_REVIEW", ignoreCase = true) == true -> "Review needed"
+                    tone == TaskTone.UNKNOWN -> TaskStates.label(tone)
+                    else -> null
+                },
                 timeLabel = updated?.let(formatTime).orEmpty(),
                 isProgress = reply.second,
             )
@@ -85,7 +89,11 @@ object ConversationPresentation {
         TaskTone.FAILED -> (summary.ifBlank { FAILED_NO_TEXT }) to false
         TaskTone.REJECTED -> (summary.ifBlank { REJECTED_TEXT }) to false
         TaskTone.CANCELLED -> CANCELLED_TEXT to false
-        TaskTone.WAITING -> WAITING_TEXT to true
+        TaskTone.WAITING -> if (state?.equals("NEEDS_REVIEW", ignoreCase = true) == true) {
+            (body.ifBlank { summary.ifBlank { "The Mac needs you to review the task result." } }) to false
+        } else {
+            WAITING_TEXT to true
+        }
         TaskTone.RUNNING -> when {
             state?.trim()?.uppercase() == "QUEUED" || state?.trim()?.uppercase() == "SENT" -> SENT_TEXT to true
             summary.isNotBlank() -> summary to true

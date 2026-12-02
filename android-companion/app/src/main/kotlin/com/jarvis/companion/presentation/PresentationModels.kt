@@ -12,7 +12,7 @@ enum class TaskTone { RUNNING, WAITING, COMPLETED, FAILED, CANCELLED, REJECTED, 
 
 object TaskStates {
     private val running = setOf("CREATED", "PLANNING", "RUNNING", "VERIFYING", "QUEUED", "SENT")
-    private val waiting = setOf("WAITING_APPROVAL", "WAITING_CONNECTION", "PAUSED")
+    private val waiting = setOf("WAITING_APPROVAL", "WAITING_CONNECTION", "PAUSED", "NEEDS_REVIEW")
     private val completed = setOf("COMPLETED")
     private val failed = setOf("FAILED", "REFUSED", "EXPIRED")
     private val cancelled = setOf("CANCELLED")
@@ -35,6 +35,7 @@ object TaskStates {
         "QUEUED", "SENT" -> "Queued"
         "RUNNING", "PLANNING", "VERIFYING" -> "Running"
         "WAITING_APPROVAL" -> "Waiting for approval"
+        "NEEDS_REVIEW" -> "Review needed"
         "WAITING_CONNECTION", "PAUSED" -> "Waiting for connection"
         "COMPLETED" -> "Completed"
         "FAILED", "EXPIRED" -> "Failed"

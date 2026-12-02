@@ -48,7 +48,7 @@ internal object LinkSyncPolicy {
     }
 
     fun isTerminalDeliveryState(state: String?): Boolean = state?.uppercase() in setOf(
-        "COMPLETED", "FAILED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE",
+        "COMPLETED", "FAILED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE", "NEEDS_REVIEW",
     )
 
     fun hasActiveWork(

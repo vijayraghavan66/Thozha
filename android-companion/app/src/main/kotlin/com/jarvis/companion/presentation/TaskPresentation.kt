@@ -2,6 +2,7 @@ package com.jarvis.companion.presentation
 
 import com.jarvis.companion.model.JarvisTask
 import java.time.OffsetDateTime
+import org.json.JSONObject
 
 /** One row of the Activity timeline. Read-only; cancelling is offered only when the runtime says it can be. */
 data class TimelineRow(
@@ -98,13 +99,26 @@ object TimelinePresentation {
             title = request.ifBlank { "Request" }.take(120),
             tone = tone,
             statusLabel = TaskStates.statusLabel(state),
-            detail = summary.take(400),
+            detail = readableTaskSummary(summary).take(400),
             timeLabel = updated?.let(formatTime).orEmpty(),
             canCancel = canCancel,
             capabilityScope = (record["capability_scope"] as? String).orEmpty(),
             transport = (record["transport"] as? String).orEmpty(),
         )
     }
+}
+
+/** Display a reported result message rather than the internal JSON envelope around it. */
+internal fun readableTaskSummary(value: String): String {
+    val text = value.trim()
+    if (text == "null") return ""
+    // An API-truncated object may lack its closing brace. Detect only a leading JSON property.
+    if (!Regex("""^\{\s*["]""").containsMatchIn(text)) return text
+    val data = runCatching { JSONObject(text) }.getOrNull()
+    return listOf("summary", "result_summary", "message", "result")
+        .firstNotNullOfOrNull { key ->
+            (data?.opt(key) as? String)?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("{") }
+        } ?: "The Mac reported structured details. Check the task's execution updates."
 }
 
 /**

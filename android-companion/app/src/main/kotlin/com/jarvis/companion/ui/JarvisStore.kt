@@ -11,7 +11,9 @@ import com.jarvis.companion.presentation.ApprovalDecisionPhase
 import com.jarvis.companion.presentation.ApprovalDecisionPresentation
 import com.jarvis.companion.presentation.ApprovalDecisionStatus
 import com.jarvis.companion.presentation.GoalSubmissionPolicy
+import com.jarvis.companion.presentation.HistoryAvailability
 import com.jarvis.companion.presentation.goalFailureMessage
+import com.jarvis.companion.presentation.historyFailure
 import com.jarvis.companion.presentation.MacTransportSelection
 import com.jarvis.companion.presentation.shouldReconcileApiTask
 import com.jarvis.companion.link.LinkBackgroundSync
@@ -39,6 +41,7 @@ import com.jarvis.companion.model.BookingApprovalDetails
 import com.jarvis.companion.model.JarvisTask
 import com.jarvis.companion.model.Approval
 import com.jarvis.companion.data.JarvisApi
+import com.jarvis.companion.data.CompanionHistory
 import com.jarvis.companion.data.SecureStore
 import com.jarvis.companion.data.AndroidLocalGatewayTaskEventWssChannel
 import com.jarvis.companion.data.AndroidNsdLocalMacDiscovery
@@ -75,9 +78,11 @@ enum class Overlay { SETTINGS, HISTORY }
 /** States the Mac reports while work is still open. Used for polling and for the presence signal. */
 val ActiveStates = LinkSyncPolicy.activeStates
 private const val MAX_LOCAL_TASK_EVENT_SESSIONS = 6
-private val TERMINAL_SUPERVISOR_TASK_STATES = setOf("COMPLETED", "FAILED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE")
+private val TERMINAL_SUPERVISOR_TASK_STATES = setOf(
+    "COMPLETED", "FAILED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE", "NEEDS_REVIEW",
+)
 private val TERMINAL_TASK_EVENT_TYPES = setOf(
-    "link_task.completed", "link_task.failed", "link_task.cancelled", "link_task.approval_rejected",
+    "link_task.completed", "link_task.failed", "link_task.cancelled", "link_task.approval_rejected", "link_task.needs_review",
     "task.cancelled", "approval.expired", "approval.execution_completed", "approval.execution_failed",
 )
 
@@ -96,6 +101,7 @@ class JarvisStore(private val app: Context) {
     private val localAi = LocalAiManager.get(app)
     private val secureStore = SecureStore(app)
     private val jarvisApi = JarvisApi(app, secureStore)
+    private val companionHistory = CompanionHistory(secureStore)
     private val localMacDiscovery: LocalMacDiscoveryProvider = AndroidNsdLocalMacDiscovery(app)
     private val localTaskEventChannel = AndroidLocalGatewayTaskEventWssChannel(app, secureStore)
     private val localTaskEventLock = Any()
@@ -115,9 +121,30 @@ class JarvisStore(private val app: Context) {
 
         override fun afterProfileChange(generation: Long) {
             ui {
-                if (destroyed) return@ui
+                if (destroyed || !secureStore.isVisibleProfileGeneration(generation)) return@ui
                 lastMacApiProbeAttemptMs = 0L
                 lastMacTaskEventPollMs = 0L
+                lastSupervisorApprovalPollMs = 0L
+                lastSuccessfulSupervisorApprovalPollMs = 0L
+                approvalProfileGeneration = null
+                lastGoalPollAtMs = 0L
+                macSupervisorTasks = emptyList()
+                goals = emptyList()
+                selectedGoal = null
+                goalEvents = emptyList()
+                lastGoalEventSequenceById.clear()
+                goalsLoading = false
+                macApiSyncing = false
+                macApiLastSyncMs = 0L
+                macApiSyncError = ""
+                goalError = ""
+                goalNotice = ""
+                taskHistoryAvailability = HistoryAvailability.LOADING
+                goalHistoryAvailability = HistoryAvailability.LOADING
+                cachedSupervisorApprovalPairs = emptyList()
+                supervisorApprovals = emptyMap()
+                supervisorResolvedApprovalIds = emptySet()
+                approvals = emptyList()
                 localWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
                 lastMacApiTransport = secureStore.lastMacConnection().second
                 macApiPaired = hasMacApiPairing()
@@ -137,6 +164,12 @@ class JarvisStore(private val app: Context) {
         private set
     /** Read-only task state fetched from the paired Mac supervisor for Activity history. */
     var macSupervisorTasks by mutableStateOf<List<JarvisTask>>(emptyList())
+    internal var taskHistoryAvailability by mutableStateOf(HistoryAvailability.LOADING)
+        private set
+    internal var goalHistoryAvailability by mutableStateOf(HistoryAvailability.LOADING)
+        private set
+    private var restoredTaskHistoryGeneration: Long? = null
+    private var restoredGoalHistoryGeneration: Long? = null
     var approvals by mutableStateOf<List<ApprovalReview>>(emptyList())
     var taskArtifacts by mutableStateOf<Map<String, List<TaskArtifact>>>(emptyMap())
     var goals by mutableStateOf<List<GoalSnapshot>>(emptyList())
@@ -149,7 +182,7 @@ class JarvisStore(private val app: Context) {
     var goalOperationsInFlight by mutableStateOf<Set<String>>(emptySet())
     var pendingGoalApprovalResolutions by mutableStateOf(loadPendingGoalApprovalResolutions())
         private set
-    private var lastGoalEventSequenceById = mutableMapOf<String, Long>()
+    private val lastGoalEventSequenceById = mutableMapOf<String, Long>()
     @Volatile private var lastGoalPollAtMs = 0L
     @Volatile private var lastGoalApprovalResolveAttemptMs = 0L
     var artifactLoadingTasks by mutableStateOf<Set<String>>(emptySet())
@@ -189,6 +222,7 @@ class JarvisStore(private val app: Context) {
     @Volatile private var lastMacTaskEventPollMs = 0L
     @Volatile private var lastSupervisorApprovalPollMs = 0L
     @Volatile private var lastSuccessfulSupervisorApprovalPollMs = 0L
+    @Volatile private var approvalProfileGeneration: Long? = null
     @Volatile private var lastSupervisorDecisionPollMs = 0L
     @Volatile private var cachedSupervisorApprovalPairs = emptyList<Pair<Approval, ApprovalReview>>()
     var supervisorResolvedApprovalIds by mutableStateOf<Set<String>>(emptySet())
@@ -358,12 +392,18 @@ class JarvisStore(private val app: Context) {
 
     fun isApprovalStateFresh(): Boolean {
         val syncedAt = lastSuccessfulSupervisorApprovalPollMs
-        return syncedAt > 0L && System.currentTimeMillis() - syncedAt <= APPROVAL_STATE_STALE_AFTER_MS
+        return syncedAt > 0L && System.currentTimeMillis() - syncedAt <= APPROVAL_STATE_STALE_AFTER_MS &&
+            approvalProfileGeneration?.let(secureStore::isVisibleProfileGeneration) == true
     }
 
+    internal fun isSupervisorApprovalPending(review: ApprovalReview): Boolean =
+        isApprovalStateFresh() && cachedSupervisorApprovalPairs.any { (approval, confirmed) ->
+            approval.status == "PENDING" && confirmed.approvalId == review.approvalId &&
+                confirmed.canonicalArgumentsDigest == review.canonicalArgumentsDigest
+        } && review.approvalId !in supervisorResolvedApprovalIds && review.expiresAtUnixMs > maxOf(now, System.currentTimeMillis())
+
     fun isApprovalActionable(review: ApprovalReview): Boolean =
-        isApprovalStateFresh() && review.approvalId in cachedSupervisorApprovalPairs.map { it.first.id } &&
-            ApprovalDecisionPresentation.isActionable(
+        isSupervisorApprovalPending(review) && ApprovalDecisionPresentation.isActionable(
             expiresAtUnixMs = review.expiresAtUnixMs,
             nowUnixMs = now,
             decision = approvalDecisionStatus(review.approvalId),
@@ -380,120 +420,163 @@ class JarvisStore(private val app: Context) {
         return LinkSyncPolicy.shouldRunLinkSyncFromSnapshot(lanHealthy, snapshot)
     }
 
+    fun retryTaskHistory() {
+        lastMacApiProbeAttemptMs = 0L
+        lastSupervisorApprovalPollMs = 0L
+        refreshLocal()
+    }
+
     fun refreshLocal() = background {
         val currentWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
         val runtime = LinkService.runtime(app)
         var conversation = runtime.conversation()
-        val pairedToMac = hasMacApiPairing()
+        val profile = runCatching { secureStore.requestProfileSnapshot() }.getOrNull()
+        val pairedToMac = profile != null
         var reachableAt = macApiLastSyncMs
         var apiError = macApiSyncError
         var apiApprovalPairs = cachedSupervisorApprovalPairs
         var resolvedApprovalIdsSnapshot = supervisorResolvedApprovalIds
         var macTasksSnapshot = macSupervisorTasks
-        if (pairedToMac) {
-            // Reconcile only requests previously submitted by this phone using their original idempotency keys.
-            // A lost HTTP response therefore observes the same task rather than creating a duplicate.
-            val eventPollNow = System.currentTimeMillis()
-            val pollMacEvents = eventPollNow - lastMacTaskEventPollMs >= MAC_TASK_EVENT_POLL_INTERVAL_MS
-            if (pollMacEvents) lastMacTaskEventPollMs = eventPollNow
-            conversation.filter { row -> shouldReconcileApiTask(row, eventPollNow) }.forEach { row ->
-                val id = row["message_id"] as? String ?: return@forEach
-                runCatching { jarvisApi.getLinkTaskStatus(id) }
-                    .onSuccess { result ->
-                        if (!runtime.reconcileMissingApiTaskResult(
-                                id, result.taskId, result.state, result.summary, result.finalResultAvailable,
-                            )
-                        ) {
-                            runtime.recordLocalTaskResult(
-                                id, result.taskId, result.state, result.summary, result.finalResultAvailable,
-                            )
-                        }
-                        if (pollMacEvents && result.taskId.matches(Regex("[0-9a-f]{32}")) && result.state.uppercase() in ActiveStates) {
-                            runCatching { jarvisApi.getTaskDetail(result.taskId) }.onSuccess { detail ->
-                                detail.events.forEach { event ->
-                                    runtime.recordTaskLifecycle(id, result.taskId, event.state, event.message, "MAC", "${result.taskId}:api:${event.id}")
-                                }
-                            }.onFailure { failure ->
-                                android.util.Log.w("JarvisTasks", "event=mac_task_events_unavailable task=${result.taskId.take(8)} type=${failure.javaClass.simpleName}")
-                            }
-                        }
-                    }
-                    .onFailure { failure ->
-                        if (row["result_delivery_state"] == "PENDING") {
-                            runCatching { runtime.deferTaskResultDelivery(id) }
-                        }
-                        // Preserve an ambiguous in-flight state on transport errors; never report false failure.
-                        if (failure is ApiException && failure.statusCode == 404) {
-                            runtime.recordLocalTaskResult(id, "", "FAILED", "The Mac no longer has this task record.")
-                        } else if (failure !is ApiException || failure.statusCode != null) {
-                            apiError = "The Mac task status could not be confirmed yet."
-                        }
-                    }
+        if (profile != null) {
+            if (restoredTaskHistoryGeneration != profile.generation) {
+                restoredTaskHistoryGeneration = profile.generation
+                val cachedHistory = runCatching { companionHistory.readTaskSnapshot(profile) }.getOrNull()
+                if (cachedHistory != null) {
+                    macTasksSnapshot = cachedHistory.tasks
+                    if (reachableAt <= 0L) reachableAt = cachedHistory.savedAtMs
+                }
             }
-            val approvalPollTime = System.currentTimeMillis()
-            if (approvalPollTime - lastSupervisorApprovalPollMs >= SUPERVISOR_APPROVAL_POLL_INTERVAL_MS) {
-                lastSupervisorApprovalPollMs = approvalPollTime
-                runCatching { jarvisApi.getApprovalReviews() }
-                    .onSuccess { latest ->
-                        lastSuccessfulSupervisorApprovalPollMs = System.currentTimeMillis()
-                        val currentPending = latest.filter { (approval, _) -> approval.status == "PENDING" }
-                        val latestIds = currentPending.mapTo(mutableSetOf()) { (approval, _) -> approval.id }
-                        val resolvedNow = linkedSetOf<String>()
-                        val stillPending = mutableListOf<Pair<Approval, ApprovalReview>>()
-                        val candidates = linkedMapOf<String, ApprovalReview>()
-                        cachedSupervisorApprovalPairs.forEach { (_, review) ->
-                            candidates[review.approvalId] = review
-                        }
-                        runtime.pendingApprovals().forEach { review ->
-                            candidates.putIfAbsent(review.approvalId, review)
-                        }
-                        candidates.values.filter { it.approvalId !in latestIds }.forEach { review ->
-                            val result = runCatching { jarvisApi.getApproval(review.approvalId) }
-                            val current = result.getOrNull()
-                            when {
-                                current?.status == "PENDING" -> stillPending += current to review
-                                current == null -> {
-                                    val failure = result.exceptionOrNull()
-                                    if ((failure as? ApiException)?.statusCode == 404) resolvedNow += review.approvalId
-                                }
-                                else -> resolvedNow += review.approvalId
-                            }
-                        }
-                        resolvedApprovalIdsSnapshot = resolvedApprovalIdsSnapshot + resolvedNow
-                        apiApprovalPairs = currentPending + stillPending.filterNot { (approval, _) ->
-                            approval.id in resolvedApprovalIdsSnapshot
-                        }
-                        cachedSupervisorApprovalPairs = apiApprovalPairs
-                        if (BuildConfig.DEBUG) android.util.Log.i("JarvisApprovals", "event=supervisor_approvals_received count=${apiApprovalPairs.size} resolved=${resolvedNow.size}")
-                    }
-                    .onFailure { failure ->
-                        if (BuildConfig.DEBUG) android.util.Log.w(
-                            "JarvisApprovals",
-                            "event=supervisor_approvals_failed type=${failure.javaClass.simpleName} status=${(failure as? ApiException)?.statusCode}",
-                        )
-                        if (failure !is ApiException || failure.statusCode != null) {
-                            apiError = failure.message ?: "Pending Mac approvals could not be checked."
-                        }
-                    }
-            }
-            if (pairedToMac) retryPendingGoalApprovalResolutions()
             val probeTime = System.currentTimeMillis()
+            var historyState = taskHistoryAvailability
             if (probeTime - lastMacApiProbeAttemptMs >= MAC_API_PROBE_INTERVAL_MS) {
                 lastMacApiProbeAttemptMs = probeTime
-                ui { macApiSyncing = true }
+                val savedTasks = macTasksSnapshot
+                val inFlightState = when {
+                    historyState == HistoryAvailability.READY -> HistoryAvailability.READY
+                    savedTasks.isEmpty() && historyState == HistoryAvailability.LOADING -> HistoryAvailability.LOADING
+                    else -> HistoryAvailability.RECONNECTING
+                }
+                ui {
+                    if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
+                    macSupervisorTasks = savedTasks
+                    taskHistoryAvailability = inFlightState
+                    macApiSyncing = true
+                }
                 runCatching { jarvisApi.getTasks("all") }
                     .onSuccess { tasks ->
+                        val fetchedAt = System.currentTimeMillis()
+                        runCatching { companionHistory.saveTasks(profile, tasks, fetchedAt) }
                         macTasksSnapshot = tasks
-                        reachableAt = System.currentTimeMillis()
+                        reachableAt = fetchedAt
                         apiError = ""
+                        historyState = HistoryAvailability.READY
                     }
                     .onFailure { failure ->
-                        apiError = when (failure) {
-                            is ApiException -> failure.message ?: "The paired Mac could not be reached."
-                            else -> "The paired Mac could not be reached over USB."
-                        }
+                        val error = failure as? ApiException
+                        historyState = historyFailure(error?.statusCode, error?.transportUnavailable == true)
+                        apiError = historyState.message(macTasksSnapshot.isNotEmpty()).orEmpty()
+                        lastSuccessfulSupervisorApprovalPollMs = 0L
                     }
-                ui { macApiSyncing = false }
+                val nextTasks = macTasksSnapshot
+                val nextState = historyState
+                ui {
+                    if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
+                    macSupervisorTasks = nextTasks
+                    taskHistoryAvailability = nextState
+                    macApiSyncing = false
+                }
+            }
+            if (!secureStore.isCurrentProfileGeneration(profile.generation)) return@background
+            // Avoid one additional network timeout for each pending record when the paired route is unavailable.
+            if (historyState == HistoryAvailability.READY) {
+                // Reconcile only requests previously submitted by this phone using their original idempotency keys.
+                // A lost HTTP response therefore observes the same task rather than creating a duplicate.
+                val eventPollNow = System.currentTimeMillis()
+                val pollMacEvents = eventPollNow - lastMacTaskEventPollMs >= MAC_TASK_EVENT_POLL_INTERVAL_MS
+                if (pollMacEvents) lastMacTaskEventPollMs = eventPollNow
+                conversation.filter { row -> shouldReconcileApiTask(row, eventPollNow) }.forEach { row ->
+                    val id = row["message_id"] as? String ?: return@forEach
+                    runCatching { jarvisApi.getLinkTaskStatus(id) }
+                        .onSuccess { result ->
+                            if (result.state == "NEEDS_REVIEW" || !runtime.reconcileMissingApiTaskResult(
+                                    id, result.taskId, result.state, result.summary, result.finalResultAvailable,
+                                )
+                            ) {
+                                runtime.recordLocalTaskResult(
+                                    id, result.taskId, result.state, result.summary, result.finalResultAvailable,
+                                )
+                            }
+                            if (pollMacEvents && result.taskId.matches(Regex("[0-9a-f]{32}")) && result.state.uppercase() in ActiveStates) {
+                                runCatching { jarvisApi.getTaskDetail(result.taskId) }.onSuccess { detail ->
+                                    detail.events.forEach { event ->
+                                        runtime.recordTaskLifecycle(id, result.taskId, event.state, event.message, "MAC", "${result.taskId}:api:${event.id}")
+                                    }
+                                }.onFailure { failure ->
+                                    android.util.Log.w("JarvisTasks", "event=mac_task_events_unavailable task=${result.taskId.take(8)} type=${failure.javaClass.simpleName}")
+                                }
+                            }
+                        }
+                        .onFailure { failure ->
+                            if (row["result_delivery_state"] == "PENDING") {
+                                runCatching { runtime.deferTaskResultDelivery(id) }
+                            }
+                            // Preserve an ambiguous in-flight state on transport errors; never report false failure.
+                            if (failure is ApiException && failure.statusCode == 404) {
+                                runtime.recordLocalTaskResult(id, "", "FAILED", "The Mac no longer has this task record.")
+                            } else if (failure !is ApiException || failure.statusCode != null) {
+                                apiError = "The Mac task status could not be confirmed yet."
+                            }
+                        }
+                }
+                val approvalPollTime = System.currentTimeMillis()
+                if (approvalPollTime - lastSupervisorApprovalPollMs >= SUPERVISOR_APPROVAL_POLL_INTERVAL_MS) {
+                    lastSupervisorApprovalPollMs = approvalPollTime
+                    runCatching { jarvisApi.getApprovalReviews() }
+                        .onSuccess { latest ->
+                            approvalProfileGeneration = profile.generation
+                            lastSuccessfulSupervisorApprovalPollMs = System.currentTimeMillis()
+                            val currentPending = latest.filter { (approval, _) -> approval.status == "PENDING" }
+                            val latestIds = currentPending.mapTo(mutableSetOf()) { (approval, _) -> approval.id }
+                            val resolvedNow = linkedSetOf<String>()
+                            val stillPending = mutableListOf<Pair<Approval, ApprovalReview>>()
+                            val candidates = linkedMapOf<String, ApprovalReview>()
+                            cachedSupervisorApprovalPairs.forEach { (_, review) ->
+                                candidates[review.approvalId] = review
+                            }
+                            runtime.pendingApprovals().forEach { review ->
+                                candidates.putIfAbsent(review.approvalId, review)
+                            }
+                            candidates.values.filter { it.approvalId !in latestIds }.forEach { review ->
+                                val result = runCatching { jarvisApi.getApproval(review.approvalId) }
+                                val current = result.getOrNull()
+                                when {
+                                    current?.status == "PENDING" -> stillPending += current to review
+                                    current == null -> {
+                                        val failure = result.exceptionOrNull()
+                                        if ((failure as? ApiException)?.statusCode == 404) resolvedNow += review.approvalId
+                                    }
+                                    else -> resolvedNow += review.approvalId
+                                }
+                            }
+                            resolvedApprovalIdsSnapshot = resolvedApprovalIdsSnapshot + resolvedNow
+                            apiApprovalPairs = currentPending + stillPending.filterNot { (approval, _) ->
+                                approval.id in resolvedApprovalIdsSnapshot
+                            }
+                            cachedSupervisorApprovalPairs = apiApprovalPairs
+                            if (BuildConfig.DEBUG) android.util.Log.i("JarvisApprovals", "event=supervisor_approvals_received count=${apiApprovalPairs.size} resolved=${resolvedNow.size}")
+                        }
+                        .onFailure { failure ->
+                            lastSuccessfulSupervisorApprovalPollMs = 0L
+                            if (BuildConfig.DEBUG) android.util.Log.w(
+                                "JarvisApprovals",
+                                "event=supervisor_approvals_failed type=${failure.javaClass.simpleName} status=${(failure as? ApiException)?.statusCode}",
+                            )
+                            if (failure !is ApiException || failure.statusCode != null) {
+                                apiError = failure.message ?: "Pending Mac approvals could not be checked."
+                            }
+                        }
+                }
+                retryPendingGoalApprovalResolutions()
             }
         }
         conversation = runtime.conversation()
@@ -537,6 +620,8 @@ class JarvisStore(private val app: Context) {
         val snapshot = TelegramSession.controller?.snapshot()
         val currentApiTransport = secureStore.lastMacConnection().second
         ui {
+            if (profile != null && !secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
+            if (profile == null && hasMacApiPairing()) return@ui
             localWifiPin = currentWifiPin
             lastMacApiTransport = currentApiTransport
             val nextEntries = mergeEntries(conversation, localHistory.all())
@@ -551,6 +636,7 @@ class JarvisStore(private val app: Context) {
             taskRegistry = taskRegistrySnapshot
             taskEventHistory = taskEventSnapshot
             macSupervisorTasks = macTasksSnapshot
+            if (profile == null) taskHistoryAvailability = HistoryAvailability.UNPAIRED
             localAiSnapshot = localAi.status()
             approvals = combinedApprovals.values.toList()
             supervisorApprovals = directApprovalMap
@@ -962,7 +1048,7 @@ class JarvisStore(private val app: Context) {
             result.onSuccess { task ->
                 runCatching {
                     val runtime = LinkService.runtime(app)
-                    if (!runtime.reconcileMissingApiTaskResult(
+                    if (task.state == "NEEDS_REVIEW" || !runtime.reconcileMissingApiTaskResult(
                             requestId, task.taskId, task.state, task.summary, task.finalResultAvailable,
                         )
                     ) {
@@ -990,23 +1076,52 @@ class JarvisStore(private val app: Context) {
         }
         val nowMs = System.currentTimeMillis()
         if (goalsLoading || (!force && nowMs - lastGoalPollAtMs < 1_500L)) return@ui
+        val afterSequence = lastGoalEventSequenceById[goalId] ?: 0L
         goalsLoading = true
+        if (goalHistoryAvailability !in setOf(HistoryAvailability.LOADING, HistoryAvailability.READY)) {
+            goalHistoryAvailability = HistoryAvailability.RECONNECTING
+        }
         lastGoalPollAtMs = nowMs
         background(lanes.sync) {
-            val result = runCatching {
-                val fresh = jarvisApi.getGoals()
+            val profile = runCatching { secureStore.requestProfileSnapshot() }.getOrNull()
+            if (profile == null) {
+                ui {
+                    goalsLoading = false
+                    goalHistoryAvailability = HistoryAvailability.AUTHENTICATION_REQUIRED
+                }
+                return@background
+            }
+            if (restoredGoalHistoryGeneration != profile.generation) {
+                restoredGoalHistoryGeneration = profile.generation
+                val saved = runCatching { companionHistory.readGoals(profile) }.getOrDefault(emptyList())
+                ui {
+                    if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
+                    goals = saved
+                    if (saved.isNotEmpty()) goalHistoryAvailability = HistoryAvailability.RECONNECTING
+                }
+            }
+            val history = runCatching { jarvisApi.getGoals() }
+            history.onSuccess { fresh ->
+                runCatching { companionHistory.saveGoals(profile, fresh) }
+                ui {
+                    if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
+                    goals = fresh
+                    goalHistoryAvailability = HistoryAvailability.READY
+                }
+            }
+            val result = history.mapCatching { fresh ->
                 val selected = goalId?.let { id ->
                     fresh.firstOrNull { it.goalId == id }?.let { jarvisApi.getGoal(id) }
                 }
                 val events = if (goalId != null && selected != null) {
-                    jarvisApi.getGoalEvents(goalId, lastGoalEventSequenceById[goalId] ?: 0L)
+                    jarvisApi.getGoalEvents(goalId, afterSequence)
                 } else emptyList()
-                Triple(fresh, selected, events)
+                selected to events
             }
             ui {
+                if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
                 goalsLoading = false
-                result.onSuccess { (fresh, selected, events) ->
-                    goals = fresh
+                result.onSuccess { (selected, events) ->
                     if (selected != null) {
                         selectedGoal = selected
                         val merged = (goalEvents.filter { it.goalId == selected.goalId } + events)
@@ -1021,7 +1136,12 @@ class JarvisStore(private val app: Context) {
                     }
                     goalError = ""
                 }.onFailure { failure ->
-                    goalError = goalFailureMessage(failure)
+                    if (history.isFailure) {
+                        val error = failure as? ApiException
+                        goalHistoryAvailability = historyFailure(error?.statusCode, error?.transportUnavailable == true)
+                    } else {
+                        goalError = goalFailureMessage(failure)
+                    }
                 }
             }
         }
@@ -1661,6 +1781,11 @@ class JarvisStore(private val app: Context) {
             return@ui
         }
         val supervisorApproval = supervisorApprovals[review.approvalId]
+        if (supervisorApproval != null && !isSupervisorApprovalPending(current)) {
+            decisionNote = "The Mac has not confirmed this approval is still pending. Refresh before sending a decision."
+            retryTaskHistory()
+            return@ui
+        }
         if (current.operation.startsWith("mcp:jarvis_mac:") && supervisorApproval == null) {
             decisionNote = "Mac approval details are still syncing. No decision was sent; refresh before retrying."
             syncNow()

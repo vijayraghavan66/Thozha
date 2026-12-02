@@ -418,7 +418,10 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
     fun getTasks(state: String): List<JarvisTask> {
         val base = requireBaseUrl()
         val query = "?state=" + URLEncoder.encode(state, "UTF-8")
-        val json = request(base, "/v1/jarvis/tasks$query", "GET", null, secureStore.token(), allowLocalWifi = true)
+        val json = request(
+            base, "/v1/jarvis/tasks$query", "GET", null, pairedToken(),
+            connectTimeoutMs = 3_000, readTimeoutMs = 8_000, allowLocalWifi = true,
+        )
         val tasks = json.requiredArrayOf("tasks").map { task ->
             val id = task.requiredString("id", "task_id")
             JarvisTask(
@@ -442,7 +445,10 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
     }
 
     fun getGoals(): List<GoalSnapshot> {
-        val json = request(requireBaseUrl(), "/v1/jarvis/goals", "GET", null, pairedToken(), allowLocalWifi = true)
+        val json = request(
+            requireBaseUrl(), "/v1/jarvis/goals", "GET", null, pairedToken(),
+            connectTimeoutMs = 3_000, readTimeoutMs = 8_000, allowLocalWifi = true,
+        )
         return GoalApiParser.parseGoalList(json)
     }
 
@@ -839,15 +845,22 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         val pairedCredentialPresent = !secureStore.token().isNullOrBlank() &&
             secureStore.deviceId().matches(Regex("[0-9a-f]{32}")) &&
             secureStore.pinnedServerIdentity() != null
+        val localUsbSelected = BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB
+        val savedBaseIsLoopback = isLoopbackHost(runCatching { URI(validatedSavedBase).host.orEmpty() }.getOrDefault(""))
+        val canUseUsb = localUsbSelected && pairedCredentialPresent
+        val savedLoopbackReachable = canUseUsb && savedBaseIsLoopback && loopbackEndpointReachable(validatedSavedBase)
         val selectedBase = selectCompanionApiBaseUrl(
             savedBaseUrl = validatedSavedBase,
-            localUsbSelected = BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB,
+            localUsbSelected = localUsbSelected,
             savedBaseIsPinnedLocalGateway = savedIsPinnedLocalGateway,
-            savedBaseIsLoopback = isLoopbackHost(runCatching { URI(validatedSavedBase).host.orEmpty() }.getOrDefault("")),
+            savedBaseIsLoopback = savedBaseIsLoopback,
             pairedCredentialPresent = pairedCredentialPresent,
-            usbReverseReachable = loopbackEndpointReachable(USB_REVERSE_API_BASE_URL),
+            usbReverseReachable = canUseUsb && !savedLoopbackReachable &&
+                (savedBaseIsLoopback || savedIsPinnedLocalGateway) &&
+                validatedSavedBase != USB_REVERSE_API_BASE_URL && loopbackEndpointReachable(USB_REVERSE_API_BASE_URL),
+            savedLoopbackReachable = savedLoopbackReachable,
         )
-        if (selectedBase == USB_REVERSE_API_BASE_URL && BuildConfig.DEBUG) {
+        if (savedLoopbackReachable || (canUseUsb && selectedBase != validatedSavedBase)) {
             Log.i("JarvisWifi", "event=api_transport_selected route=usb mode=local_usb")
         }
         return selectedBase
@@ -957,13 +970,16 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                 pinnedHttpsEndpointAvailable = wifiEndpoint != null,
             )
         ) {
-            throw ApiException("The pinned Mac HTTPS gateway is unavailable. Refusing an unpinned localhost request.")
+            throw ApiException(
+                "The paired Mac route is unavailable.",
+                transportUnavailable = true,
+            )
         }
         val parsedBase = runCatching { URI(base) }.getOrNull()
         if (parsedBase != null && wifiPin != null && parsedBase.host.equals(wifiPin.hostname, ignoreCase = true) &&
             wifiEndpoint == null
         ) {
-            throw ApiException("The signed local Mac address is unavailable. Scan a fresh QR while both devices are on the same Wi-Fi.")
+            throw ApiException("The signed local Mac address is unavailable.", transportUnavailable = true)
         }
         if (traceId != null) {
             PerformanceTrace.mark(
@@ -1084,7 +1100,13 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
                 val failureStage = classifyGatewayFailure(chain)
                 Log.w("JarvisWifi", "request_failed route=signed_private_ip phase=$wifiPhase failure_stage=$failureStage causes=$causes")
             }
-            throw ApiException(e.message ?: "Could not reach Jarvis on the private network")
+            val networkFailure = generateSequence(e as Throwable?) { it.cause }.take(5).any {
+                it is java.io.IOException && it !is javax.net.ssl.SSLException
+            }
+            throw ApiException(
+                e.message ?: "Could not reach Jarvis on the private network",
+                transportUnavailable = networkFailure,
+            )
         } finally {
             connection.disconnect()
         }

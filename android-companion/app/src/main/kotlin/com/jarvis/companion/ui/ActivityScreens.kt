@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import com.jarvis.companion.presentation.TaskTone
+import com.jarvis.companion.presentation.HistoryAvailability
 import com.jarvis.companion.presentation.supervisorTaskSnapshotRecords
 import com.jarvis.companion.presentation.TaskProgressEvent
 import com.jarvis.companion.presentation.TaskProgressPresentation
@@ -82,7 +83,12 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
                 if (existing != null) putAll(existing)
                 put("message_id", requestId)
                 if (existing == null) put("text", if (task["execution_target"] == "PHONE") "On-device task" else "Request")
-                put("state", task["status"] as? String ?: existing?.get("state") ?: "UNKNOWN")
+                val reported = existing?.get("state") as? String
+                put(
+                    "state",
+                    reported?.takeIf(LinkSyncPolicy::isTerminalDeliveryState)
+                        ?: task["status"] as? String ?: reported ?: "UNKNOWN",
+                )
                 put("summary", task["summary"] as? String ?: existing?.get("summary") ?: "")
                 put("created_at_unix_ms", task["created_at_unix_ms"] ?: existing?.get("created_at_unix_ms") ?: 0L)
                 put("updated_at_unix_ms", task["updated_at_unix_ms"] ?: existing?.get("updated_at_unix_ms") ?: 0L)
@@ -96,9 +102,11 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
         merged.addAll(supervisorTaskSnapshotRecords(store.macSupervisorTasks, representedSupervisorIds))
         TimelinePresentation.sections(orderActivityRecordsNewestFirst(merged)) { clockTime(it) }
     }
+    val connection = if (store.macApiPaired) store.taskHistoryAvailability else HistoryAvailability.UNPAIRED
+    val syncMessage = connection.message(sections.isNotEmpty())
     Column(Modifier.fillMaxSize()) {
         if (showHeader) ScreenHeader("Activity", "Tasks as the Mac has reported them. Unconfirmed requests stay marked as such.")
-        if (sections.isEmpty()) {
+        if (sections.isEmpty() && connection == HistoryAvailability.READY) {
             EmptyNote("No tasks yet", "Requests you send and the Mac's real results appear here, with the state the Mac reports.")
         } else {
             LazyColumn(
@@ -106,6 +114,18 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = JarvisSpace.Page, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (syncMessage != null) {
+                    item(key = "task-history-connection") {
+                        SurfaceCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BasicText(syncMessage, style = JarvisType.Caption.copy(color = JarvisColor.TextMuted))
+                                if (connection in setOf(HistoryAvailability.OFFLINE, HistoryAvailability.SERVER_ERROR)) {
+                                    TextAction("Retry", filled = false, onClick = store::retryTaskHistory)
+                                }
+                            }
+                        }
+                    }
+                }
                 sections.forEach { section ->
                     item(key = "header-${section.title}") {
                         Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) { SectionLabel(section.title) }
@@ -305,13 +325,15 @@ fun ApprovalsScreen(store: JarvisStore, showHeader: Boolean = true) {
 
 @Composable
 private fun ApprovalList(store: JarvisStore, showHeader: Boolean, onSelect: (ApprovalReview) -> Unit) {
+    val fresh = store.isApprovalStateFresh()
     Column(Modifier.fillMaxSize()) {
         if (showHeader) ScreenHeader("Approvals", "Exact operations the Mac is waiting on. Nothing runs until you approve it once.")
         if (store.approvals.isEmpty() && store.approvalDecisions.isEmpty()) {
-            EmptyNote(
-                "Nothing waiting",
-                "When the Mac needs your approval for an exact operation, it appears here until you decide or it expires.",
-            )
+            if (fresh) {
+                EmptyNote("Nothing waiting", "Requests for approval appear here until you decide or they expire.")
+            } else {
+                EmptyNote("Approval status unavailable", "Check the connection to confirm pending approvals on the Mac.")
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -319,7 +341,9 @@ private fun ApprovalList(store: JarvisStore, showHeader: Boolean, onSelect: (App
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Keep the current approval ahead of historical decisions so stale history cannot bury it.
-                if (store.approvals.isNotEmpty()) item(key = "pending-approvals-heading") { SectionLabel("Waiting for you") }
+                if (store.approvals.isNotEmpty()) item(key = "pending-approvals-heading") {
+                    SectionLabel(if (fresh) "Waiting for you" else "Pending status unconfirmed")
+                }
                 items(store.approvals, key = { it.approvalId }) { review ->
                     SurfaceCard(onClick = { onSelect(review) }) {
                         Column {
@@ -383,6 +407,8 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
     val expired = review.expiresAtUnixMs <= store.now
     val approvalActionable = store.isApprovalActionable(review)
     val decisionStatus = store.approvalDecisionStatus(review.approvalId)
+    val canRetryDecision = decisionStatus?.phase == com.jarvis.companion.presentation.ApprovalDecisionPhase.DELIVERY_FAILED &&
+        store.isSupervisorApprovalPending(review)
     val decisionBlocksTap = ApprovalDecisionPresentation.blocksAnotherTap(decisionStatus)
     val goalAction = store.goalActionForApproval(review.approvalId)
     val bookingDetails = store.bookingDetailsForApproval(review.approvalId)
@@ -431,7 +457,7 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
         if (expired) {
             BasicText("This approval expired. The Mac will not run it.", style = JarvisType.Section.copy(color = JarvisColor.Failed))
             Spacer(Modifier.height(16.dp))
-        } else if (!approvalActionable) {
+        } else if (!approvalActionable && !canRetryDecision) {
             BasicText(
                 if (!store.isApprovalStateFresh()) "The Supervisor status is stale. Refreshing is required before any decision can be sent."
                 else "The Supervisor no longer reports this operation as pending. No decision can be sent.",

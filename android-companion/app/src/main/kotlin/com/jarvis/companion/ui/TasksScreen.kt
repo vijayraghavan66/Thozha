@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.Alignment
@@ -26,7 +26,7 @@ private enum class TaskPanel(val label: String) { ACTIVITY("Activity"), GOALS("G
 
 @Composable
 fun TasksScreen(store: JarvisStore) {
-    var panel by remember { mutableStateOf(TaskPanel.ACTIVITY) }
+    var panel by rememberSaveable { mutableStateOf(TaskPanel.ACTIVITY) }
     val reduced = LocalReducedMotion.current
     val actionableApprovals = store.approvals.count(store::isApprovalActionable)
     Column(Modifier.fillMaxSize()) {

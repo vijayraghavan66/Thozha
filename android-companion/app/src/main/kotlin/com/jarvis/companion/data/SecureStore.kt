@@ -70,6 +70,38 @@ class SecureStore(context: Context) {
         prefs.getLong(KEY_PROFILE_GENERATION, 0L) == generation
     }
 
+    /** Let Compose discard stale projections without waiting behind a network connection attempt. */
+    internal fun isVisibleProfileGeneration(generation: Long): Boolean =
+        prefs.getLong(KEY_PROFILE_GENERATION, 0L) == generation
+
+    internal enum class HistoryKind(val key: String) { TASKS("tasks"), GOALS("goals") }
+
+    /** One encrypted snapshot per history kind. Profile activation never exposes another Mac's history. */
+    internal fun readHistory(profile: RequestProfileSnapshot, kind: HistoryKind): String? =
+        withCurrentRequestProfile(profile) {
+            val binding = historyBinding(profile, kind) ?: return@withCurrentRequestProfile null
+            val record = prefs.getString("history_v1_${kind.key}", null)
+                ?.takeIf { it.length <= MAX_HISTORY_BYTES * 2 }
+                ?.split('.', limit = 2)
+                ?: return@withCurrentRequestProfile null
+            if (record.size != 2) return@withCurrentRequestProfile null
+            runCatching { decrypt(decode(record[0]), decode(record[1]), binding) }.getOrNull()
+        }
+
+    internal fun writeHistory(profile: RequestProfileSnapshot, kind: HistoryKind, value: String) {
+        withCurrentRequestProfile(profile) {
+            val binding = historyBinding(profile, kind) ?: return@withCurrentRequestProfile
+            if (value.toByteArray(Charsets.UTF_8).size > MAX_HISTORY_BYTES) return@withCurrentRequestProfile
+            val (iv, ciphertext) = encrypt(value, binding)
+            prefs.edit().putString("history_v1_${kind.key}", "${encode(iv)}.${encode(ciphertext)}").apply()
+        }
+    }
+
+    private fun historyBinding(profile: RequestProfileSnapshot, kind: HistoryKind): ByteArray? =
+        profile.serverFingerprint?.let {
+            "thozha.history.v1:${kind.key}:$it:${profile.deviceId}".toByteArray(Charsets.UTF_8)
+        }
+
     internal class StaleRequestProfileException : SecurityException("The active Mac profile changed before request start.")
 
     private fun requestProfileSnapshotLocked(): RequestProfileSnapshot? {
@@ -456,6 +488,7 @@ class SecureStore(context: Context) {
         val edit = prefs.edit()
             .remove(KEY_DEVICE_ID).remove(KEY_TOKEN_IV).remove(KEY_TOKEN_CIPHER)
             .putString(KEY_SERVER_PROFILES, ServerProfileRecords.encode(profiles))
+        HistoryKind.entries.forEach { edit.remove("history_v1_${it.key}") }
         bumpProfileGeneration(edit)
         edit.apply()
         notifyAfterProfileChange()
@@ -545,15 +578,17 @@ class SecureStore(context: Context) {
         return encode(signature.sign())
     }
 
-    private fun encrypt(value: String): Pair<ByteArray, ByteArray> {
+    private fun encrypt(value: String, aad: ByteArray? = null): Pair<ByteArray, ByteArray> {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
+        aad?.let(cipher::updateAAD)
         return cipher.iv to cipher.doFinal(value.toByteArray(Charsets.UTF_8))
     }
 
-    private fun decrypt(iv: ByteArray, ciphertext: ByteArray): String {
+    private fun decrypt(iv: ByteArray, ciphertext: ByteArray, aad: ByteArray? = null): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, iv))
+        aad?.let(cipher::updateAAD)
         return cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
     }
 
@@ -638,6 +673,7 @@ class SecureStore(context: Context) {
         private val PROFILE_CHANGE_OBSERVERS = java.util.concurrent.CopyOnWriteArrayList<ProfileChangeObserver>()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val ENCRYPTION_ALIAS = "jarvis_companion_token_aes_v1"
+        private const val MAX_HISTORY_BYTES = 192 * 1024
         private const val SIGNING_ALIAS = "jarvis_companion_device_signing_v1"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_DEVICE_ID = "device_id"

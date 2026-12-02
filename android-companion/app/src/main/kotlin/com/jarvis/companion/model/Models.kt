@@ -85,4 +85,8 @@ sealed interface PairingStatus {
 
 data class PairedDevice(val deviceId: String, val accessToken: String, val expiresAt: String)
 
-class ApiException(message: String, val statusCode: Int? = null) : Exception(message)
+class ApiException(
+    message: String,
+    val statusCode: Int? = null,
+    val transportUnavailable: Boolean = false,
+) : Exception(message)

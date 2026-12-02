@@ -30,7 +30,7 @@ data class LocalGatewayEndpoint(
 /** Mac API endpoint exposed only through the explicitly selected USB reverse development transport. */
 internal const val USB_REVERSE_API_BASE_URL = "http://127.0.0.1:8000"
 
-/** Selects USB only for the saved pinned gateway identity and a reachable reverse port. */
+/** Prefer the paired loopback URL over a conventional alternate reverse port. */
 internal fun selectCompanionApiBaseUrl(
     savedBaseUrl: String,
     localUsbSelected: Boolean,
@@ -38,9 +38,16 @@ internal fun selectCompanionApiBaseUrl(
     savedBaseIsLoopback: Boolean,
     pairedCredentialPresent: Boolean,
     usbReverseReachable: Boolean,
-): String = if (
-    localUsbSelected && (savedBaseIsPinnedLocalGateway || savedBaseIsLoopback) && pairedCredentialPresent && usbReverseReachable
-) USB_REVERSE_API_BASE_URL else savedBaseUrl
+    savedLoopbackReachable: Boolean = false,
+): String {
+    if (!localUsbSelected || !pairedCredentialPresent) return savedBaseUrl
+    if (savedBaseIsLoopback && savedLoopbackReachable) return savedBaseUrl
+    return if ((savedBaseIsPinnedLocalGateway || savedBaseIsLoopback) && usbReverseReachable) {
+        USB_REVERSE_API_BASE_URL
+    } else {
+        savedBaseUrl
+    }
+}
 
 internal fun isAllowedPrivateGatewayAddress(address: InetAddress): Boolean {
     if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress || address.isMulticastAddress) return false

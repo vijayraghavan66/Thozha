@@ -80,6 +80,9 @@ fun SettingsScreen(
         if (uri != null) store.importLocalModel(uri, modelTermsAccepted)
     }
     val telegram = store.telegram
+    val latestSyncMs = maxOf(store.lastSyncMs, store.macApiLastSyncMs)
+    val syncRunning = store.syncing || store.macApiSyncing
+    val syncError = if (store.macApiPaired) store.macApiSyncError.ifBlank { store.lastSyncError } else store.lastSyncError
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(JarvisIcons.Back, "Close settings", onClick = onClose)
@@ -97,20 +100,21 @@ fun SettingsScreen(
                         "Route" to ConnectionRoutePresentation.label(store.lastMacApiTransport, modeLabel(settings.mode)),
                         "Relay" to settings.relayUrl,
                         "Telegram" to telegramConnectionLabel(telegram?.connection),
-                        "Last sync" to if (store.lastSyncMs > 0L) "${clockTime(store.lastSyncMs)} (${ageLabel(store.now - store.lastSyncMs)})" else "Not yet",
+                        "Last sync" to if (latestSyncMs > 0L) "${clockTime(latestSyncMs)} (${ageLabel(store.now - latestSyncMs)})" else "Not yet",
                         "Sync result" to when {
-                            store.lastSyncMs <= 0L -> "No sync has run yet"
-                            store.lastSyncError.isBlank() -> "No error reported"
-                            else -> store.lastSyncError
+                            syncRunning -> "Waiting for a real response"
+                            syncError.isNotBlank() -> syncError
+                            latestSyncMs <= 0L -> "No successful sync has been observed yet"
+                            else -> "Last sync completed"
                         },
                     ),
                 )
             }
             item {
                 TextAction(
-                    label = if (store.syncing) "Syncing with the Mac…" else "Sync now",
+                    label = if (syncRunning) "Syncing with the Mac…" else "Sync now",
                     filled = false,
-                    enabled = !store.syncing,
+                    enabled = !syncRunning,
                     modifier = Modifier.fillMaxWidth(),
                 ) { store.syncNow(forcePermanentTelegramRetry = true) }
             }

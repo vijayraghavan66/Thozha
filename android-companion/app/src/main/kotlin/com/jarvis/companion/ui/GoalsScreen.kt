@@ -44,6 +44,8 @@ import com.jarvis.companion.model.GoalProgressEvent
 import com.jarvis.companion.model.GoalSnapshot
 import com.jarvis.companion.model.TaskArtifact
 import com.jarvis.companion.presentation.TaskTone
+import com.jarvis.companion.presentation.HistoryAvailability
+import com.jarvis.companion.presentation.readableTaskSummary
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -164,21 +166,29 @@ private fun GoalListScreen(
                     }
                 }
             }
+            store.goalHistoryAvailability.message(store.goals.isNotEmpty())?.let { message ->
+                item(key = "goal-history-connection") {
+                    val canRetry = store.goalHistoryAvailability in setOf(HistoryAvailability.OFFLINE, HistoryAvailability.SERVER_ERROR)
+                    GoalMessage(message, TaskTone.WAITING, actionLabel = if (canRetry) "Retry" else null) {
+                        store.refreshGoals(force = true)
+                    }
+                }
+            }
             if (store.goalError.isNotBlank()) {
                 item { GoalMessage(store.goalError, tone = TaskTone.FAILED, actionLabel = "Retry") { store.refreshGoals(force = true) } }
             } else if (store.goalNotice.isNotBlank()) {
                 item { GoalMessage(store.goalNotice, tone = TaskTone.RUNNING) }
             }
-            if (store.goals.isEmpty()) {
+            if (store.goals.isEmpty() && store.goalHistoryAvailability == HistoryAvailability.READY) {
                 item {
                     SurfaceCard {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            BasicText(if (store.goalsLoading) "Loading saved goals…" else "No goals yet", style = JarvisType.Section.copy(color = JarvisColor.Text))
+                            BasicText("No goals yet", style = JarvisType.Section.copy(color = JarvisColor.Text))
                             BasicText("Your Mac will keep the authoritative goal history.", style = JarvisType.Caption.copy(color = JarvisColor.TextMuted))
                         }
                     }
                 }
-            } else {
+            } else if (store.goals.isNotEmpty()) {
                 item { SectionLabel("Saved goals") }
                 items(store.goals, key = { it.goalId }) { goal ->
                     SurfaceCard(onClick = { onOpenGoal(goal) }) {
@@ -218,6 +228,8 @@ private fun GoalDetailScreen(
         if (destination != null && artifact != null) store.saveTaskArtifact(artifact, destination)
     }
     val status = goal.status.uppercase()
+    val verifiedCurrent = store.goalHistoryAvailability == HistoryAvailability.READY
+    val missingEvidence = goal.lastErrorCode in setOf("SUPERVISOR_TOOL_EVIDENCE_MISSING", "LINK_TASK_NEEDS_REVIEW")
     val canCancel = status in setOf("ACTIVE", "WAITING_UNTIL", "WAITING_APPROVAL", "NEEDS_USER")
     val canResume = status in setOf("NEEDS_USER", "NEEDS_REVIEW")
     Column(Modifier.fillMaxSize().padding(horizontal = JarvisSpace.Page)) {
@@ -238,21 +250,28 @@ private fun GoalDetailScreen(
                     goal.nextWakeAt?.let { GoalDetailField("Next check", formatGoalTime(it)) }
                     GoalDetailField("Progress checkpoint", "${goal.checkpointVersion} · step ${goal.stepIndex + 1}")
                     GoalDetailField("Retry budget", "${goal.attemptsRemaining} remaining · ${goal.attemptsUsed} used")
-                    goal.lastErrorCode?.let { GoalDetailField("Last error", it) }
-                    val finalText = goal.resultText?.takeIf { it.isNotBlank() } ?: goal.resultSummary
-                    if (!finalText.isNullOrBlank()) GoalDetailField("Final result", finalText)
+                    if (missingEvidence) {
+                        GoalDetailField("Verification", "Some requested actions lack verified execution evidence.")
+                    } else {
+                        goal.lastErrorCode?.let { GoalDetailField("Last error", it) }
+                    }
+                    val finalText = readableTaskSummary(goal.resultText?.takeIf { it.isNotBlank() } ?: goal.resultSummary.orEmpty())
+                    if (finalText.isNotBlank()) {
+                        val label = if (canCancel) "Latest update" else if (status == "NEEDS_REVIEW") "Partial result" else "Final result"
+                        GoalDetailField(label, finalText)
+                    }
                     if (status == "WAITING_APPROVAL") {
                         BasicText("This goal needs a decision before its next authorized action.", style = JarvisType.Caption.copy(color = JarvisColor.Waiting))
                         TextAction("Review approvals", filled = true, modifier = Modifier.fillMaxWidth(), onClick = onReviewApprovals)
                     }
-                    if (status == "NEEDS_REVIEW") {
+                    if (status == "NEEDS_REVIEW" && !missingEvidence) {
                         BasicText("The previous action may have reached its provider. Check its state before resuming.", style = JarvisType.Caption.copy(color = JarvisColor.Waiting))
                     }
                     if (canResume) {
                         TextAction(
                             if (status == "NEEDS_REVIEW") "I checked the state — resume" else "Resume goal",
                             filled = true,
-                            enabled = goal.goalId !in store.goalOperationsInFlight,
+                            enabled = verifiedCurrent && goal.goalId !in store.goalOperationsInFlight,
                             modifier = Modifier.fillMaxWidth(),
                         ) { store.resumeGoal(goal.goalId, confirmedState = status == "NEEDS_REVIEW") }
                     }
@@ -268,7 +287,7 @@ private fun GoalDetailScreen(
                                     TextAction(
                                         "Confirm cancellation",
                                         filled = true,
-                                        enabled = goal.goalId !in store.goalOperationsInFlight,
+                                        enabled = verifiedCurrent && goal.goalId !in store.goalOperationsInFlight,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         confirmCancel = false
@@ -278,12 +297,15 @@ private fun GoalDetailScreen(
                                 }
                             }
                         } else {
-                            TextAction("Cancel goal", filled = false, enabled = goal.goalId !in store.goalOperationsInFlight, modifier = Modifier.fillMaxWidth()) {
+                            TextAction("Cancel goal", filled = false, enabled = verifiedCurrent && goal.goalId !in store.goalOperationsInFlight, modifier = Modifier.fillMaxWidth()) {
                                 confirmCancel = true
                             }
                         }
                     }
                 }
+            }
+            store.goalHistoryAvailability.message(hasSavedEntries = true)?.let { message ->
+                GoalMessage(message, TaskTone.WAITING, actionLabel = "Retry") { store.refreshGoals(goal.goalId, force = true) }
             }
             if (store.goalError.isNotBlank()) GoalMessage(store.goalError, TaskTone.FAILED) { store.refreshGoals(goal.goalId, force = true) }
             if (store.goalNotice.isNotBlank()) GoalMessage(store.goalNotice, TaskTone.RUNNING)
@@ -315,7 +337,11 @@ private fun GoalDetailScreen(
             if (events.isEmpty()) {
                 SurfaceCard {
                     BasicText(
-                        if (store.goalsLoading) "Checking the Mac for progress…" else "No progress events have arrived yet.",
+                        when {
+                            store.goalsLoading -> "Checking the Mac for progress…"
+                            !verifiedCurrent -> "Progress is unavailable until the Mac reconnects."
+                            else -> "No progress events have arrived yet."
+                        },
                         style = JarvisType.Caption.copy(color = JarvisColor.TextMuted),
                     )
                 }

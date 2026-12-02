@@ -571,6 +571,7 @@ internal fun parseTaskEvent(frame: JSONObject, idempotencyKey: String): TaskEven
         "link_task.approval_consumed", "approval.consumed" -> "Approval accepted; task continuation recorded"
         "link_task.approval_rejected" -> "Approval rejected; task will not run"
         "link_task.completed" -> "Task completed"
+        "link_task.needs_review" -> "Task needs review"
         "link_task.failed" -> "Task failed"
         "approval.created" -> "Approval request created"
         "approval.decision" -> payload.optString("decision").takeIf(String::isNotBlank)?.let { "Approval $it" } ?: "Approval decision recorded"
@@ -596,7 +597,7 @@ internal fun parseTaskEvent(frame: JSONObject, idempotencyKey: String): TaskEven
             toolName = tool,
             durationMs = duration.takeIf { it in 0..600_000L },
         ),
-        taskState = stateText?.take(80),
+        taskState = if (eventType == "link_task.needs_review") "NEEDS_REVIEW" else stateText?.take(80),
     )
 }
 
@@ -604,6 +605,7 @@ private val SAFE_TASK_EVENT_TYPES = setOf(
     "task.state", "task.recovered_paused", "task.cancelled", "task.explicit_resume",
     "link_task.queued", "link_task.started", "link_task.waiting_approval",
     "link_task.approval_consumed", "link_task.approval_rejected", "link_task.completed", "link_task.failed",
+    "link_task.needs_review",
     "approval.consumed", "approval.created", "approval.decision", "approval.expired",
     "approval.execution_completed", "approval.execution_failed", "approval.mac_mcp_dispatched",
     "tool.mcp_approval_dispatch_claimed", "development.tool_performance",
