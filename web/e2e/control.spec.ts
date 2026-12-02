@@ -596,16 +596,16 @@ test('uses only the nested invitation payload and reviews identity before granti
   const invitationId = 'c'.repeat(32);
   const payload = {
     protocol: 'openjarvis-pairing-v2',
-    server_url: 'https://192.0.2.10:8443',
-    gateway_address: '192.0.2.10',
+    server_url: 'https://thozha.local:8443',
+    gateway_address: '192.168.1.20',
     gateway_port: '8443',
     gateway_certificate_sha256: `sha256:${'1'.repeat(64)}`,
     server_fingerprint: `sha256:${'2'.repeat(64)}`,
-    server_public_key: 'fixture-public-key',
+    server_public_key: 'cHVibGljLWtleQ==',
     invitation_id: invitationId,
-    challenge: 'fixture-challenge',
+    challenge: '3'.repeat(64),
     expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
-    server_signature: 'fixture-signature',
+    server_signature: 'c2lnbmF0dXJl',
   };
   let invitationState = 'INVITED';
   await page.route(/\/v1\/web\/devices\/pairing-requests(?:\?[^#]*)?$/, route =>
