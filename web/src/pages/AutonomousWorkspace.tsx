@@ -22,9 +22,8 @@ import {
 } from '../api/control';
 import { approvalsKey, controlError, tasksKey } from './controlState';
 import { isTerminalTask, useTaskProgress } from './useTaskProgress';
+import { taskListState, type TaskFilter } from './taskFilterState';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
-
-type TaskFilter = 'all' | 'active' | 'completed' | 'waiting-approval' | 'failed' | 'rejected';
 
 function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
   const readiness = useQuery({
@@ -176,17 +175,7 @@ function TaskList({
 }) {
   const list = useQuery({
     queryKey: [...tasksKey, filter],
-    queryFn: ({ signal }) => {
-      const stateMap: Record<TaskFilter, 'active' | 'completed' | 'all'> = {
-        all: 'all',
-        active: 'active',
-        completed: 'completed',
-        'waiting-approval': 'active',
-        failed: 'active',
-        rejected: 'completed',
-      };
-      return api.listTasks(stateMap[filter], 100, signal);
-    },
+    queryFn: ({ signal }) => api.listTasks(taskListState(filter), 100, signal),
     enabled: connected,
   });
 
