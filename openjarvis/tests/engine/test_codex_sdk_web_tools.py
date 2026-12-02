@@ -81,16 +81,29 @@ def test_cancel_active_codex_task_stops_its_app_server_and_dev_mcp_children(monk
     assert task_id not in codex_sdk._ACTIVE_DEVELOPMENT_MCP_PROCESSES
 
 
-def test_cancel_active_codex_task_finds_task_process_after_server_registry_restart(monkeypatch):
+@pytest.mark.parametrize("server", ["jarvis_dev", "jarvis_mac"])
+def test_cancel_active_codex_task_finds_task_process_after_server_registry_restart(
+    monkeypatch, server,
+):
     task_id = "f" * 32
     task_process = 321
     captured = []
+
+    def server_command(owner_task_id):
+        return (
+            f'codex --config mcp_servers.{server}.env.JARVIS_SUPERVISOR_TASK_ID='
+            f'"{owner_task_id}" app-server'
+        )
+
+    monkeypatch.setattr(codex_sdk, "_CODEX_TASK_CANCEL_EVENTS", {})
     monkeypatch.setattr(
         codex_sdk,
         "_process_table",
         lambda: [
-            (task_process, 1, os.getuid(), f"codex --config mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_TASK_ID=\"{task_id}\" app-server"),
-            (task_process + 1, task_process, os.getuid(), "python jarvis_dev_mcp.py"),
+            (task_process, 1, os.getuid(), server_command(task_id)),
+            (task_process + 1, task_process, os.getuid(), f"python {server}_mcp.py"),
+            (task_process + 2, 1, os.getuid(), server_command("1" * 32)),
+            (task_process + 3, 1, os.getuid() + 1, server_command(task_id)),
         ],
     )
     monkeypatch.setattr(
