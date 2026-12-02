@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import sys
 from types import ModuleType, SimpleNamespace
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 
 from openjarvis.tools import task_browser as browser
@@ -51,12 +53,13 @@ def test_youtube_routes_are_bound_to_exact_owner_query_and_public_origin():
         "url": f"{base}/youtubei/v1/search",
         "method": "POST",
         "resource_type": "xhr",
-        "post_data": '{"query":"Avengers Doomsday trailer"}',
+        "post_data_buffer": b'{"query":"Avengers Doomsday trailer"}',
+        "headers": {},
     }
     assert browser._youtube_request_allowed(SimpleNamespace(**search), query)
     for change in (
-        {"post_data": '{"query":"different"}'},
-        {"post_data": "not-json"},
+        {"post_data_buffer": b'{"query":"different"}'},
+        {"post_data_buffer": b"not-json"},
         {"url": f"{base}/youtubei/v1/subscribe"},
         {"url": "https://127.0.0.1/youtubei/v1/search"},
         {"url": f"{base}/s/upload.js", "method": "PUT"},
@@ -64,6 +67,25 @@ def test_youtube_routes_are_bound_to_exact_owner_query_and_public_origin():
         assert not browser._youtube_request_allowed(
             SimpleNamespace(**{**search, **change}), query
         )
+
+
+def test_search_relay_accepts_bounded_gzip_with_exact_query():
+    query = "Avengers Doomsday trailer"
+    raw = b'{"query":"Avengers Doomsday trailer"}'
+    request = SimpleNamespace(
+        url="https://www.youtube.com/youtubei/v1/search",
+        method="POST",
+        resource_type="fetch",
+        post_data_buffer=gzip.compress(raw),
+        headers={"content-encoding": "gzip"},
+    )
+    assert browser._youtube_search_body(request, query) == raw
+    assert not browser._youtube_request_allowed(request, "a different query")
+    assert browser._youtube_request_allowed(request, query)
+    request.post_data_buffer = gzip.compress(raw + b" " * 32_768)
+    assert not browser._youtube_request_allowed(request, query)
+    request.post_data_buffer = gzip.compress(raw)[:-1]
+    assert not browser._youtube_request_allowed(request, query)
 
 
 def test_results_come_from_observed_links_and_are_scoped_and_deduplicated():
@@ -259,3 +281,116 @@ async def test_browser_cancellation_drains_owned_context_and_driver(
         if cancel_at_launch
         else ["context_closed", "browser_closed", "driver_closed"]
     )
+
+
+class _TestResponseStream(httpx.AsyncByteStream):
+    def __init__(self, body=b"response body"):
+        self.body = body
+
+    async def __aiter__(self):
+        midpoint = len(self.body) // 2
+        yield self.body[:midpoint]
+        yield self.body[midpoint:]
+
+
+@pytest.mark.asyncio
+async def test_relay_accepts_large_headers_and_excludes_credentials_and_redirects():
+    seen = []
+
+    async def transport(request):
+        seen.append(request)
+        return httpx.Response(
+            status_code=302 if len(seen) == 2 else 200,
+            headers={
+                "Location": "https://other.invalid/",
+                "Content-Security-Policy": "script-src " + "x" * 18_000,
+                "Set-Cookie": "guest=private",
+                "Content-Type": "text/html",
+            },
+            stream=_TestResponseStream(),
+        )
+
+    request = SimpleNamespace(
+        url="https://www.youtube.com/",
+        method="GET",
+        resource_type="document",
+        headers={
+            "authorization": "private",
+            "cookie": "private",
+            "accept": "text/html",
+        },
+        post_data=None,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(transport),
+        follow_redirects=False,
+    ) as client:
+        status, headers, body = await browser._youtube_response(client, request)
+        assert status == 200
+        assert body == b"response body"
+        assert len(headers["content-security-policy"]) > 16_384
+        assert "set-cookie" not in headers and "location" not in headers
+        assert (
+            "authorization" not in seen[0].headers and "cookie" not in seen[0].headers
+        )
+        with pytest.raises(browser._BrowserFailure, match="YOUTUBE_REDIRECT_BLOCKED"):
+            await browser._youtube_response(client, request)
+    assert len(seen) == 2
+    assert all(item.url.host == "www.youtube.com" for item in seen)
+
+
+@pytest.mark.asyncio
+async def test_relay_refuses_response_exceeding_budget(monkeypatch):
+    monkeypatch.setattr(browser, "_RESPONSE_BYTE_MAX", 4)
+    request = SimpleNamespace(
+        url="https://www.youtube.com/",
+        method="GET",
+        resource_type="document",
+        headers={},
+        post_data=None,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, stream=_TestResponseStream())
+        ),
+    ) as client:
+        with pytest.raises(browser._BrowserFailure, match="YOUTUBE_RESPONSE_BUDGET"):
+            await browser._youtube_response(client, request)
+
+
+def test_browser_error_diagnostics_do_not_include_upstream_text():
+    error = RuntimeError("net::ERR_FAILED secret=abc https://private.invalid/path")
+    assert browser._safe_error(error) == {
+        "error_type": "RuntimeError",
+        "browser_error": "net::ERR_FAILED",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("byte_limit", [12, 13])
+async def test_relay_applies_budget_to_decompressed_gzip(monkeypatch, byte_limit):
+    monkeypatch.setattr(browser, "_RESPONSE_BYTE_MAX", byte_limit)
+    request = SimpleNamespace(
+        url="https://www.youtube.com/",
+        method="GET",
+        resource_type="document",
+        headers={},
+        post_data=None,
+    )
+    response = httpx.Response(
+        200,
+        headers={"Content-Encoding": "gzip"},
+        stream=_TestResponseStream(gzip.compress(b"response body")),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: response)
+    ) as client:
+        if byte_limit == 12:
+            with pytest.raises(
+                browser._BrowserFailure, match="YOUTUBE_RESPONSE_BUDGET"
+            ):
+                await browser._youtube_response(client, request)
+        else:
+            status, headers, body = await browser._youtube_response(client, request)
+            assert status == 200 and body == b"response body"
+            assert "content-encoding" not in headers

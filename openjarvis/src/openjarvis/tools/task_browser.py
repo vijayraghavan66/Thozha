@@ -15,12 +15,15 @@ import os
 import re
 import socket
 import time
+import zlib
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import getproxies
+
+import httpx
 
 from openjarvis.tasks.task_workspace import TaskWorkspace
 
@@ -59,6 +62,33 @@ _TIMEOUT = 38
 _REQUEST_MAX = 180
 _CONNECTION_MAX = 24
 _BYTE_MAX = 48 * 1024 * 1024
+_RESPONSE_BYTE_MAX = 8 * 1024 * 1024
+_SCRIPT_RESPONSE_BYTE_MAX = 16 * 1024 * 1024
+_SEARCH_BODY_MAX = 32_768
+_REQUEST_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-language",
+        "content-type",
+        "origin",
+        "referer",
+        "user-agent",
+        "x-goog-visitor-id",
+        "x-youtube-client-name",
+        "x-youtube-client-version",
+    }
+)
+_RESPONSE_HEADERS = frozenset(
+    {
+        "content-security-policy",
+        "content-type",
+        "cross-origin-embedder-policy",
+        "cross-origin-opener-policy",
+        "cross-origin-resource-policy",
+        "referrer-policy",
+        "x-content-type-options",
+    }
+)
 _CHROME_FLAGS = [
     "--disable-background-networking",
     "--disable-quic",
@@ -72,7 +102,25 @@ _CHROME_FLAGS = [
 
 
 class _BrowserFailure(RuntimeError):
-    pass
+    def __init__(self, code: str, *, error_stage: str | None = None, **details):
+        super().__init__(code)
+        self.details = details
+        if error_stage is not None:
+            self.details["error_stage"] = error_stage
+
+
+def _safe_error(error: Exception) -> dict[str, str]:
+    """Do not persist upstream messages, URLs, headers or traceback text."""
+    detail = {"error_type": type(error).__name__}
+    message = str(error)
+    browser_code = re.search(r"\bnet::ERR_[A-Z0-9_]{1,60}\b", message)
+    if browser_code:
+        detail["browser_error"] = browser_code.group()
+    if "CERTIFICATE_VERIFY_FAILED" in message:
+        detail["upstream_error"] = "TLS_CERTIFICATE_VERIFICATION_FAILED"
+    elif "Header overflow" in message:
+        detail["upstream_error"] = "HTTP_HEADER_OVERFLOW"
+    return detail
 
 
 def _is_global_address(value: str) -> bool:
@@ -354,6 +402,28 @@ def _youtube_navigation_allowed(url: str, query: str) -> bool:
     return False
 
 
+def _youtube_search_body(request, query: str) -> bytes | None:
+    raw = request.post_data_buffer
+    if not raw or len(raw) > _SEARCH_BODY_MAX:
+        return None
+    try:
+        encoding = request.headers.get("content-encoding", "identity").lower()
+        if encoding == "gzip":
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = decoder.decompress(raw, _SEARCH_BODY_MAX + 1)
+            if not decoder.eof or decoder.unused_data or len(raw) > _SEARCH_BODY_MAX:
+                return None
+        elif encoding != "identity":
+            return None
+        body = json.loads(raw)
+        if isinstance(body, dict) and body.get("query") == query:
+            canonical = json.dumps(body, separators=(",", ":")).encode()
+            return canonical if len(canonical) <= _SEARCH_BODY_MAX else None
+    except (ValueError, RecursionError, zlib.error):
+        pass
+    return None
+
+
 def _youtube_request_allowed(request, query: str) -> bool:
     try:
         parsed = urlsplit(request.url)
@@ -368,13 +438,11 @@ def _youtube_request_allowed(request, query: str) -> bool:
                 request.url, query
             )
         if request.method == "POST":
-            if parsed.path != "/youtubei/v1/search":
-                return False
-            raw_body = request.post_data
-            if not raw_body or len(raw_body) > 32_768:
-                return False
-            body = json.loads(raw_body)
-            return isinstance(body, dict) and body.get("query") == query
+            return (
+                parsed.path == "/youtubei/v1/search"
+                and request.resource_type in {"xhr", "fetch"}
+                and _youtube_search_body(request, query) is not None
+            )
         return (
             request.method == "GET"
             and request.resource_type in {"stylesheet", "script"}
@@ -410,8 +478,68 @@ def _youtube_results(rows: list, *, limit: int = 8) -> list[dict[str, str]]:
     return results
 
 
-async def _search(context, page, query: str) -> dict[str, Any]:
+async def _youtube_response(
+    client: httpx.AsyncClient, request, query: str = ""
+) -> tuple[int, dict[str, str], bytes]:
+    # Playwright Route.fetch uses Node's smaller HTTP response header limit.
+    # An ordinary YouTube homepage can exceed it with CSP and other headers.
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() in _REQUEST_HEADERS and len(value) <= 2048
+    }
+    headers["accept-encoding"] = "gzip"
+    content = None
+    if request.method == "POST":
+        content = _youtube_search_body(request, query)
+        if content is None:
+            raise _BrowserFailure("YOUTUBE_SEARCH_REQUEST_REJECTED")
+        headers["content-type"] = "application/json"
+    async with client.stream(
+        request.method,
+        request.url,
+        headers=headers,
+        content=content,
+    ) as response:
+        if 300 <= response.status_code < 400:
+            raise _BrowserFailure(
+                "YOUTUBE_REDIRECT_BLOCKED", upstream_status=response.status_code
+            )
+        encoding = response.headers.get("content-encoding", "identity").lower()
+        if encoding not in {"identity", "gzip"}:
+            raise _BrowserFailure("YOUTUBE_RESPONSE_ENCODING_UNSUPPORTED")
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+        byte_limit = (
+            _SCRIPT_RESPONSE_BYTE_MAX
+            if request.resource_type == "script"
+            and content_type in {"application/javascript", "text/javascript"}
+            else _RESPONSE_BYTE_MAX
+        )
+        decoder = (
+            zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+        )
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            if decoder is not None:
+                chunk = decoder.decompress(chunk, byte_limit - len(body) + 1)
+            if len(body) + len(chunk) > byte_limit:
+                raise _BrowserFailure("YOUTUBE_RESPONSE_BUDGET_EXCEEDED")
+            body.extend(chunk)
+        if decoder is not None and (not decoder.eof or decoder.unused_data):
+            raise _BrowserFailure("YOUTUBE_RESPONSE_ENCODING_INVALID")
+        forwarded = {
+            key: value
+            for key, value in response.headers.items()
+            if key in _RESPONSE_HEADERS and len(value) <= 32768
+        }
+        return response.status_code, forwarded, bytes(body)
+
+
+async def _search(
+    context, page, query: str, client: httpx.AsyncClient
+) -> dict[str, Any]:
     request_count = 0
+    navigation_failures: dict[str, _BrowserFailure] = {}
 
     async def youtube_handler(route):
         nonlocal request_count
@@ -421,48 +549,84 @@ async def _search(context, page, query: str) -> dict[str, Any]:
         ):
             await route.abort()
             return
-        # Continue would allow Chromium to redirect a request without passing
-        # through the routing callback again. Fetch with redirects disabled.
-        response = None
+        request = route.request
         try:
-            response = await route.fetch(max_redirects=0, timeout=7500)
-            if 300 <= response.status < 400:
-                await route.abort()
-            else:
-                await route.fulfill(response=response)
-        except Exception:
+            status, headers, body = await _youtube_response(client, request, query)
+            await route.fulfill(status=status, headers=headers, body=body)
+        except Exception as error:
+            if request.resource_type == "document":
+                details = _safe_error(error)
+                if isinstance(error, _BrowserFailure):
+                    details.update(error.details)
+                stage = (
+                    "youtube_home_navigation"
+                    if request.url == _YOUTUBE_ORIGIN + "/"
+                    else "youtube_results_navigation"
+                )
+                code = (
+                    str(error)
+                    if isinstance(error, _BrowserFailure)
+                    else ("YOUTUBE_UPSTREAM_REQUEST_FAILED")
+                )
+                navigation_failures[stage] = _BrowserFailure(
+                    code, error_stage=stage, **details
+                )
             await route.abort()
-        finally:
-            if response is not None:
-                await response.dispose()
 
     await context.route("**/*", youtube_handler)
 
-    response = await page.goto(
-        _YOUTUBE_ORIGIN + "/", wait_until="domcontentloaded", timeout=12_000
-    )
+    try:
+        response = await page.goto(
+            _YOUTUBE_ORIGIN + "/", wait_until="commit", timeout=12_000
+        )
+    except Exception as error:
+        raise navigation_failures.get("youtube_home_navigation") or _BrowserFailure(
+            "YOUTUBE_HOME_NAVIGATION_FAILED",
+            error_stage="youtube_home_navigation",
+            **_safe_error(error),
+        ) from None
     if response is None or response.status != 200 or page.url != _YOUTUBE_ORIGIN + "/":
-        raise _BrowserFailure("YOUTUBE_HOME_NOT_VERIFIED")
+        raise _BrowserFailure(
+            "YOUTUBE_HOME_NOT_VERIFIED",
+            error_stage="youtube_home_navigation",
+            upstream_status=response.status if response is not None else None,
+        )
     field = page.locator("input[name=search_query]")
     try:
-        await field.wait_for(state="visible", timeout=7500)
-    except Exception:
-        raise _BrowserFailure("YOUTUBE_SEARCH_FIELD_NOT_FOUND") from None
+        await field.wait_for(state="visible", timeout=15_000)
+    except Exception as error:
+        raise _BrowserFailure(
+            "YOUTUBE_SEARCH_FIELD_NOT_FOUND",
+            error_stage="youtube_search_field",
+            **_safe_error(error),
+        ) from None
     await field.fill(query, timeout=4000)
     if await field.input_value(timeout=2500) != query:
         raise _BrowserFailure("YOUTUBE_QUERY_INPUT_MISMATCH")
     await field.press("Enter", timeout=5000)
-    await page.wait_for_url(
-        lambda url: (
-            _youtube_navigation_allowed(url, query) and urlsplit(url).path == "/results"
-        ),
-        timeout=9500,
-    )
+    try:
+        await page.wait_for_url(
+            lambda url: (
+                _youtube_navigation_allowed(url, query)
+                and urlsplit(url).path == "/results"
+            ),
+            timeout=9500,
+        )
+    except Exception as error:
+        raise navigation_failures.get("youtube_results_navigation") or _BrowserFailure(
+            "YOUTUBE_RESULTS_NAVIGATION_FAILED",
+            error_stage="youtube_results_navigation",
+            **_safe_error(error),
+        ) from None
     videos = page.locator("ytd-video-renderer a#video-title[href^='/watch?']")
     try:
         await videos.first.wait_for(state="visible", timeout=8000)
-    except Exception:
-        raise _BrowserFailure("YOUTUBE_RESULTS_NOT_OBSERVED") from None
+    except Exception as error:
+        raise _BrowserFailure(
+            "YOUTUBE_RESULTS_NOT_OBSERVED",
+            error_stage="youtube_results_observation",
+            **_safe_error(error),
+        ) from None
     observed = await videos.evaluate_all(
         """nodes => nodes.slice(0, 32).filter(node => node.getClientRects().length)
           .map(node => ({href: node.getAttribute('href'), title: node.innerText}))"""
@@ -482,7 +646,7 @@ async def _search(context, page, query: str) -> dict[str, Any]:
 async def _run(
     task_id: str,
     operation: str,
-    workflow: Callable[[Any, Any], Awaitable[dict]],
+    workflow: Callable[..., Awaitable[dict]],
     cancelled: Callable[[], bool] | None,
     *,
     public: bool = False,
@@ -490,19 +654,36 @@ async def _run(
     workspace = TaskWorkspace(task_id)
     started = time.monotonic()
     cleanup_verified = True
+    stage = "browser_preflight"
 
     async def execute() -> dict:
-        nonlocal cleanup_verified
+        nonlocal cleanup_verified, stage
         try:
             from playwright.async_api import async_playwright
         except ImportError:
             raise _BrowserFailure("BROWSER_DEPENDENCY_MISSING") from None
         addresses = await asyncio.wait_for(_public_addresses(), 5) if public else []
         upstream_proxy = _configured_proxy() if public else None
-        async with _egress_proxy(addresses, upstream_proxy) as proxy:
+        async with AsyncExitStack() as resources:
+            deny_proxy = await resources.enter_async_context(_egress_proxy([]))
+            public_client = None
+            if public:
+                proxy = await resources.enter_async_context(
+                    _egress_proxy(addresses, upstream_proxy)
+                )
+                public_client = await resources.enter_async_context(
+                    httpx.AsyncClient(
+                        proxy=proxy,
+                        timeout=httpx.Timeout(8.0),
+                        follow_redirects=False,
+                        trust_env=False,
+                        limits=httpx.Limits(max_connections=8),
+                    )
+                )
             # Playwright uses a disposable process profile and pipe transport.
             # Neither a persistent context nor a listening debugger is created.
             cleanup_verified = False
+            stage = "chrome_launch"
             async with async_playwright() as playwright:
                 browser = None
                 context = None
@@ -512,26 +693,37 @@ async def _run(
                         headless=True,
                         chromium_sandbox=True,
                         timeout=10_000,
-                        proxy={"server": proxy},
+                        proxy={"server": deny_proxy},
                         args=_CHROME_FLAGS,
                         env=_chrome_environment(),
                     )
+                    stage = "chrome_context"
                     context = await browser.new_context(
                         accept_downloads=False,
                         service_workers="block",
-                        proxy={"server": proxy},
+                        proxy={"server": deny_proxy},
                         viewport={"width": 1280, "height": 720},
                     )
-                    page = await context.new_page()
                     if hasattr(context, "route_web_socket"):
                         await context.route_web_socket(
                             "**/*", lambda route: route.close()
                         )
-                    result = await workflow(context, page)
+                    page = await context.new_page()
+                    stage = "browser_workflow"
+                    if public_client is None:
+                        result = await workflow(context, page)
+                    else:
+                        result = await workflow(context, page, public_client)
                 finally:
                     try:
                         if context is not None:
-                            await asyncio.wait_for(context.close(), 3)
+                            try:
+                                if hasattr(context, "unroute_all"):
+                                    await asyncio.wait_for(
+                                        context.unroute_all(behavior="ignoreErrors"), 2
+                                    )
+                            finally:
+                                await asyncio.wait_for(context.close(), 3)
                     finally:
                         if browser is not None:
                             await asyncio.wait_for(browser.close(), 4)
@@ -553,22 +745,36 @@ async def _run(
             raise _BrowserFailure("BROWSER_CANCELLED")
         result = job.result()
     except _BrowserFailure as exc:
-        result = {"verified": False, "error_code": str(exc)}
+        result = {
+            "verified": False,
+            "error_code": str(exc),
+            "error_stage": stage,
+            **exc.details,
+        }
     except TimeoutError:
-        result = {"verified": False, "error_code": "BROWSER_TIMEOUT"}
+        result = {
+            "verified": False,
+            "error_code": "BROWSER_TIMEOUT",
+            "error_stage": stage,
+        }
     except Exception as exc:
         # Browser exceptions can contain URLs, output, or local paths.
         result = {
             "verified": False,
             "error_code": "BROWSER_EXECUTION_FAILED",
-            "error_type": type(exc).__name__,
+            "error_stage": stage,
+            **_safe_error(exc),
         }
     finally:
         if not job.done():
             job.cancel()
         await asyncio.gather(job, return_exceptions=True)
     if not cleanup_verified:
-        result = {"verified": False, "error_code": "BROWSER_CLEANUP_UNVERIFIED"}
+        result = {
+            "verified": False,
+            "error_code": "BROWSER_CLEANUP_UNVERIFIED",
+            "error_stage": "browser_cleanup",
+        }
     return {
         **result,
         "operation": operation,
@@ -602,7 +808,7 @@ async def search_youtube(
     ):
         raise ValueError("expected a bounded YouTube search query")
 
-    async def workflow(context, page):
-        return await _search(context, page, query)
+    async def workflow(context, page, client):
+        return await _search(context, page, query, client)
 
     return await _run(task_id, "youtube_search", workflow, cancelled, public=True)
