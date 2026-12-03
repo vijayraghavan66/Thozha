@@ -8,9 +8,9 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 
 | Capability | Status | Implementation | Verification / remaining work |
 |---|---|---|---|
-| Voice-to-task execution | PARTIAL | `web/src/chat/VoiceOutputDemo.tsx`, `openjarvis/src/openjarvis/server/api_routes.py` | Web voice controls are demos; typed Web task execution is live-verified. Add simulated transcript-to-task routing under the same Supervisor policy. |
+| Voice-to-task execution | PARTIAL | `web/src/chat/VoiceDictation.tsx`, `web/src/api/client.ts`, `openjarvis/src/openjarvis/server/api_routes.py` | Web can now dictate into the editable composer through the authenticated same-origin client; a transcript is still user-reviewed and sent through ordinary chat/task policy. It is not a direct privileged voice-to-task path. |
 | Push-to-talk | IMPLEMENTED_UNVERIFIED | `android-companion/app/src/main/kotlin/com/jarvis/companion/voice/`, `openjarvis/src/openjarvis/cli/_voice_chat.py` | Android/CLI sessions exist. No live microphone test; Web push-to-talk is not accepted. |
-| Dictation | PARTIAL | `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/transcribe`), Faster Whisper adapters | Backend route and mock tests exist. No microphone/accuracy acceptance. Raw multipart body is capped before parsing; file data has its own 32 MiB cap. |
+| Dictation | SYNTHETICALLY_TESTED | `web/src/chat/VoiceDictation.tsx`, `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/transcribe`) | Start/stop is explicit; 60-second and 24 MiB client limits, permission/error states, editable final transcript, and cancellation cleanup are tested with mocked media APIs. Raw multipart body is capped before parsing; file data has its own 32 MiB cap. No live microphone or recognition-accuracy test. |
 | Speech responses | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/synthesize`), `openjarvis/src/openjarvis/speech/` | WAV/provider tests are silent. Request cancellation reaches cooperative backends such as Piper; other providers may continue in their worker thread. No model-backed synthesis or speaker playback acceptance. |
 | Voice follow-up conversations | PARTIAL | `web/src/chat/ConversationWorkspace.tsx` | Typed conversations persist and support follow-up. Voice follow-ups and playback-queue interruption need deterministic tests. |
 | Screen-context questions | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/mac_desktop_mcp.py`, OpenComputer adapter | AX/screenshot tools are permission and task-scope gated. No personal-screen capture was performed. |
@@ -48,9 +48,9 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 
 ## Verification snapshot (2026-12-03)
 
-- Web unit tests: 44 passed; TypeScript production build and ESLint passed.
+- Web unit tests: 55 passed; TypeScript production build and ESLint passed. Voice dictation tests use mocked `getUserMedia`, MediaRecorder and fetch; no audio devices were touched.
 - The six retained Playwright failures passed in the targeted integrated run; the two control tests and six workspace cases completed with 8 passed total. The full Playwright suite was not rerun because its earlier run took about 1.9 hours.
-- Speech/Piper/discovery tests: 33 passed; static PWA/API fallback tests: 6 passed; agent-tool fail-closed tests: 5 passed.
+- Speech routes/Piper tests: 28 passed after request-cancellation changes; discovery tests had 5 passed in the prior focused run. Static PWA/API fallback tests: 6 passed; agent-tool fail-closed tests: 5 passed. Android: 45 JVM tests passed, the WSS protocol verification task passed, and Android instrumentation tests compiled; no emulator/device test ran.
 - The Web walkthrough reported 16.7 ms p95 requestAnimationFrame intervals in navigation and 16.7 ms p95 during recorded interactions; this is fixture-browser data, not a universal 60 FPS guarantee.
 - Two pre-existing overlay IPC pytest processes remain idle in the main worktree after roughly 19 hours. Their owner is unclear, so they have not been terminated.
 
