@@ -85,6 +85,41 @@ def test_transcribe_rejects_empty_upload_without_running_backend(
     mock_speech_backend.transcribe.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_transcribe_caps_chunked_multipart_body_before_form_parsing(
+    app_with_speech, mock_speech_backend, monkeypatch
+):
+    from openjarvis.server import api_routes
+
+    monkeypatch.setattr(api_routes, "_MAX_SPEECH_FORM_BYTES", 48)
+    boundary = "thozha-speech-boundary"
+    chunks = [
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="file"; filename="test.wav"\r\n',
+        b"Content-Type: audio/wav\r\n\r\n",
+        b"0123456789" * 8,
+        f"\r\n--{boundary}--\r\n".encode(),
+    ]
+
+    async def chunked_body():
+        for chunk in chunks:
+            yield chunk
+
+    transport = ASGITransport(app=app_with_speech)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/v1/speech/transcribe",
+            content=chunked_body(),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+
+    assert response.status_code == 413
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_transcribe_endpoint_offloads_backend_work(client, mock_speech_backend):
     expected = TranscriptionResult(
         text="Offloaded",

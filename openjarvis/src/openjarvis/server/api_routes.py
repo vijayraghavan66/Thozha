@@ -997,6 +997,50 @@ async def learning_policy(request: Request):
 
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 _MAX_SPEECH_UPLOAD_BYTES = 32 * 1024 * 1024
+_MAX_SPEECH_FORM_BYTES = _MAX_SPEECH_UPLOAD_BYTES + 64 * 1024
+
+
+class _SpeechRequestBodyTooLarge(Exception):
+    pass
+
+
+async def _bounded_speech_form(request: Request):
+    """Count the raw request body before Starlette spools multipart file parts."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+        if declared_length < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length")
+        if declared_length > _MAX_SPEECH_FORM_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Speech request exceeds {_MAX_SPEECH_FORM_BYTES} bytes",
+            )
+
+    received = 0
+
+    async def limited_receive():
+        nonlocal received
+        message = await request.receive()
+        if message.get("type") == "http.request":
+            received += len(message.get("body", b""))
+            if received > _MAX_SPEECH_FORM_BYTES:
+                raise _SpeechRequestBodyTooLarge
+        return message
+
+    # Parse only after the receive wrapper has bounded every body frame,
+    # including requests sent without Content-Length.
+    bounded_request = Request(request.scope, receive=limited_receive)
+    try:
+        return await bounded_request.form(max_files=1, max_fields=1, max_part_size=8192)
+    except _SpeechRequestBodyTooLarge as exc:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Speech request exceeds {_MAX_SPEECH_FORM_BYTES} bytes",
+        ) from exc
 
 
 @speech_router.post("/transcribe")
@@ -1006,7 +1050,7 @@ async def transcribe_speech(request: Request):
     if backend is None:
         raise HTTPException(status_code=501, detail="Speech backend not configured")
 
-    form = await request.form()
+    form = await _bounded_speech_form(request)
     audio_file = form.get("file")
     if audio_file is None:
         raise HTTPException(status_code=400, detail="Missing 'file' field")
