@@ -29,7 +29,7 @@ const dirty = execFileSync('git', ['-C', repositoryRoot, 'status', '--porcelain'
 const frontendRevision = `${revision}${dirty ? '-dirty' : ''}`;
 const uuid = '[a-fA-F0-9-]{36}';
 const id = '[a-f0-9]{32}';
-const webPaths = `^/v1/(?:web/(?:${[
+const webPaths = `^/v1/web/(?:${[
   'session(?:/login|/logout)?',
   `conversations(?:/${uuid}(?:/archive|/attachments(?:/${id})?|/messages(?:/stream|/${uuid}/cancel)?)?)?`,
   `memory(?:/search|/${id})?`,
@@ -39,7 +39,8 @@ const webPaths = `^/v1/(?:web/(?:${[
   `approvals/(?:pending|${id}(?:/decision)?)`,
   `devices(?:/pairing-invitations(?:/${id}(?:/cancel)?)?|/pairing-requests(?:/${id}/decision)?|/${id}(?:/revoke)?)?`,
   'automations(?:/capabilities|/[a-f0-9]{16}(?:/history|/enable|/disable|/pause|/trigger)?)?',
-].join('|')})|speech/transcribe)(?:\\?|$)`;
+  'speech/transcribe',
+].join('|')})(?:\\?|$)`;
 const proxy: Record<string, ProxyOptions> = upstream
   ? {
       [webPaths]: {

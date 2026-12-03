@@ -91,7 +91,7 @@ describe('explicit voice dictation', () => {
     expect(clearTimeoutSpy).toHaveBeenCalledWith(durationTimer);
 
     const [url, init] = fetcher.mock.calls[0];
-    expect(url).toBe('/v1/speech/transcribe');
+    expect(url).toBe('/v1/web/speech/transcribe');
     expect(init).toMatchObject({ credentials: 'same-origin', mode: 'same-origin', method: 'POST' });
     const headers = new Headers(init?.headers);
     expect(headers.get('X-Thozha-CSRF')).toBe('test-csrf');

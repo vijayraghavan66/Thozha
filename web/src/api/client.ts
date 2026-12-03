@@ -419,7 +419,7 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
           const body = new FormData();
           body.append('file', audio, fileName);
           return auth(
-            request('/v1/speech/transcribe', 200, speechTranscript, {
+            request('/v1/web/speech/transcribe', 200, speechTranscript, {
               method: 'POST',
               rawBody: body,
               csrf,
