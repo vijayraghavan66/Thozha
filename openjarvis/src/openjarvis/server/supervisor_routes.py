@@ -2696,7 +2696,11 @@ def _post_cancel_link_task_cleanup(
         task = store.get_task(task_id) or {}
         metadata = json.loads(task.get("recovery_json") or "{}")
         owner_actor = metadata.get("owner_actor")
-        if capability_path.is_file() and isinstance(owner_actor, str):
+        if (
+            capability_path.is_file()
+            and isinstance(owner_actor, str)
+            and metadata.get("scope") == "development"
+        ):
             capabilities = CapabilityStore(str(capability_path))
             try:
                 capability_revoked = capabilities.revoke_for_supervisor_task(

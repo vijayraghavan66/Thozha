@@ -472,6 +472,18 @@ def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tm
     import openjarvis.tasks.dev_capability as dev_capability
 
     client, store, _ = web_client
+    capability_path = tmp_path / "capabilities.db"
+    existing_capabilities = dev_capability.CapabilityStore(str(capability_path))
+    existing_capabilities.close()
+    capability_store_constructions = []
+    original_capability_store = dev_capability.CapabilityStore
+
+    def track_capability_store(path):
+        capability_store_constructions.append(path)
+        return original_capability_store(path)
+
+    monkeypatch.setattr(dev_capability, "capability_db_path", lambda: str(capability_path))
+    monkeypatch.setattr(dev_capability, "CapabilityStore", track_capability_store)
     monkeypatch.setattr(
         codex_sdk,
         "cancel_active_codex_task",
@@ -515,6 +527,7 @@ def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tm
         "summary": "Task cancelled. No VM workspace had been staged.",
     }
     assert store.get_task(task_id)["state"] == "CANCELLED"
+    assert capability_store_constructions == []
 
 
 def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, monkeypatch, tmp_path):
