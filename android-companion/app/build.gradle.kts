@@ -106,8 +106,8 @@ tasks.register<JavaExec>("verifyLocalAi") {
     description = "Checks local model storage, explicit license gating, backend lifecycle and cancellation."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.localai.LocalAiRuntimeChecks")
 }
@@ -117,8 +117,8 @@ tasks.register<JavaExec>("verifyVoicePolicy") {
     description = "Checks offline voice choice, language preference, audio-focus policy, and stale-session callback guards."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.voice.VoicePolicyChecks")
 }
@@ -128,8 +128,8 @@ tasks.register<JavaExec>("verifyVoicePcmProtocol") {
     description = "Checks the realtime PCM header, sequence fields, sample encoding and malformed-frame rejection."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.voice.VoicePcmProtocolChecks")
 }
@@ -139,8 +139,8 @@ tasks.register<JavaExec>("verifyMacVoiceRequestRouting") {
     description = "Checks voice requests requiring remote actions use the existing supervised task submit path."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.voice.MacVoiceRequestRoutingChecks")
 }
@@ -156,8 +156,8 @@ tasks.register<JavaExec>("verifyMigrationIdentity") {
     description = "Runs the deterministic JVM-only trust and Tailscale boundary vectors."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.ServerMigrationIdentityTest")
 }
@@ -167,8 +167,8 @@ tasks.register<JavaExec>("verifyPairingInvitationProtocol") {
     description = "Verifies strict signed v1 USB and v2 local-Wi-Fi QR invitation parsing."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.PairingInvitationProtocolChecks")
 }
@@ -178,8 +178,8 @@ tasks.register<JavaExec>("verifyServerProfiles") {
     description = "Checks ciphertext-only multi-server profile migration and retention."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.ServerProfileRecordsChecks")
 }
@@ -189,8 +189,8 @@ tasks.register<JavaExec>("verifyLocalWifiPresentation") {
     description = "Checks that local identity pinning is never presented as Wi-Fi reachability and validates assistant-name input."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.presentation.LocalWifiPresentationChecks")
 }
@@ -200,8 +200,8 @@ tasks.register<JavaExec>("verifyLocalGatewayRouting") {
     description = "Checks private DNS-SD address selection and exact pinned certificate DNS-name verification."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.LocalGatewayRoutingChecks")
 }
@@ -211,8 +211,8 @@ tasks.register<JavaExec>("verifyLocalMacDiscovery") {
     description = "Checks DNS-SD candidate validation, duplicate/lost service handling, address changes, and unverified identity semantics."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.LocalMacDiscoveryChecks")
 }
@@ -222,8 +222,8 @@ tasks.register<JavaExec>("verifyTaskEventWssProtocol") {
     description = "Checks paired WSS route construction, TLS identity rejection, event filtering, resume cursors, and persisted-only cumulative ACK behavior."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.TaskEventWssProtocolChecks")
 }
@@ -233,8 +233,8 @@ tasks.register<JavaExec>("verifyAssistantFormatting") {
     description = "Runs dependency-free assistant-text formatting and escaping regression vectors."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.AssistantTextFormatterTest")
 }
@@ -244,8 +244,8 @@ tasks.register<JavaExec>("verifyFullAnswers") {
     description = "Runs full-answer regression checks: SHA-256 body verification, cut notices, and bubble text."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.link.FullAnswerChecksKt")
 }
@@ -255,8 +255,8 @@ tasks.register<JavaExec>("verifyPresentation") {
     description = "Runs presentation checks for states, conversation bubbles, voice, and motion policy."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.presentation.PresentationChecksKt")
 }
@@ -266,8 +266,8 @@ tasks.register<JavaExec>("verifyDebugTaskPayload") {
     description = "Verifies exact UTF-8 preservation for the debug-only Base64URL ADB task input."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.link.DebugTaskPayloadTest")
 }
@@ -277,8 +277,8 @@ tasks.register<JavaExec>("verifyTelegramModel") {
     description = "Runs the JVM-only Telegram connection, authorization, ping and credential checks (no TDLib, no network)."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.telegram.TelegramModelChecksKt")
 }
@@ -288,8 +288,8 @@ tasks.register<JavaExec>("verifyTelegramTunnel") {
     description = "Checks the Jarvis Link-over-Telegram tunnel: framing, cross-language parity with the Mac encoder, exchange and timeout."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.telegram.TelegramTunnelChecksKt")
     args(layout.projectDirectory.file("src/test/resources/telegram_adapter/tunnel-v1.fixture.json").asFile.absolutePath)
@@ -335,7 +335,7 @@ tasks.register<JavaExec>("verifyExecutionLanes") {
     group = "verification"
     description = "Checks sends and local refresh can proceed while sync is blocked."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.ui.ExecutionLanesCheck")
 }
 
@@ -343,14 +343,14 @@ tasks.register<JavaExec>("verifyLinkSyncPolicy") {
     group = "verification"
     description = "Checks durable active-task detection, lifecycle catch-up coalescing, deduplication and terminal/cancelled stop behavior."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.ui.LinkSyncPolicyChecks")
 }
 
 tasks.register<JavaExec>("verifyFastCommand") {
     group = "verification"
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"), layout.buildDirectory.dir("tmp/kotlin-classes/debug"), configurations.getByName("debugRuntimeClasspath"))
+    classpath = files(debugUnitTestKotlinClasses, debugKotlinClasses, configurations.getByName("debugRuntimeClasspath"))
     mainClass.set("com.jarvis.companion.fastpath.FastCommandCheckKt")
 }
 
@@ -359,8 +359,8 @@ tasks.register<JavaExec>("verifyDevelopmentScope") {
     description = "Checks that only explicit software-building requests select the supervised development scope."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.fastpath.DevelopmentScopeCheckKt")
 }
@@ -370,8 +370,8 @@ tasks.register<JavaExec>("verifyOpenJarvisApprovalReview") {
     description = "Checks complete, digest-bound OpenJarvis development-plan approvals are parsed fail-closed."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.ApprovalReviewParsingChecksKt")
 }
@@ -381,8 +381,8 @@ tasks.register<JavaExec>("verifyTaskResultSummary") {
     description = "Prevents nullable task fields from rendering as the literal string null in Home."
     dependsOn("compileDebugUnitTestKotlin")
     classpath = files(
-        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+        debugKotlinClasses,
+        debugUnitTestKotlinClasses,
     ) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.data.TaskSummaryChecksKt")
 }
@@ -391,7 +391,7 @@ tasks.register<JavaExec>("verifyLocalWeather") {
     group = "verification"
     description = "Runs Open-Meteo fixture, local-routing, malformed-data and cancellation checks."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.voice.LocalWeatherChecksKt")
 }
 
@@ -399,7 +399,7 @@ tasks.register<JavaExec>("verifyLocalTasks") {
     group = "verification"
     description = "Checks deterministic phone calculation and conversion task routing/execution."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.localtask.LocalTaskChecksKt")
 }
 
@@ -407,7 +407,7 @@ tasks.register<JavaExec>("verifyTaskNotifications") {
     group = "verification"
     description = "Checks task milestone notification eligibility and stable event deduplication keys."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.link.TaskNotificationChecksKt")
 }
 
@@ -415,6 +415,6 @@ tasks.register<JavaExec>("verifyStaticPreview") {
     group = "verification"
     description = "Checks verified static preview archive import and traversal/manifest rejection."
     dependsOn("compileDebugUnitTestKotlin")
-    classpath = files(layout.buildDirectory.dir("tmp/kotlin-classes/debug"), layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest")) + configurations.getByName("debugUnitTestRuntimeClasspath")
+    classpath = files(debugKotlinClasses, debugUnitTestKotlinClasses) + configurations.getByName("debugUnitTestRuntimeClasspath")
     mainClass.set("com.jarvis.companion.workspace.StaticPreviewChecksKt")
 }
