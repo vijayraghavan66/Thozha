@@ -1,252 +1,83 @@
-"""Tests for inter-agent lifecycle tools."""
+"""Tests for the fail-closed inter-agent lifecycle tool entry points."""
 
 from __future__ import annotations
 
-import json
-
+from openjarvis.tasks.supervisor import SupervisorStore, bind_task
+from openjarvis.tools import agent_tools
 from openjarvis.tools.agent_tools import (
-    _SPAWNED_AGENTS,
     AgentKillTool,
     AgentListTool,
     AgentSendTool,
     AgentSpawnTool,
 )
 
-# ---------------------------------------------------------------------------
-# AgentSpawnTool
-# ---------------------------------------------------------------------------
+
+def _parent(store: SupervisorStore) -> str:
+    return store.create_task("parent task", metadata={"owner_actor": "owner:test"})
 
 
-class TestAgentSpawnTool:
-    def setup_method(self):
-        _SPAWNED_AGENTS.clear()
+def test_spawn_without_supervisor_parent_fails_without_fabricating_running(monkeypatch, tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
+    agent_tools._SPAWNED_AGENTS.clear()
 
-    def test_spec(self):
-        tool = AgentSpawnTool()
-        spec = tool.spec
-        assert spec.name == "agent_spawn"
-        assert spec.category == "agents"
-        assert "system:admin" in spec.required_capabilities
-        assert "agent_type" in spec.parameters["required"]
+    result = AgentSpawnTool().execute(agent_type="simple", query="do work", agent_id="child-1")
 
-    def test_spawn_creates_agent_entry(self):
-        tool = AgentSpawnTool()
-        result = tool.execute(agent_type="simple")
-        assert result.success
-        data = json.loads(result.content)
-        assert data["agent_type"] == "simple"
-        assert data["status"] == "running"
-        assert data["agent_id"] in _SPAWNED_AGENTS
-
-    def test_spawn_with_custom_id(self):
-        tool = AgentSpawnTool()
-        result = tool.execute(agent_type="orchestrator", agent_id="my-agent-1")
-        assert result.success
-        data = json.loads(result.content)
-        assert data["agent_id"] == "my-agent-1"
-        assert "my-agent-1" in _SPAWNED_AGENTS
-
-    def test_spawn_with_query(self):
-        tool = AgentSpawnTool()
-        result = tool.execute(agent_type="native_react", query="Hello world")
-        assert result.success
-        data = json.loads(result.content)
-        assert data["initial_query"] == "Hello world"
-
-    def test_spawn_with_tools(self):
-        tool = AgentSpawnTool()
-        result = tool.execute(
-            agent_type="orchestrator",
-            tools="calculator,think",
-        )
-        assert result.success
-        agent_id = json.loads(result.content)["agent_id"]
-        assert _SPAWNED_AGENTS[agent_id]["tools"] == "calculator,think"
-
-    def test_spawn_no_agent_type(self):
-        tool = AgentSpawnTool()
-        result = tool.execute()
-        assert not result.success
-        assert "agent_type" in result.content.lower()
-
-    def test_spawn_auto_generates_id(self):
-        tool = AgentSpawnTool()
-        result = tool.execute(agent_type="simple")
-        data = json.loads(result.content)
-        assert len(data["agent_id"]) > 0
-
-    def test_spawn_records_created_at(self):
-        tool = AgentSpawnTool()
-        tool.execute(agent_type="simple", agent_id="ts-test")
-        entry = _SPAWNED_AGENTS["ts-test"]
-        assert "created_at" in entry
-        assert isinstance(entry["created_at"], float)
+    assert not result.success
+    assert "Supervisor parent task" in result.content
+    assert agent_tools._SPAWNED_AGENTS == {}
+    assert store.recent_tasks() == []
 
 
-# ---------------------------------------------------------------------------
-# AgentSendTool
-# ---------------------------------------------------------------------------
+def test_spawn_with_parent_fails_closed_until_supervisor_child_runner_exists(monkeypatch, tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
+    parent_id = _parent(store)
+    before_events = store.events(parent_id)
+
+    with bind_task(parent_id, source="test"):
+        result = AgentSpawnTool().execute(agent_type="simple", query="do work")
+
+    assert not result.success
+    assert "no agent action was performed" in result.content
+    assert agent_tools._SPAWNED_AGENTS == {}
+    assert [task["id"] for task in store.recent_tasks()] == [parent_id]
+    assert store.events(parent_id) == before_events
 
 
-class TestAgentSendTool:
-    def setup_method(self):
-        _SPAWNED_AGENTS.clear()
+def test_supervisor_parent_resolution_is_the_durable_integration_seam(monkeypatch, tmp_path):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
+    parent_id = _parent(store)
 
-    def test_spec(self):
-        tool = AgentSendTool()
-        spec = tool.spec
-        assert spec.name == "agent_send"
-        assert spec.category == "agents"
-        assert "system:admin" in spec.required_capabilities
-        assert "agent_id" in spec.parameters["required"]
-        assert "message" in spec.parameters["required"]
+    assert agent_tools._supervisor_parent_task() is None
+    with bind_task(parent_id):
+        resolved = agent_tools._supervisor_parent_task()
 
-    def test_send_to_nonexistent_agent_fails(self):
-        tool = AgentSendTool()
-        result = tool.execute(agent_id="no-such-agent", message="hi")
-        assert not result.success
-        assert "not found" in result.content
-
-    def test_send_to_valid_agent_succeeds(self):
-        _SPAWNED_AGENTS["agent-x"] = {
-            "agent_id": "agent-x",
-            "agent_type": "simple",
-            "status": "running",
-            "created_at": 0.0,
-        }
-        tool = AgentSendTool()
-        result = tool.execute(agent_id="agent-x", message="Hello agent")
-        assert result.success
-        data = json.loads(result.content)
-        assert data["delivered"] is True
-        assert data["message"] == "Hello agent"
-
-    def test_send_no_agent_id(self):
-        tool = AgentSendTool()
-        result = tool.execute(message="hi")
-        assert not result.success
-
-    def test_send_no_message(self):
-        _SPAWNED_AGENTS["agent-y"] = {
-            "agent_id": "agent-y",
-            "agent_type": "simple",
-            "status": "running",
-            "created_at": 0.0,
-        }
-        tool = AgentSendTool()
-        result = tool.execute(agent_id="agent-y")
-        assert not result.success
-        assert "message" in result.content.lower()
+    assert resolved is not None
+    resolved_store, task = resolved
+    assert resolved_store is store
+    assert task["id"] == parent_id
+    assert task["state"] == "CREATED"
 
 
-# ---------------------------------------------------------------------------
-# AgentListTool
-# ---------------------------------------------------------------------------
+def test_send_list_and_kill_fail_without_claiming_delivery_or_cancellation():
+    agent_tools._SPAWNED_AGENTS.clear()
+
+    send = AgentSendTool().execute(agent_id="child-1", message="hello")
+    listing = AgentListTool().execute()
+    kill = AgentKillTool().execute(agent_id="child-1")
+
+    assert not send.success and "no agent action was performed" in send.content
+    assert not listing.success and "no agent action was performed" in listing.content
+    assert not kill.success and "no agent action was performed" in kill.content
+    assert agent_tools._SPAWNED_AGENTS == {}
 
 
-class TestAgentListTool:
-    def setup_method(self):
-        _SPAWNED_AGENTS.clear()
-
-    def test_spec(self):
-        tool = AgentListTool()
-        spec = tool.spec
-        assert spec.name == "agent_list"
-        assert spec.category == "agents"
-        assert "system:admin" in spec.required_capabilities
-
-    def test_list_empty(self):
-        tool = AgentListTool()
-        result = tool.execute()
-        assert result.success
-        assert result.content == "No agents spawned."
-
-    def test_list_after_spawn(self):
-        _SPAWNED_AGENTS["a1"] = {
-            "agent_id": "a1",
-            "agent_type": "orchestrator",
-            "status": "running",
-            "created_at": 1000.0,
-        }
-        _SPAWNED_AGENTS["a2"] = {
-            "agent_id": "a2",
-            "agent_type": "native_react",
-            "status": "stopped",
-            "created_at": 2000.0,
-        }
-        tool = AgentListTool()
-        result = tool.execute()
-        assert result.success
-        data = json.loads(result.content)
-        assert len(data) == 2
-        ids = {a["agent_id"] for a in data}
-        assert ids == {"a1", "a2"}
-
-    def test_list_shows_status(self):
-        _SPAWNED_AGENTS["b1"] = {
-            "agent_id": "b1",
-            "agent_type": "simple",
-            "status": "running",
-            "created_at": 500.0,
-        }
-        tool = AgentListTool()
-        result = tool.execute()
-        data = json.loads(result.content)
-        assert data[0]["status"] == "running"
-        assert data[0]["agent_type"] == "simple"
-
-
-# ---------------------------------------------------------------------------
-# AgentKillTool
-# ---------------------------------------------------------------------------
-
-
-class TestAgentKillTool:
-    def setup_method(self):
-        _SPAWNED_AGENTS.clear()
-
-    def test_spec(self):
-        tool = AgentKillTool()
-        spec = tool.spec
-        assert spec.name == "agent_kill"
-        assert spec.category == "agents"
-        assert spec.requires_confirmation is True
-        assert "system:admin" in spec.required_capabilities
-        assert "agent_id" in spec.parameters["required"]
-
-    def test_kill_nonexistent_fails(self):
-        tool = AgentKillTool()
-        result = tool.execute(agent_id="ghost")
-        assert not result.success
-        assert "not found" in result.content
-
-    def test_kill_marks_stopped(self):
-        _SPAWNED_AGENTS["k1"] = {
-            "agent_id": "k1",
-            "agent_type": "simple",
-            "status": "running",
-            "created_at": 0.0,
-        }
-        tool = AgentKillTool()
-        result = tool.execute(agent_id="k1")
-        assert result.success
-        data = json.loads(result.content)
-        assert data["status"] == "stopped"
-        assert _SPAWNED_AGENTS["k1"]["status"] == "stopped"
-
-    def test_kill_already_stopped(self):
-        _SPAWNED_AGENTS["k2"] = {
-            "agent_id": "k2",
-            "agent_type": "orchestrator",
-            "status": "stopped",
-            "created_at": 0.0,
-        }
-        tool = AgentKillTool()
-        result = tool.execute(agent_id="k2")
-        assert result.success
-        assert _SPAWNED_AGENTS["k2"]["status"] == "stopped"
-
-    def test_kill_no_agent_id(self):
-        tool = AgentKillTool()
-        result = tool.execute()
-        assert not result.success
+def test_tool_contracts_keep_existing_capability_gates_and_kill_confirmation():
+    assert "system:admin" in AgentSpawnTool().spec.required_capabilities
+    assert "system:admin" in AgentSendTool().spec.required_capabilities
+    assert "system:admin" in AgentListTool().spec.required_capabilities
+    kill_spec = AgentKillTool().spec
+    assert "system:admin" in kill_spec.required_capabilities
+    assert kill_spec.requires_confirmation is True
