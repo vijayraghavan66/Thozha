@@ -6,6 +6,37 @@ const message = '9fa99b61-7884-40a9-b3ad-481b53d37728';
 const result = '046e83cf-6827-4e29-97b2-6674cfd15bb0';
 
 describe('browser Web API', () => {
+  it('validates the owner-scoped bounded child task status route', async () => {
+    const parentTaskId = 'a'.repeat(32);
+    const childTaskId = 'b'.repeat(32);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        parent_task_id: parentTaskId,
+        children: [
+          {
+            task_id: childTaskId,
+            parent_task_id: parentTaskId,
+            state: 'COMPLETED',
+            created_at: '2026-12-03T04:00:00Z',
+            started_at: '2026-12-03T04:00:01Z',
+            completed_at: '2026-12-03T04:00:05Z',
+            result_digest: 'c'.repeat(64),
+            result_summary: 'Bounded child result summary',
+          },
+        ],
+      })
+    );
+    const api = createWebApi(fetcher).authorized('test-csrf', vi.fn());
+
+    await expect(api.listChildTasks(parentTaskId)).resolves.toMatchObject({
+      parent_task_id: parentTaskId,
+      children: [{ task_id: childTaskId, result_summary: 'Bounded child result summary' }],
+    });
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe(`/v1/web/tasks/${parentTaskId}/children`);
+    expect(init).toMatchObject({ credentials: 'same-origin', mode: 'same-origin' });
+  });
+
   it('persists conversation titles through the owner-scoped PATCH contract', async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       expect(input).toBe(`/v1/web/conversations/${conversation}`);
@@ -267,9 +298,9 @@ describe('device pairing and conversation attachments', () => {
       loopback_url: 'http://127.0.0.1:18000',
       gateway_port: '8444',
     };
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      Response.json({ ...portablePayload, qr_payload: portablePayload })
-    );
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...portablePayload, qr_payload: portablePayload }));
     const api = createWebApi(fetcher).authorized('test-csrf', vi.fn());
     await expect(api.createPairingInvitation()).resolves.toMatchObject({
       gateway_port: '8444',

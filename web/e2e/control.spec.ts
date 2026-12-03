@@ -186,6 +186,72 @@ test('fixture long task history and execution details own their scroll without m
     }
   }
 });
+
+test('supervisor task detail shows bounded child status and opens the child detail', async ({
+  page,
+}) => {
+  const parentTaskId = 'a'.repeat(32);
+  const childTaskId = 'b'.repeat(32);
+  const parent = {
+    task_id: parentTaskId,
+    state: 'COMPLETED',
+    summary: 'Fixture parent task',
+    result_text: null,
+    result_digest: null,
+    idempotent_replay: false,
+    error_code: null,
+  };
+  const child = {
+    task_id: childTaskId,
+    parent_task_id: parentTaskId,
+    state: 'COMPLETED',
+    created_at: '2026-12-03T04:00:00Z',
+    started_at: '2026-12-03T04:00:01Z',
+    completed_at: '2026-12-03T04:00:05Z',
+    result_digest: 'c'.repeat(64),
+    result_summary: 'Child completed with a bounded fixture summary.',
+  };
+  await page.route(/\/v1\/web\/tasks\?/, route => route.fulfill({ json: { tasks: [parent] } }));
+  await page.route(/\/v1\/web\/tasks\/([a-f0-9]{32})$/, route => {
+    const taskId = new URL(route.request().url()).pathname.split('/').at(-1);
+    return route.fulfill({
+      json: taskId === childTaskId ? { ...parent, task_id: childTaskId } : parent,
+    });
+  });
+  await page.route(/\/v1\/web\/tasks\/([a-f0-9]{32})\/children$/, route => {
+    const taskId = new URL(route.request().url()).pathname.split('/').at(-2);
+    return route.fulfill({
+      json: {
+        parent_task_id: taskId,
+        children: taskId === parentTaskId ? [child] : [],
+      },
+    });
+  });
+  await page.route(/\/v1\/web\/tasks\/[a-f0-9]{32}\/events\?/, route => {
+    const taskId = new URL(route.request().url()).pathname.split('/').at(-2);
+    return route.fulfill({ json: { task_id: taskId, events: [], next_seq: 0 } });
+  });
+  await page.route(/\/v1\/web\/tasks\/[a-f0-9]{32}\/events\/stream\?/, route =>
+    route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: '' })
+  );
+
+  await signIn(page, `/#/autonomous-workspace?task=${parentTaskId}`);
+  const childRegion = page.getByRole('region', { name: 'Child tasks' });
+  await expect(childRegion.getByText(childTaskId)).toBeVisible();
+  await expect(childRegion.getByText('COMPLETED', { exact: true })).toBeVisible();
+  await expect(
+    childRegion.getByText('Child completed with a bounded fixture summary.')
+  ).toBeVisible();
+  await expect(childRegion.getByText(`Result SHA-256: ${'c'.repeat(64)}`)).toBeVisible();
+  await childRegion.getByRole('link', { name: 'Open' }).click();
+  await expect(page).toHaveURL(new RegExp(`#\\/autonomous-workspace\\?task=${childTaskId}$`));
+  await expect(page.getByRole('heading', { name: 'Task detail' })).toBeVisible();
+  await expect(page.getByText(`${childTaskId.slice(0, 12)}…`, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Child tasks' }).getByText('No child tasks were reported.')
+  ).toBeVisible();
+});
+
 test('prefills without execution, resumes real supervisor SSE, and reloads the verified result', async ({
   page,
 }) => {

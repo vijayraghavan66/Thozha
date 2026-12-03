@@ -25,6 +25,7 @@ import { isTerminalTask, useTaskProgress } from './useTaskProgress';
 import { taskListState, type TaskFilter } from './taskFilterState';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { CancellationStatus } from './CancellationStatus';
+import { ChildTaskStatus } from './ChildTaskStatus';
 
 function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
   const readiness = useQuery({
@@ -642,6 +643,15 @@ function TaskDetailPanel({
       {task?.state === 'COMPLETED' && task.result_text == null && (
         <Notice>No result text was returned by the supervisor.</Notice>
       )}
+      {task && (
+        <ChildTaskStatus
+          api={api}
+          parentTaskId={taskId}
+          connected={connected}
+          eventCursor={timeline.events.at(-1)?.seq}
+          openInAutonomousWorkspace
+        />
+      )}
       {task?.state === 'COMPLETED' && (
         <div className="mt-3">
           <button
@@ -731,6 +741,10 @@ export function AutonomousWorkspace({
   const [selectedTask, setSelectedTask] = useState<string | undefined>(initialTaskId);
   const [showNewTask, setShowNewTask] = useState(Boolean(draft));
   const [filter, setFilter] = useState<TaskFilter>('all');
+
+  useEffect(() => {
+    if (initialTaskId) setSelectedTask(initialTaskId);
+  }, [initialTaskId]);
 
   function onTaskCreated(taskId: string) {
     setSelectedTask(taskId);

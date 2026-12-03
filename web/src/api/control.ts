@@ -74,6 +74,24 @@ const task = z.object({
   idempotent_replay: z.boolean(),
   error_code: z.string().nullish(),
 }) satisfies z.ZodType<Schemas['WebTaskResult']>;
+const childTask = z
+  .object({
+    task_id: id,
+    parent_task_id: id,
+    state: taskState,
+    created_at: date,
+    started_at: date.nullable(),
+    completed_at: date.nullable(),
+    result_digest: digest.nullable(),
+    result_summary: z.string().max(240).nullable(),
+  })
+  .strict() satisfies z.ZodType<Schemas['WebTaskChildResult']>;
+const childTaskList = z
+  .object({
+    parent_task_id: id,
+    children: z.array(childTask).max(3),
+  })
+  .strict() satisfies z.ZodType<Schemas['WebTaskChildList']>;
 // b47142d5 returns cancellation facts, not a WebTaskResult.
 const cancellation = z.object({
   task_id: id,
@@ -246,6 +264,7 @@ export type PairingInvitationStatus = z.infer<typeof pairingInvitationStatus>;
 export type PairingRequest = z.infer<typeof pairingRequest>;
 export type PairingDecision = Schemas['WebPairingDecision']['decision'];
 export type SupervisorArtifact = z.infer<typeof artifact>;
+export type SupervisorChildTask = z.infer<typeof childTask>;
 export type WebAutomation = z.infer<typeof automation>;
 export type AutomationCapabilities = z.infer<typeof capabilities>;
 
@@ -320,6 +339,15 @@ export function createControlApi(request: JsonRequest, exchange: Exchange, csrf:
       request(taskPath(taskId), 200, task, { signal }).then(data =>
         sameId(data, data.task_id, taskId)
       ),
+    listChildTasks: (parentTaskId: string, signal?: AbortSignal) =>
+      request(`${taskPath(parentTaskId)}/children`, 200, childTaskList, { signal }).then(data => {
+        if (
+          data.parent_task_id !== parentTaskId ||
+          data.children.some(item => item.parent_task_id !== parentTaskId)
+        )
+          throw new WebApiError('protocol');
+        return data;
+      }),
     cancelTask: (taskId: string) =>
       request(`${taskPath(taskId)}/cancel`, 200, cancellation, write).then(data =>
         sameId(data, data.task_id, taskId)

@@ -35,7 +35,7 @@ const webPaths = `^/v1/(?:web/(?:${[
   `memory(?:/search|/${id})?`,
   'supervisor/readiness',
   'workspaces',
-  `tasks(?:/${id}(?:/events(?:/stream)?|/cancel|/artifacts(?:/[a-f0-9]{64}/download)?)?)?`,
+  `tasks(?:/${id}(?:/children|/events(?:/stream)?|/cancel|/artifacts(?:/[a-f0-9]{64}/download)?)?)?`,
   `approvals/(?:pending|${id}(?:/decision)?)`,
   `devices(?:/pairing-invitations(?:/${id}(?:/cancel)?)?|/pairing-requests(?:/${id}/decision)?|/${id}(?:/revoke)?)?`,
   'automations(?:/capabilities|/[a-f0-9]{16}(?:/history|/enable|/disable|/pause|/trigger)?)?',

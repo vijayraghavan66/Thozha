@@ -11,6 +11,7 @@ import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { SilverIntelligence } from '../components/SilverIntelligence';
 import { taskIdentity } from '../components/motion';
 import { CancellationStatus } from './CancellationStatus';
+import { ChildTaskStatus } from './ChildTaskStatus';
 
 function actualMilestones(events: SupervisorEvent[], state?: string) {
   const transitions = events
@@ -349,6 +350,14 @@ export function TaskDetail({
       )}
       {task?.state === 'PAUSED' && (
         <p className={muted}>Paused by the supervisor. There is no Web task resume control.</p>
+      )}
+      {task && (
+        <ChildTaskStatus
+          api={api}
+          parentTaskId={taskId}
+          connected={connected}
+          eventCursor={timeline.events.at(-1)?.seq}
+        />
       )}
       {cancel.data && <CancellationStatus result={cancel.data} />}
       {task && !terminal && (

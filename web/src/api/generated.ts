@@ -300,7 +300,7 @@ export interface paths {
         };
         get: operations["listWebSupervisorTasks"];
         put?: never;
-        /** @description Creates a durable Link task owned by an explicitly mapped paired device. Only existing Link scopes are accepted. Execution uses the existing Link runner; approvals and sandbox restrictions are unchanged. */
+        /** @description Creates a durable Link task owned by an explicitly mapped paired device. Only existing Link scopes are accepted. Execution uses the existing Link runner. Explicit owner-selected development snapshots can receive a bounded task-scoped capability for reversible operations; scope expansion and consequential actions still require exact approval. */
         post: operations["submitWebSupervisorTask"];
         delete?: never;
         options?: never;
@@ -318,6 +318,24 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getWebSupervisorTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/web/tasks/{task_id}/children": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getWebSupervisorChildTasks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -945,6 +963,24 @@ export interface components {
             idempotent_replay: boolean;
             error_code?: string | null;
         };
+        WebTaskChildList: {
+            parent_task_id: string;
+            children: components["schemas"]["WebTaskChildResult"][];
+        };
+        WebTaskChildResult: {
+            task_id: string;
+            parent_task_id: string;
+            /** @enum {string} */
+            state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            result_digest: string | null;
+            result_summary: string | null;
+        };
         WebTaskEventPage: {
             task_id: string;
             events: components["schemas"]["WebTaskEvent"][];
@@ -965,9 +1001,9 @@ export interface components {
             state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
             cancelled: boolean;
             action_may_have_started: boolean;
+            development_capabilities_revoked: number;
             cleanup_pending: boolean;
             model_process_cancel_pending: boolean;
-            development_capabilities_revoked: number;
             summary: string;
         };
         Approval: {
@@ -1929,6 +1965,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebTaskResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getWebSupervisorChildTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owner-scoped status for bounded read-only child tasks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebTaskChildList"];
                 };
             };
             401: components["responses"]["Unauthorized"];
