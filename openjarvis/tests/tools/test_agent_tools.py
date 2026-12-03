@@ -78,6 +78,7 @@ def test_spawn_creates_owner_bound_read_only_child_and_exact_audit(tmp_path, mon
                 "operation": "agent_spawn",
                 "target": "supervisor-child-task",
                 "arguments": {
+                    "parent_task_id": parent_id,
                     "agent_type": "link",
                     "query_digest": hashlib.sha256(b"Read the summary").hexdigest(),
                 },
@@ -228,5 +229,111 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
         "started_at": None,
         "completed_at": None,
         "task_state": "CREATED",
+        "result_digest": None,
+        "result_summary": None,
     }]
     assert "objective_text" not in rows[0]
+    assert rows[0]["result_summary"] is None
+    assert rows[0]["result_digest"] is None
+
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    store.transition(child_id, "VERIFYING")
+    store.finish_link_task(
+        child_id,
+        result_text="token=childsecret /Users/private/child.txt completed",
+    )
+    store.transition(child_id, "COMPLETED", expected="VERIFYING")
+    completed_listing = mcp.handle({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {"name": "agent_list", "arguments": {}},
+    })
+    completed = json.loads(completed_listing["result"]["content"][0]["text"])[0]
+    assert completed["task_state"] == "COMPLETED"
+    assert completed["result_digest"] == store.link_task_run(child_id)["result_digest"]
+    assert "childsecret" not in completed["result_summary"]
+    assert "/Users/" not in completed["result_summary"]
+    assert "result_text" not in completed and "objective_text" not in completed
+    assert len(completed["result_summary"]) <= 240
+
+
+def test_same_query_child_idempotency_is_parent_bound(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_a = _active_parent(store)
+    parent_b_task = store.create_link_task(
+        "Another read-only parent request",
+        capability_scope=["read_only"],
+        idempotency_key="read-only-parent-task-test-0002",
+        owner_actor=OWNER,
+    )
+    store.start_link_task(
+        parent_b_task["task_id"],
+        objective_digest=parent_b_task["objective_digest"],
+        objective_text_digest=parent_b_task["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent_b_task["idempotency_key"],
+    )
+    query = "Read the shared fixture"
+    with bind_task(
+        parent_a,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        first = AgentSpawnTool().execute(agent_type="link", query=query)
+        replay = AgentSpawnTool().execute(agent_type="link", query=query)
+    with bind_task(
+        parent_b_task["task_id"],
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        other_parent = AgentSpawnTool().execute(agent_type="link", query=query)
+
+    first_id = json.loads(first.content)["task_id"]
+    assert first_id == json.loads(replay.content)["task_id"]
+    other_id = json.loads(other_parent.content)["task_id"]
+    assert other_id != first_id
+    assert store.link_task_run(first_id)["parent_task_id"] == parent_a
+    assert store.link_task_run(other_id)["parent_task_id"] == parent_b_task["task_id"]
+
+
+def test_terminal_parent_cannot_list_children_in_tool_or_mcp(tmp_path, monkeypatch):
+    from openjarvis.tasks import jarvis_supervisor_mcp as mcp
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    monkeypatch.setattr(mcp, "_STORE", store)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_ID", parent_id)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SOURCE", "jarvis_link")
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SCOPE", "read_only")
+    store.transition(parent_id, "VERIFYING")
+    store.transition(parent_id, "COMPLETED", expected="VERIFYING")
+
+    with bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        local_listing = AgentListTool().execute()
+    mcp_listing = mcp.handle({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {"name": "agent_list", "arguments": {}},
+    })
+    assert not local_listing.success
+    assert "owner-bound Link task" in local_listing.content
+    assert mcp_listing["result"]["isError"] is True
+    assert "no longer active" in mcp_listing["result"]["content"][0]["text"]

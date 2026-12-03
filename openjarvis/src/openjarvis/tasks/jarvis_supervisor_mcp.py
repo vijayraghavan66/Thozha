@@ -65,8 +65,8 @@ def _task_context():
         raise PermissionError("MCP task context is not an owner-bound read-only Link task")
     store = _store()
     task = store.get_task(task_id)
-    if task is None:
-        raise PermissionError("MCP Supervisor task is missing")
+    if task is None or task.get("state") not in {"PLANNING", "RUNNING", "VERIFYING"}:
+        raise PermissionError("MCP Supervisor task is missing or no longer active")
     metadata = json.loads(task.get("recovery_json") or "{}")
     capabilities = frozenset(json.loads(task.get("capabilities_json") or "[]"))
     if (

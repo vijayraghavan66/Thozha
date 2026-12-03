@@ -61,7 +61,11 @@ def enqueue_supervisor_child(store: Any, context: Any, *, agent_type: str, query
     authorization_digest = operation_digest(
         "agent_spawn",
         "supervisor-child-task",
-        {"agent_type": "link", "query_digest": query_digest},
+        {
+            "parent_task_id": context.task_id,
+            "agent_type": "link",
+            "query_digest": query_digest,
+        },
     )
     try:
         child = store.create_link_task(
@@ -74,13 +78,27 @@ def enqueue_supervisor_child(store: Any, context: Any, *, agent_type: str, query
         )
     except (ValueError, PermissionError, RuntimeError) as exc:
         return _unavailable("agent_spawn", detail=f"Child task was not queued: {exc}")
+    child_task = store.get_task(child["task_id"]) or {}
+    state = str(child_task.get("state") or child.get("status") or "UNKNOWN")
+    status = {
+        "CREATED": "queued",
+        "PLANNING": "running",
+        "RUNNING": "running",
+        "VERIFYING": "running",
+        "COMPLETED": "completed",
+        "FAILED": "failed",
+        "CANCELLED": "cancelled",
+        "REJECTED": "rejected",
+        "WAITING_APPROVAL": "waiting_approval",
+        "PAUSED": "paused",
+    }.get(state, "unknown")
     return ToolResult(
         tool_name="agent_spawn",
         content=json.dumps({
             "task_id": child["task_id"],
             "parent_task_id": context.task_id,
-            "state": "CREATED",
-            "status": "queued",
+            "state": state,
+            "status": status,
             "scope": "child_read_only",
         }),
         success=True,
@@ -105,7 +123,7 @@ def _supervisor_parent_task_for(store: Any, context: Any) -> tuple[dict[str, Any
     if context is None:
         return None
     task = store.get_task(context.task_id)
-    if task is None:
+    if task is None or task.get("state") not in {"PLANNING", "RUNNING", "VERIFYING"}:
         return None
     try:
         metadata = json.loads(task.get("recovery_json") or "{}")

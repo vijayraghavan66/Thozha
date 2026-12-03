@@ -1158,13 +1158,37 @@ class SupervisorStore:
                 raise PermissionError("parent task belongs to another owner")
             rows = self._db.execute(
                 """SELECT r.task_id,r.parent_task_id,r.status,r.scope,r.created_at,
-                          r.started_at,r.completed_at,t.state AS task_state
+                          r.started_at,r.completed_at,r.result_digest,r.result_summary,
+                          t.state AS task_state
                    FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id
                    WHERE r.parent_task_id=? AND r.owner_actor=?
                    ORDER BY r.created_at,r.task_id LIMIT ?""",
                 (parent_task_id, owner_actor, limit),
             ).fetchall()
-        return [dict(row) for row in rows]
+        children: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            if item["status"] == "COMPLETED":
+                summary = item.get("result_summary")
+                if isinstance(summary, str) and summary.strip():
+                    from openjarvis.goals.models import sanitize_public_summary
+
+                    safe_summary = sanitize_public_summary(summary, limit=240)
+                    safe_summary = re.sub(
+                        r"(?<![\w])/(?:Users|private|tmp|var|home)/[^\s,;!?]+",
+                        "[path redacted]",
+                        safe_summary,
+                    )
+                    item["result_summary"] = safe_summary[:240]
+                else:
+                    item["result_summary"] = None
+                digest = item.get("result_digest")
+                item["result_digest"] = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
+            else:
+                item["result_summary"] = None
+                item["result_digest"] = None
+            children.append(item)
+        return children
 
     def link_task_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         """Return a safe, persisted Link task status lookup without exposing its objective."""
