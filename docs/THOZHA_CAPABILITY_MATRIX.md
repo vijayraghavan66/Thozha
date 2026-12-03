@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-04
 Branch: `feature/native-mac-computer-control`  
-Evidence baseline: `fe1f7ca6cc06584d9ffe327e99861e97338336e2`, with the native overlay follow-up in this worktree.
+Evidence baseline: `7b78fe726e2e13c5ffe4e95d99f2e7947c96b2f7`, with native overlay and child-agent follow-ups recorded below.
 
 This is an evidence ledger, not a feature promise. Status labels describe the strongest verification available in the current checkout and prior isolated acceptance. Mocked or synthetic tests do not establish live OS, microphone, speaker, Android-device, or production acceptance.
 
