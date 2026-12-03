@@ -154,6 +154,62 @@ def test_synthesis_rejects_oversized_text_and_audio(tmp_path, monkeypatch):
         store.close()
 
 
+def test_synthesis_rejects_declared_oversize_before_reading_body(tmp_path):
+    backend = FakeTTSBackend()
+    app, store = _app(tmp_path, backend)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            csrf = _login(client)
+            response = client.post(
+                "/v1/web/speech/synthesize",
+                content=b'{"text":"Hello"}',
+                headers={
+                    **_headers(csrf),
+                    "Content-Type": "application/json",
+                    "Content-Length": str(32 * 1024 + 1),
+                },
+            )
+            assert response.status_code == 413
+            assert backend.calls == []
+    finally:
+        store.close()
+
+
+def test_synthesis_rejects_chunked_oversize_body(tmp_path):
+    backend = FakeTTSBackend()
+    app, store = _app(tmp_path, backend)
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            login = await client.post(
+                "/v1/web/session/login",
+                headers={"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
+                json={"username": OWNER, "password": "a sufficiently long local passphrase"},
+            )
+            assert login.status_code == 200
+            csrf = login.json()["csrf_token"]
+
+            async def body_chunks():
+                yield b'{"text":"'
+                yield b"x" * (32 * 1024)
+                yield b'"}'
+
+            response = await client.post(
+                "/v1/web/speech/synthesize",
+                content=body_chunks(),
+                headers=_headers(csrf) | {"Content-Type": "application/json"},
+            )
+            assert response.status_code == 413
+            assert backend.calls == []
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        store.close()
+
+
 def test_cancelled_web_synthesis_signals_cooperative_backend(tmp_path):
     class CooperativeTTSBackend(FakeTTSBackend):
         def __init__(self) -> None:

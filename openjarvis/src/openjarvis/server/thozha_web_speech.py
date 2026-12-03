@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MAX_WEB_TTS_TEXT_CHARS = 5_000
+MAX_WEB_TTS_REQUEST_BYTES = 32 * 1024
 MAX_WEB_TTS_AUDIO_BYTES = 32 * 1024 * 1024
 
 
@@ -37,11 +38,35 @@ def create_web_speech_router(require_web_session: Callable[..., Any]) -> APIRout
 
     @router.post("/synthesize")
     async def web_synthesize_speech(
-        body: WebSpeechSynthesize,
         request: Request,
         _principal=Depends(require_web_session),
     ) -> Response:
         """Return bounded configured-host WAV only after an owner Web-session POST."""
+        content_type = request.headers.get("content-type", "").strip().lower()
+        if content_type != "application/json":
+            raise HTTPException(status_code=415, detail="Content-Type must be application/json")
+
+        declared_length = request.headers.get("content-length")
+        if declared_length is not None:
+            try:
+                length = int(declared_length)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+            if length < 0:
+                raise HTTPException(status_code=400, detail="Invalid Content-Length")
+            if length > MAX_WEB_TTS_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="Speech request exceeds the 32 KiB limit")
+
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if len(chunks) + len(chunk) > MAX_WEB_TTS_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="Speech request exceeds the 32 KiB limit")
+            chunks.extend(chunk)
+        try:
+            body = WebSpeechSynthesize.model_validate_json(chunks)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid speech synthesis request") from exc
+
         text = body.text.strip()
         if not text:
             raise HTTPException(status_code=400, detail="Speech text must not be blank")
