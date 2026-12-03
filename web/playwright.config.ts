@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
 
-const origin = 'http://127.0.0.1:45837';
-const apiPort = '45838';
-const controlOrigin = 'http://127.0.0.1:45933';
-const controlApiPort = '45934';
+const workspacePort = process.env.THOZHA_E2E_WORKSPACE_PORT || '45837';
+const apiPort = process.env.THOZHA_E2E_API_PORT || '45838';
+const controlPort = process.env.THOZHA_E2E_CONTROL_PORT || '45933';
+const controlApiPort = process.env.THOZHA_E2E_CONTROL_API_PORT || '45934';
+for (const port of [workspacePort, apiPort, controlPort, controlApiPort]) {
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)
+    throw new Error('Playwright E2E ports must be valid TCP port numbers.');
+}
+const origin = `http://127.0.0.1:${workspacePort}`;
+const controlOrigin = `http://127.0.0.1:${controlPort}`;
 const runtime = process.env.THOZHA_E2E_PYTHON || 'python3';
 if (!/^[A-Za-z0-9_./ -]+$/.test(runtime))
   throw new Error('THOZHA_E2E_PYTHON must be a Python interpreter path.');

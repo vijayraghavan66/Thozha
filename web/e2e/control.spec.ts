@@ -433,6 +433,14 @@ test('reviews the exact operation, rejects digest mismatch, and records explicit
         );
       await page.goto(studio);
       const task = await submitTask(page, `Fixture approval: ${choice}`, 'assistant');
+      await expect
+        .poll(async () => {
+          const response = await page.request.get(`${taskPath}/${task.id}`);
+          return response.ok()
+            ? ((await response.json()) as { state: string }).state
+            : 'unavailable';
+        })
+        .toBe('WAITING_APPROVAL');
       await page
         .getByRole('navigation', { name: 'Main navigation' })
         .getByRole('link', { name: 'Approvals', exact: true })
