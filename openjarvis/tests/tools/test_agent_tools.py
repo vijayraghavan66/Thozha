@@ -202,9 +202,22 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
     inventory = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     names = {item["name"] for item in inventory["result"]["tools"]}
     assert names == {"agent_spawn", "agent_list"}
-    spawned = mcp.handle({
+    unsupported = mcp.handle({
         "jsonrpc": "2.0",
         "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "agent_spawn",
+            "arguments": {"agent_type": "implementation", "query": "Edit code"},
+        },
+    })
+    assert unsupported["result"]["isError"] is True
+    refusal = unsupported["result"]["content"][0]["text"]
+    assert "only available child role" in refusal
+    assert "cannot edit files" in refusal
+    spawned = mcp.handle({
+        "jsonrpc": "2.0",
+        "id": 3,
         "method": "tools/call",
         "params": {
             "name": "agent_spawn",
@@ -215,23 +228,26 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
     child_id = json.loads(spawned["result"]["content"][0]["text"])["task_id"]
     listed = mcp.handle({
         "jsonrpc": "2.0",
-        "id": 3,
+        "id": 4,
         "method": "tools/call",
         "params": {"name": "agent_list", "arguments": {}},
     })
     rows = json.loads(listed["result"]["content"][0]["text"])
-    assert rows == [{
-        "task_id": child_id,
-        "parent_task_id": parent_id,
-        "status": "CREATED",
-        "scope": '["child_read_only"]',
-        "created_at": rows[0]["created_at"],
-        "started_at": None,
-        "completed_at": None,
-        "task_state": "CREATED",
-        "result_digest": None,
-        "result_summary": None,
-    }]
+    assert len(rows) == 1
+    assert rows[0]["task_id"] == child_id
+    assert rows[0]["parent_task_id"] == parent_id
+    assert rows[0]["status"] == rows[0]["task_state"] == "CREATED"
+    assert rows[0]["scope"] == '["child_read_only"]'
+    assert rows[0]["agent_identity"] == "Codex Link · read-only"
+    assert rows[0]["assigned_task_title"] == "Read MCP fixture"
+    assert rows[0]["progress_summary"] == "Queued for an independent worker."
+    assert rows[0]["latest_activity"] == "Child task progress updated."
+    assert isinstance(rows[0]["latest_activity_at"], str)
+    assert rows[0]["tool_activity_summary"] == (
+        "No external tools were used; this child is read-only."
+    )
+    assert rows[0]["result_digest"] is None
+    assert rows[0]["result_summary"] is None
     assert "objective_text" not in rows[0]
     assert rows[0]["result_summary"] is None
     assert rows[0]["result_digest"] is None

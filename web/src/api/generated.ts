@@ -983,13 +983,21 @@ export interface components {
         };
         WebTaskChildList: {
             parent_task_id: string;
+            aggregate_summary: string | null;
             children: components["schemas"]["WebTaskChildResult"][];
         };
         WebTaskChildResult: {
             task_id: string;
             parent_task_id: string;
+            agent_identity: string;
+            assigned_task_title: string;
             /** @enum {string} */
             state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
+            progress_summary: string;
+            latest_activity: string;
+            /** Format: date-time */
+            latest_activity_at: string | null;
+            tool_activity_summary: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */

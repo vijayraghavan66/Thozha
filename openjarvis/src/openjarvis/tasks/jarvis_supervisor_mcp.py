@@ -94,7 +94,13 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
         or arguments.get("agent_type") != "link"
         or not isinstance(arguments.get("query"), str)
     ):
-        return _text("Child task arguments are invalid.", True)
+        return _text(
+            "agent_spawn accepts exactly agent_type='link' and a query string "
+            "(1–4000 characters). This is the only available child role and it "
+            "is read-only: it cannot edit files or use external tools. Do not "
+            "add role, workspace, or capability fields.",
+            True,
+        )
     try:
         store, task_id, source, scope, capabilities = _task_context()
         with bind_task(

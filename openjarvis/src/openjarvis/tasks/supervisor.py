@@ -1157,9 +1157,16 @@ class SupervisorStore:
             if metadata.get("owner_actor") != owner_actor:
                 raise PermissionError("parent task belongs to another owner")
             rows = self._db.execute(
-                """SELECT r.task_id,r.parent_task_id,r.status,r.scope,r.created_at,
+                """SELECT r.task_id,r.parent_task_id,r.status,r.scope,r.title,r.created_at,
                           r.started_at,r.completed_at,r.result_digest,r.result_summary,
-                          t.state AS task_state
+                          t.state AS task_state,t.current_step,
+                          (SELECT event_type FROM task_events e WHERE e.task_id=r.task_id
+                           ORDER BY e.seq DESC LIMIT 1) AS latest_event_type,
+                          (SELECT created_at FROM task_events e WHERE e.task_id=r.task_id
+                           ORDER BY e.seq DESC LIMIT 1) AS latest_event_at,
+                          (SELECT COUNT(*) FROM task_events e WHERE e.task_id=r.task_id
+                           AND (e.event_type LIKE 'mcp.%' OR e.event_type LIKE 'mac.desktop.%'
+                                OR e.event_type LIKE 'development.%')) AS tool_activity_count
                    FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id
                    WHERE r.parent_task_id=? AND r.owner_actor=?
                    ORDER BY r.created_at,r.task_id LIMIT ?""",
@@ -1168,6 +1175,61 @@ class SupervisorStore:
         children: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
+            item["agent_identity"] = "Codex Link · read-only"
+            title = item.pop("title", None)
+            if isinstance(title, str) and title.strip():
+                from openjarvis.goals.models import sanitize_public_summary
+
+                safe_title = sanitize_public_summary(title, limit=72)
+                safe_title = re.sub(
+                    r"(?<![\w])/(?:Users|private|tmp|var|home)/[^\s,;!?]+",
+                    "[path redacted]",
+                    safe_title,
+                )
+                item["assigned_task_title"] = safe_title[:72]
+            else:
+                item["assigned_task_title"] = "Read-only delegated task"
+            state = item.get("task_state")
+            step = item.pop("current_step", None)
+            terminal_states = {"CREATED", "COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
+            step_summary = (
+                {
+                    "codex_link": "Running the independent Codex task.",
+                    "approval": "Waiting for owner approval.",
+                    "response_verification": "Verifying the child response.",
+                    "worker_interrupted": "Paused after the child worker stopped.",
+                }.get(step)
+                if state not in terminal_states
+                else None
+            )
+            item["progress_summary"] = step_summary or {
+                "CREATED": "Queued for an independent worker.",
+                "PLANNING": "Preparing a read-only analysis.",
+                "RUNNING": "Executing an independent read-only task.",
+                "VERIFYING": "Checking the child result.",
+                "WAITING_APPROVAL": "Waiting for owner approval.",
+                "PAUSED": "Paused; owner review is required.",
+                "COMPLETED": "Child result is ready.",
+                "FAILED": "Child execution failed.",
+                "CANCELLED": "Child task was cancelled.",
+                "REJECTED": "Child task was rejected.",
+            }.get(state, "Child task status is unavailable.")
+            item["latest_activity"] = {
+                "link_task.started": "Child execution started.",
+                "link_task.completed": "Child result completed.",
+                "link_task.failed": "Child execution failed.",
+                "task.state": "Child task state updated.",
+                "task.model_process_cleanup_pending": "Child process cleanup is pending.",
+                "task.model_process_cleanup_confirmed": "Child process cleanup completed.",
+            }.get(item.get("latest_event_type"), "Child task progress updated.")
+            item.pop("latest_event_type", None)
+            item["latest_activity_at"] = item.pop("latest_event_at", None)
+            tool_count = item.pop("tool_activity_count", 0)
+            item["tool_activity_summary"] = (
+                f"{tool_count} supervised tool events recorded."
+                if tool_count
+                else "No external tools were used; this child is read-only."
+            )
             if item["status"] == "COMPLETED":
                 summary = item.get("result_summary")
                 if isinstance(summary, str) and summary.strip():

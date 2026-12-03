@@ -593,21 +593,29 @@ def test_child_task_status_is_owner_scoped_and_never_returns_prompts_or_raw_resu
     assert response.status_code == 200
     body = response.json()
     assert body["parent_task_id"] == parent["task_id"]
-    assert body["children"] == [{
-        "task_id": child["task_id"],
-        "parent_task_id": parent["task_id"],
-        "state": "COMPLETED",
-        "created_at": body["children"][0]["created_at"],
-        "started_at": body["children"][0]["started_at"],
-        "completed_at": body["children"][0]["completed_at"],
-        "result_digest": store.link_task_run(child["task_id"])["result_digest"],
-        "result_summary": body["children"][0]["result_summary"],
-    }]
-    summary = body["children"][0]["result_summary"] or ""
+    assert body["aggregate_summary"].startswith(
+        "Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected."
+    )
+    child_body = body["children"][0]
+    assert child_body["task_id"] == child["task_id"]
+    assert child_body["parent_task_id"] == parent["task_id"]
+    assert child_body["state"] == "COMPLETED"
+    assert child_body["agent_identity"] == "Codex Link · read-only"
+    assert child_body["assigned_task_title"]
+    assert child_body["progress_summary"] == "Child result is ready."
+    assert child_body["latest_activity"] == "Child task state updated."
+    assert child_body["tool_activity_summary"] == (
+        "No external tools were used; this child is read-only."
+    )
+    assert child_body["result_digest"] == store.link_task_run(child["task_id"])["result_digest"]
+    summary = child_body["result_summary"] or ""
+    assert child_body["assigned_task_title"] in body["aggregate_summary"]
+    assert summary in body["aggregate_summary"]
     assert "private-child-token" not in summary
     assert "/Users/private" not in summary
-    assert "objective_text" not in body["children"][0]
-    assert "result_text" not in body["children"][0]
+    assert child_body["assigned_task_title"] != "Sensitive child prompt must remain private."
+    assert "objective_text" not in child_body
+    assert "result_text" not in child_body
 
     other = store.create_link_task(
         "Other device parent.",

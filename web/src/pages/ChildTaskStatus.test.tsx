@@ -11,7 +11,13 @@ const childTaskId = 'b'.repeat(32);
 const child = (state: SupervisorChildTask['state']): SupervisorChildTask => ({
   task_id: childTaskId,
   parent_task_id: parentTaskId,
+  agent_identity: 'Codex Link · read-only',
+  assigned_task_title: 'Read the fixture summary',
   state,
+  progress_summary: state === 'COMPLETED' ? 'Child result is ready.' : 'Executing an independent read-only task.',
+  latest_activity: state === 'COMPLETED' ? 'Child result completed.' : 'Child execution started.',
+  latest_activity_at: '2026-12-03T04:00:05Z',
+  tool_activity_summary: 'No external tools were used; this child is read-only.',
   created_at: '2026-12-03T04:00:00Z',
   started_at: '2026-12-03T04:00:01Z',
   completed_at: state === 'COMPLETED' ? '2026-12-03T04:00:05Z' : null,
@@ -52,12 +58,21 @@ describe('child task status panel', () => {
     };
     const listChildTasks = vi.fn().mockResolvedValue({
       parent_task_id: parentTaskId,
+      aggregate_summary: 'Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected.',
       children: [{ ...child('COMPLETED'), ...privateFields }],
     });
     renderPanel(listChildTasks);
 
     expect(await screen.findByText(childTaskId)).toBeVisible();
+    expect(screen.getByText('Codex Link · read-only')).toBeVisible();
+    expect(screen.getByText('Read the fixture summary')).toBeVisible();
     expect(screen.getByText('COMPLETED')).toBeVisible();
+    expect(screen.getByText('Child result is ready.')).toBeVisible();
+    expect(screen.getByText(/Latest activity: Child result completed\./)).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Aggregated child results' })).toBeVisible();
+    expect(
+      screen.getByText('Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected.')
+    ).toBeVisible();
     expect(screen.getByText('Finished with a safe summary.')).toBeVisible();
     expect(screen.getByText(`Result SHA-256: ${'c'.repeat(64)}`)).toBeVisible();
     expect(screen.queryByText(privateFields.prompt)).not.toBeInTheDocument();

@@ -650,7 +650,7 @@ paths:
       tags: [companion]
       responses:
         '200':
-          description: Owner-scoped status for bounded read-only child tasks.
+          description: Owner-scoped child identity, assigned-task title, safe progress and activity summaries, and aggregate completed results; prompts and raw results are withheld.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WebTaskChildList' }
@@ -1980,11 +1980,17 @@ components:
     WebTaskChildResult:
       type: object
       additionalProperties: false
-      required: [task_id, parent_task_id, state, created_at, started_at, completed_at, result_digest, result_summary]
+      required: [task_id, parent_task_id, agent_identity, assigned_task_title, state, progress_summary, latest_activity, latest_activity_at, tool_activity_summary, created_at, started_at, completed_at, result_digest, result_summary]
       properties:
         task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
         parent_task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        agent_identity: { type: string, minLength: 1, maxLength: 80 }
+        assigned_task_title: { type: string, minLength: 1, maxLength: 72 }
         state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
+        progress_summary: { type: string, maxLength: 200 }
+        latest_activity: { type: string, maxLength: 180 }
+        latest_activity_at: { type: [string, 'null'], format: date-time }
+        tool_activity_summary: { type: string, maxLength: 180 }
         created_at: { type: string, format: date-time }
         started_at: { type: [string, 'null'], format: date-time }
         completed_at: { type: [string, 'null'], format: date-time }
@@ -1993,9 +1999,10 @@ components:
     WebTaskChildList:
       type: object
       additionalProperties: false
-      required: [parent_task_id, children]
+      required: [parent_task_id, aggregate_summary, children]
       properties:
         parent_task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        aggregate_summary: { type: [string, 'null'], maxLength: 1200 }
         children:
           type: array
           maxItems: 3

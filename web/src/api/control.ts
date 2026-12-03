@@ -79,7 +79,13 @@ const childTask = z
   .object({
     task_id: id,
     parent_task_id: id,
+    agent_identity: z.string().min(1).max(80),
+    assigned_task_title: z.string().min(1).max(72),
     state: taskState,
+    progress_summary: z.string().max(200),
+    latest_activity: z.string().max(180),
+    latest_activity_at: date.nullable(),
+    tool_activity_summary: z.string().max(180),
     created_at: date,
     started_at: date.nullable(),
     completed_at: date.nullable(),
@@ -90,6 +96,7 @@ const childTask = z
 const childTaskList = z
   .object({
     parent_task_id: id,
+    aggregate_summary: z.string().max(1200).nullable(),
     children: z.array(childTask).max(3),
   })
   .strict() satisfies z.ZodType<Schemas['WebTaskChildList']>;

@@ -12,11 +12,18 @@ describe('browser Web API', () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       Response.json({
         parent_task_id: parentTaskId,
+        aggregate_summary: 'Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected.',
         children: [
           {
             task_id: childTaskId,
             parent_task_id: parentTaskId,
+            agent_identity: 'Codex Link · read-only',
+            assigned_task_title: 'Read the fixture summary',
             state: 'COMPLETED',
+            progress_summary: 'Child result is ready.',
+            latest_activity: 'Child result completed.',
+            latest_activity_at: '2026-12-03T04:00:05Z',
+            tool_activity_summary: 'No external tools were used; this child is read-only.',
             created_at: '2026-12-03T04:00:00Z',
             started_at: '2026-12-03T04:00:01Z',
             completed_at: '2026-12-03T04:00:05Z',
@@ -30,6 +37,7 @@ describe('browser Web API', () => {
 
     await expect(api.listChildTasks(parentTaskId)).resolves.toMatchObject({
       parent_task_id: parentTaskId,
+      aggregate_summary: 'Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected.',
       children: [{ task_id: childTaskId, result_summary: 'Bounded child result summary' }],
     });
     const [url, init] = fetcher.mock.calls[0];

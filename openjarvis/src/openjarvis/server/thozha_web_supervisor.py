@@ -856,13 +856,46 @@ def create_web_supervisor_router(
         allowed = devices_for(request, principal, store)
         _, owner_actor = _require_web_task_owner(store, task_id, allowed)
         children = store.child_link_tasks(task_id, owner_actor=owner_actor)
+        completed = [item for item in children if item["task_state"] == "COMPLETED"]
+        terminal = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
+        all_terminal = bool(children) and all(
+            item["task_state"] in terminal for item in children
+        )
+        counts = {
+            state: sum(1 for item in children if item["task_state"] == state)
+            for state in terminal
+        }
+        aggregate_parts = [
+            f"{len(completed)} completed",
+            f"{counts['FAILED']} failed",
+            f"{counts['CANCELLED']} cancelled",
+            f"{counts['REJECTED']} rejected",
+        ]
+        aggregate_summary = None
+        if all_terminal:
+            aggregate_summary = "Delegated results: " + ", ".join(aggregate_parts) + "."
+            result_lines = [
+                f"{item['assigned_task_title']}: {item['result_summary']}"
+                for item in completed
+                if item.get("assigned_task_title") and item.get("result_summary")
+            ]
+            if result_lines:
+                aggregate_summary += " " + " ".join(result_lines)
+            aggregate_summary = aggregate_summary[:1200]
         return {
             "parent_task_id": task_id,
+            "aggregate_summary": aggregate_summary,
             "children": [
                 {
                     "task_id": item["task_id"],
                     "parent_task_id": item["parent_task_id"],
+                    "agent_identity": item["agent_identity"],
+                    "assigned_task_title": item["assigned_task_title"],
                     "state": item["task_state"],
+                    "progress_summary": item["progress_summary"],
+                    "latest_activity": item["latest_activity"],
+                    "latest_activity_at": item["latest_activity_at"],
+                    "tool_activity_summary": item["tool_activity_summary"],
                     "created_at": item["created_at"],
                     "started_at": item["started_at"],
                     "completed_at": item["completed_at"],
