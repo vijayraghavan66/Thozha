@@ -4,12 +4,14 @@ import os
 import stat
 import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openjarvis.server import thozha_web_auth
+from openjarvis.speech._stubs import TranscriptionResult
 from openjarvis.server.thozha_web_auth import (
     CSRF_COOKIE,
     SESSION_COOKIE,
@@ -265,6 +267,80 @@ def test_mutations_require_same_origin_and_csrf_token(tmp_path):
             assert valid.status_code == 204
             assert "max-age=0" in ";".join(valid.headers.get_list("set-cookie")).lower()
             assert client.get("/v1/web/session").status_code == 401
+    finally:
+        store.close()
+
+
+def test_web_owner_session_is_auth_boundary_when_host_api_key_is_configured(tmp_path):
+    from openjarvis.server.auth_middleware import AuthMiddleware
+
+    app, store = _app(tmp_path)
+    app.add_middleware(AuthMiddleware, api_key="oj_sk_host_only_test_key")
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            assert client.get("/v1/web/session").status_code == 401
+            login = _login(client)
+            assert login.status_code == 200
+            assert client.get("/v1/web/session").status_code == 200
+            assert client.get("/v1/models").status_code == 401
+            assert (
+                client.get(
+                    "/v1/models",
+                    headers={"Authorization": "Bearer oj_sk_host_only_test_key"},
+                ).status_code
+                == 404
+            )
+    finally:
+        store.close()
+
+
+def test_web_speech_upload_requires_owner_session_origin_and_csrf(tmp_path):
+    from openjarvis.server.auth_middleware import AuthMiddleware
+
+    app, store = _app(tmp_path)
+    backend = MagicMock()
+    backend.transcribe.return_value = TranscriptionResult(
+        text="final transcript",
+        language="en",
+        confidence=0.9,
+        duration_seconds=1.0,
+        segments=[],
+    )
+    app.state.speech_backend = backend
+    from openjarvis.server.thozha_web_speech import create_web_speech_router
+
+    app.include_router(create_web_speech_router(thozha_web_auth.require_web_session))
+    app.add_middleware(AuthMiddleware, api_key="oj_sk_host_only_test_key")
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            path = thozha_web_auth.WEB_SPEECH_UPLOAD_PATH
+            upload = {"file": ("dictation.wav", b"fixture audio", "audio/wav")}
+            assert client.post(path, files=upload).status_code == 401
+            backend.transcribe.assert_not_called()
+
+            login = _login(client)
+            assert login.status_code == 200
+            headers = {
+                "Origin": ORIGIN,
+                "Sec-Fetch-Site": "same-origin",
+                "X-Thozha-CSRF": login.json()["csrf_token"],
+            }
+            response = client.post(path, files=upload, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["text"] == "final transcript"
+            assert response.headers["cache-control"] == "no-store"
+            assert client.get("/v1/models").status_code == 401
+            backend.transcribe.assert_called_once_with(
+                b"fixture audio", format="wav", language=None
+            )
+
+            wrong_origin = client.post(
+                path,
+                files=upload,
+                headers={**headers, "Origin": "https://attacker.test"},
+            )
+            assert wrong_origin.status_code == 403
+            assert backend.transcribe.call_count == 1
     finally:
         store.close()
 

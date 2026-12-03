@@ -85,6 +85,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         endpoints. This only applies when an API key is configured at all, so
         keyless local use is unchanged.
         """
+        if path == "/v1/web" or path.startswith("/v1/web/"):
+            # Browser Web routes use the owner-bound session and CSRF checks;
+            # they never receive the host API key.
+            return False
         return (
             path.startswith("/v1/")
             or path.startswith("/api/")

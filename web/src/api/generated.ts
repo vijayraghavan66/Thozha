@@ -1,4 +1,4 @@
-// Generated from openapi/thozha-v1.yaml at supplied OpenAPI file.
+// Generated from openapi/thozha-v1.yaml at working-tree OpenAPI.
 // Do not edit. Run npm run contract:generate.
 
 export interface paths {
@@ -338,6 +338,22 @@ export interface paths {
         get: operations["getWebSupervisorChildTasks"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/web/speech/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["transcribeWebSpeech"];
         delete?: never;
         options?: never;
         head?: never;
@@ -980,6 +996,12 @@ export interface components {
             completed_at: string | null;
             result_digest: string | null;
             result_summary: string | null;
+        };
+        WebSpeechTranscription: {
+            text: string;
+            language: string | null;
+            confidence: number | null;
+            duration_seconds: number;
         };
         WebTaskEventPage: {
             task_id: string;
@@ -1993,6 +2015,61 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    transcribeWebSpeech: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description Audio file up to 32 MiB.
+                     */
+                    file: string;
+                    language?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Final transcript. No partial or simulated text is returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebSpeechTranscription"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Speech upload exceeds the bounded request size. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Multipart speech uploads are allowed only on this authenticated route. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Speech recognition is not configured on this host. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getWebSupervisorTaskEvents: {

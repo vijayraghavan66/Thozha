@@ -593,6 +593,8 @@ def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tm
         "development_capabilities_revoked": 0,
         "cleanup_pending": False,
         "model_process_cancel_pending": False,
+        "child_process_cleanup_pending": [],
+        "child_task_ids": [],
         "summary": "Task cancelled. No VM workspace had been staged.",
     }
     assert store.get_task(task_id)["state"] == "CANCELLED"

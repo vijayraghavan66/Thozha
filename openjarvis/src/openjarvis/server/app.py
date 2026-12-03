@@ -719,6 +719,9 @@ def create_app(
                 is_web_device_mapped,
             )
         )
+        from openjarvis.server.thozha_web_speech import create_web_speech_router
+
+        app.include_router(create_web_speech_router(require_web_session))
 
         # Web automations are opt-in and use a dedicated, owner-only store.
         # They never share the generic scheduler database, and the scheduler

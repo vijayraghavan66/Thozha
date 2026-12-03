@@ -34,6 +34,7 @@ MIN_PASSWORD_HASH_ITERATIONS = 100_000
 MAX_PASSWORD_HASH_ITERATIONS = 2_000_000
 DEFAULT_PASSWORD_HASH_ITERATIONS = 600_000
 MAX_LOGIN_BODY_BYTES = 4096
+WEB_SPEECH_UPLOAD_PATH = "/v1/web/speech/transcribe"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _CSRF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _WEB_ATTACHMENT_UPLOAD_PATH_RE = re.compile(
@@ -490,7 +491,16 @@ def require_web_session(request: Request) -> WebPrincipal:
             and _WEB_ATTACHMENT_UPLOAD_PATH_RE.fullmatch(request.url.path)
             and content_type in _WEB_ATTACHMENT_MEDIA_TYPES
         )
-        if content_type != "application/json" and not is_allowed_attachment:
+        is_allowed_speech_upload = (
+            request.method.upper() == "POST"
+            and request.url.path == WEB_SPEECH_UPLOAD_PATH
+            and content_type == "multipart/form-data"
+        )
+        if (
+            content_type != "application/json"
+            and not is_allowed_attachment
+            and not is_allowed_speech_upload
+        ):
             raise HTTPException(
                 status_code=415,
                 detail="Content-Type must be application/json or an allowed attachment type",
