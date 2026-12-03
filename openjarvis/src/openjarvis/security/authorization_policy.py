@@ -117,6 +117,12 @@ def _is_negated_mention(
             suffix,
         ):
             return True
+        nearby = objective[max(0, start - 80) : start + len(mention) + 80].casefold()
+        if re.search(
+            r"\bleave\b[^.;!?\n]{0,120}\b(?:untouched|alone|unchanged)\b",
+            nearby,
+        ):
+            return True
     return False
 
 
@@ -198,7 +204,8 @@ def _extract_youtube_query(objective: str) -> str | None:
         if not match:
             continue
         query = re.split(
-            r"\s+(?:and\s+(?:show|display|return|summari[sz]e)|show\s+me|in\s+safari|on\s+safari)\b|[,;.!?\n]",
+            r"\s+(?:and\s+(?:show|display|return|summari[sz]e)|show\s+me|in\s+safari|on\s+safari)\b|"
+            r"\s+using\s+(?:the\s+)?isolated\s+task\s+browser\b|[,;.!?\n]",
             match.group(1),
             maxsplit=1,
             flags=re.IGNORECASE,
@@ -407,8 +414,21 @@ def derive_task_authorization_scope(
             "operations": ["navigate", "search", "read", "screenshot"],
             "query": query,
         }
-        if not re.search(r"\bsafari\b", objective, re.I) and not _is_negated_mention(
-            objective, "chrome"
+        isolated_task_browser = re.search(
+            r"\b(?:isolated|task-owned)\s+task\s+browser\b", objective, re.I
+        )
+        if isolated_task_browser:
+            scope["apps"] = sorted(set(scope["apps"]) | {"agent-browser"})
+        safari_requested = (
+            bool(re.search(r"\bsafari\b", objective, re.I))
+            and not _is_negated_mention(objective, "safari")
+        )
+        chrome_requested = (
+            bool(re.search(r"\bchrome\b", objective, re.I))
+            and not _is_negated_mention(objective, "chrome")
+        )
+        if not safari_requested and (
+            not chrome_requested or bool(isolated_task_browser)
         ):
             scope["background_youtube"] = True
     if "agent-browser" in apps:

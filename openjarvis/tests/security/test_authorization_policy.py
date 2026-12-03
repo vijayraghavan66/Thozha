@@ -78,6 +78,37 @@ def test_owner_objective_creates_exact_safari_youtube_task_scope(tmp_path, monke
     store.close()
 
 
+def test_isolated_youtube_browser_instruction_does_not_expand_query_scope(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "agent-browser")
+    objective = (
+        "Search YouTube for Avengers Doomsday trailer using the isolated task browser. "
+        "Return up to five real result titles and URLs and leave my personal Safari "
+        "and Chrome sessions untouched."
+    )
+    store, task_ref = _link_task(tmp_path, objective)
+    task = store.get_task(task_ref["task_id"])
+    scope, _ = task_authorization_scope(task)
+    assert scope["public_browser"]["query"] == "Avengers Doomsday trailer"
+    assert scope["apps"] == ["agent-browser"]
+    assert scope["background_youtube"] is True
+    decision = classify_mac_operation(
+        task,
+        tool="background_browser_youtube_search",
+        arguments={"query": "Avengers Doomsday trailer"},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    )
+    assert decision.outcome == "ALLOWED_WITH_TASK_SCOPE"
+    assert classify_mac_operation(
+        task,
+        tool="background_browser_youtube_search",
+        arguments={"query": "Avengers Doomsday trailer using the isolated task browser"},
+        allowlisted_apps=frozenset({"agent-browser"}),
+    ).outcome == "DENIED"
+    store.close()
+
+
 def test_chrome_public_search_visual_scope_and_safe_target_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "agent-browser")
     objective = "Open Chrome and search Google for macOS Accessibility API. Use computer use and inspect the screen."
