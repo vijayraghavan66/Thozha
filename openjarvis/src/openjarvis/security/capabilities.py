@@ -24,6 +24,7 @@ class Capability(str, Enum):
     MEMORY_WRITE = "memory:write"
     CHANNEL_SEND = "channel:send"
     TOOL_INVOKE = "tool:invoke"
+    AGENT_SPAWN = "agent:spawn"
     SCHEDULE_CREATE = "schedule:create"
     SYSTEM_ADMIN = "system:admin"
 
@@ -211,7 +212,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "agent_kill": [Capability.SYSTEM_ADMIN],
     "agent_list": [Capability.SYSTEM_ADMIN],
     "agent_send": [Capability.SYSTEM_ADMIN],
-    "agent_spawn": [Capability.SYSTEM_ADMIN],
+    "agent_spawn": [Capability.AGENT_SPAWN],
     "apply_patch": [Capability.FILE_WRITE],
     "audio_transcribe": [Capability.FILE_READ, Capability.NETWORK_FETCH],
     "browser_axtree": [Capability.NETWORK_FETCH],

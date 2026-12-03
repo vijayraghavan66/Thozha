@@ -758,10 +758,66 @@ def test_link_capability_sets_keep_mac_diagnostics_separate_from_read_only():
 
     assert is_link_scope(["read_only"])
     assert is_link_scope(["mac_read"])
-    assert LINK_SCOPE_CAPABILITIES["read_only"] == frozenset({"file:read"})
+    assert LINK_SCOPE_CAPABILITIES["read_only"] == frozenset({"file:read", "agent:spawn"})
+    assert LINK_SCOPE_CAPABILITIES["child_read_only"] == frozenset({"file:read"})
     assert LINK_SCOPE_CAPABILITIES["mac_read"] == frozenset(
         {"file:read", "tool:read"}
     )
+
+
+def test_child_read_only_scope_disables_all_codex_tool_servers():
+    from openjarvis.engine.codex_sdk import _config_overrides
+    from openjarvis.tasks.supervisor import bind_task
+
+    with bind_task(
+        "f" * 32,
+        source="jarvis_link",
+        scope="child_read_only",
+        allowed_capabilities=frozenset({"file:read"}),
+    ):
+        overrides = _config_overrides("control")
+    assert "mcp_servers.jarvis_mac.enabled=false" in overrides
+    assert "mcp_servers.jarvis_dev.enabled=false" in overrides
+    assert "features.shell_tool=false" in overrides
+    assert "features.unified_exec=false" in overrides
+
+
+def test_codex_supervisor_mcp_is_exposed_only_to_read_only_parent(tmp_path, monkeypatch):
+    import openjarvis.tasks.supervisor as supervisor
+    from openjarvis.engine.codex_sdk import _config_overrides
+
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    parent = store.create_link_task(
+        "Read-only parent request",
+        capability_scope=["read_only"],
+        idempotency_key="codex-supervisor-mcp-parent-001",
+        owner_actor="device:" + "c" * 32,
+    )
+    with supervisor.bind_task(
+        parent["task_id"], source="jarvis_link", scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        parent_overrides = _config_overrides("control")
+    assert "mcp_servers.jarvis_supervisor.enabled=true" in parent_overrides
+    assert any(item.startswith("mcp_servers.jarvis_supervisor.args=[") for item in parent_overrides)
+
+    with supervisor.bind_task(
+        "d" * 32, source="jarvis_link", scope="child_read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["child_read_only"],
+    ):
+        child_overrides = _config_overrides("control")
+    assert "mcp_servers.jarvis_supervisor.enabled=false" in child_overrides
+    assert 'mcp_servers.jarvis_supervisor.command="/usr/bin/false"' in child_overrides
+
+    with supervisor.bind_task(
+        "e" * 32, source="jarvis_link", scope="development",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["development"],
+    ):
+        development_overrides = _config_overrides("control")
+    assert "mcp_servers.jarvis_supervisor.enabled=false" in development_overrides
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
 def test_read_only_mac_tool_records_content_free_supervisor_events(tmp_path, monkeypatch):

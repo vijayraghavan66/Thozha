@@ -2652,41 +2652,54 @@ def _post_cancel_link_task_cleanup(
     store: Any, task_id: str, actor: str, result: dict[str, Any]
 ) -> dict[str, Any]:
     """Stop host/guest execution and persist retryable cleanup after cancellation."""
-    if result.get("state") != "CANCELLED":
+    parent_cancelled = result.get("state") == "CANCELLED"
+    child_task_ids = result.get("child_task_ids") or []
+    if not parent_cancelled and not child_task_ids:
         return result
 
     model_cancel_pending = False
     model_cancel_active = False
-    try:
-        from openjarvis.engine.codex_sdk import cancel_active_codex_task
-
-        model_result = cancel_active_codex_task(task_id)
-        model_cancel_active = bool(model_result.get("active"))
-        model_cancel_pending = not bool(model_result.get("confirmed"))
-        store.record_model_process_cleanup(
-            task_id,
-            confirmed=not model_cancel_pending,
-            error_type="termination_unconfirmed" if model_cancel_pending else None,
-        )
-        store.record_event(task_id, "task.model_process_cancelled", {
-            "active": model_cancel_active,
-            "confirmed": not model_cancel_pending,
-            "mcp_processes_stopped": int(model_result.get("mcp_processes_stopped", 0)),
-        })
-    except Exception as exc:
-        model_cancel_active = True
-        model_cancel_pending = True
+    model_cleanup_pending: list[str] = []
+    cleanup_task_ids = ([task_id] if parent_cancelled else []) + [
+        child_id for child_id in child_task_ids
+        if isinstance(child_id, str) and re.fullmatch(r"[0-9a-f]{32}", child_id)
+    ]
+    for cleanup_task_id in cleanup_task_ids:
         try:
+            from openjarvis.engine.codex_sdk import cancel_active_codex_task
+
+            model_result = cancel_active_codex_task(cleanup_task_id)
+            active = bool(model_result.get("active"))
+            confirmed = bool(model_result.get("confirmed"))
+            model_cancel_active = model_cancel_active or active
+            if not confirmed:
+                model_cancel_pending = True
+                model_cleanup_pending.append(cleanup_task_id)
             store.record_model_process_cleanup(
-                task_id, confirmed=False, error_type=type(exc).__name__
+                cleanup_task_id,
+                confirmed=confirmed,
+                error_type="termination_unconfirmed" if not confirmed else None,
             )
-        except Exception:
+            store.record_event(cleanup_task_id, "task.model_process_cancelled", {
+                "active": active,
+                "confirmed": confirmed,
+                "mcp_processes_stopped": int(model_result.get("mcp_processes_stopped", 0)),
+            })
+        except Exception as exc:
+            model_cancel_active = True
+            model_cancel_pending = True
+            model_cleanup_pending.append(cleanup_task_id)
+            try:
+                store.record_model_process_cleanup(
+                    cleanup_task_id, confirmed=False, error_type=type(exc).__name__
+                )
+            except Exception:
+                logger.warning(
+                    "Codex cleanup retry state could not be persisted (%s)", type(exc).__name__
+                )
             logger.warning(
-                "Codex cleanup retry state could not be persisted (%s)", type(exc).__name__
+                "Codex process cleanup after cancellation failed (%s)", type(exc).__name__
             )
-        logger.warning(
-            "Codex process cleanup after cancellation failed (%s)", type(exc).__name__
-        )
 
     capability_revoked = 0
     try:
@@ -2755,7 +2768,14 @@ def _post_cancel_link_task_cleanup(
         )
     result["cleanup_pending"] = not cleanup_confirmed or model_cancel_pending
     result["model_process_cancel_pending"] = model_cancel_pending
-    if model_cancel_pending:
+    result["child_process_cleanup_pending"] = model_cleanup_pending
+    if not parent_cancelled and child_task_ids:
+        result["summary"] = (
+            "Child tasks were cancelled. Process cleanup will retry for any child whose termination was not confirmed."
+            if model_cleanup_pending
+            else "Child tasks were cancelled and child process termination was confirmed."
+        )
+    elif model_cancel_pending:
         result["summary"] = (
             "Cancellation was recorded, but Codex process termination could not be "
             "confirmed. Cleanup will retry; check task history before resubmitting."

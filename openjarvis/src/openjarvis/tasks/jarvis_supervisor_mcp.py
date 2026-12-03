@@ -1,0 +1,169 @@
+"""Small task-scoped MCP bridge for queuing read-only child Link tasks."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from typing import Any
+
+from openjarvis.tasks.supervisor import (
+    LINK_SCOPE_CAPABILITIES,
+    SupervisorStore,
+    bind_task,
+    current_task_context,
+)
+from openjarvis.tools.agent_tools import enqueue_supervisor_child, list_supervisor_children
+
+PROTOCOL = "2025-03-26"
+_TASK_ID_OK = re.compile(r"^[0-9a-f]{32}$")
+_STORE: SupervisorStore | None = None
+TOOLS = [
+    {
+        "name": "agent_spawn",
+        "description": (
+            "Queue a bounded read-only child Link task under the current owner task. "
+            "The durable Link runner starts it after the parent turn releases its worker slot."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["agent_type", "query"],
+            "properties": {
+                "agent_type": {"type": "string", "enum": ["link"]},
+                "query": {"type": "string", "minLength": 1, "maxLength": 4000},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "agent_list",
+        "description": "List bounded status-only records for child tasks owned by this task.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+]
+
+
+def _store() -> SupervisorStore:
+    global _STORE
+    if _STORE is None:
+        _STORE = SupervisorStore(
+            db_path=os.environ.get("JARVIS_SUPERVISOR_DB") or None,
+            run_recovery=False,
+        )
+    return _STORE
+
+
+def _task_context():
+    task_id = os.environ.get("JARVIS_SUPERVISOR_TASK_ID", "")
+    source = os.environ.get("JARVIS_SUPERVISOR_TASK_SOURCE", "")
+    scope = os.environ.get("JARVIS_SUPERVISOR_TASK_SCOPE", "")
+    if (
+        not _TASK_ID_OK.fullmatch(task_id)
+        or source != "jarvis_link"
+        or scope != "read_only"
+    ):
+        raise PermissionError("MCP task context is not an owner-bound read-only Link task")
+    store = _store()
+    task = store.get_task(task_id)
+    if task is None:
+        raise PermissionError("MCP Supervisor task is missing")
+    metadata = json.loads(task.get("recovery_json") or "{}")
+    capabilities = frozenset(json.loads(task.get("capabilities_json") or "[]"))
+    if (
+        metadata.get("source") != source
+        or metadata.get("scope") != scope
+        or not metadata.get("owner_actor")
+        or capabilities != LINK_SCOPE_CAPABILITIES["read_only"]
+    ):
+        raise PermissionError("MCP Supervisor scope does not match the persisted task")
+    return store, task_id, source, scope, capabilities
+
+
+def _text(content: str, is_error: bool = False) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": content}], "isError": is_error}
+
+
+def call_tool(name: str, arguments: Any) -> dict[str, Any]:
+    if name not in {"agent_spawn", "agent_list"}:
+        return _text("Unknown tool.", True)
+    if name == "agent_list" and arguments not in ({}, None):
+        return _text("Child status arguments are invalid.", True)
+    if name == "agent_spawn" and (
+        not isinstance(arguments, dict)
+        or set(arguments) != {"agent_type", "query"}
+        or arguments.get("agent_type") != "link"
+        or not isinstance(arguments.get("query"), str)
+    ):
+        return _text("Child task arguments are invalid.", True)
+    try:
+        store, task_id, source, scope, capabilities = _task_context()
+        with bind_task(
+            task_id,
+            source=source,
+            scope=scope,
+            allowed_capabilities=capabilities,
+        ):
+            context = current_task_context()
+            if name == "agent_spawn":
+                result = enqueue_supervisor_child(
+                    store,
+                    context,
+                    agent_type=arguments["agent_type"],
+                    query=arguments["query"],
+                )
+            else:
+                result = list_supervisor_children(store, context)
+        return _text(result.content, not result.success)
+    except (PermissionError, ValueError, RuntimeError) as exc:
+        return _text(f"Child task refused: {exc}", True)
+
+
+def handle(message: dict[str, Any]) -> dict[str, Any] | None:
+    method, request_id = message.get("method"), message.get("id")
+    if method == "notifications/initialized":
+        return None
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "protocolVersion": PROTOCOL,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "jarvis-supervisor", "version": "0.1.0"},
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = message.get("params") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": request_id, "result": _text("Invalid tool request.", True)}
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": call_tool(str(params.get("name", "")), params.get("arguments") or {}),
+        }
+    if request_id is not None:
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+    return None
+
+
+def main() -> None:
+    for line in sys.stdin:
+        try:
+            response = handle(json.loads(line))
+        except Exception as exc:
+            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": type(exc).__name__}}
+        if response is not None:
+            sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

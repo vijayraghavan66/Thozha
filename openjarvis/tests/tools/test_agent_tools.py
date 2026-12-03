@@ -1,83 +1,232 @@
-"""Tests for the fail-closed inter-agent lifecycle tool entry points."""
+"""Tests for durable Supervisor-backed child task tools."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+
+import pytest
+
 from openjarvis.tasks.supervisor import SupervisorStore, bind_task
 from openjarvis.tools import agent_tools
-from openjarvis.tools.agent_tools import (
-    AgentKillTool,
-    AgentListTool,
-    AgentSendTool,
-    AgentSpawnTool,
-)
+from openjarvis.tools.agent_tools import AgentListTool, AgentSpawnTool
 
 
-def _parent(store: SupervisorStore) -> str:
-    return store.create_task("parent task", metadata={"owner_actor": "owner:test"})
+OWNER = "device:" + "a" * 32
 
 
-def test_spawn_without_supervisor_parent_fails_without_fabricating_running(monkeypatch, tmp_path):
+def _active_parent(store: SupervisorStore) -> str:
+    task = store.create_link_task(
+        "Read-only parent request",
+        capability_scope=["read_only"],
+        idempotency_key="read-only-parent-task-test-0001",
+        owner_actor=OWNER,
+    )
+    store.start_link_task(
+        task["task_id"],
+        objective_digest=task["objective_digest"],
+        objective_text_digest=task["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=task["idempotency_key"],
+    )
+    return task["task_id"]
+
+
+def _bind_canonical_store(monkeypatch, store: SupervisorStore) -> None:
+    monkeypatch.setattr("openjarvis.tasks.supervisor._STORE_INSTANCE", store)
+
+
+def test_spawn_creates_owner_bound_read_only_child_and_exact_audit(tmp_path, monkeypatch):
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
-    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
     agent_tools._SPAWNED_AGENTS.clear()
 
-    result = AgentSpawnTool().execute(agent_type="simple", query="do work", agent_id="child-1")
+    with bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        result = AgentSpawnTool().execute(agent_type="link", query="Read the summary")
 
-    assert not result.success
-    assert "Supervisor parent task" in result.content
+    assert result.success
+    data = json.loads(result.content)
+    assert data["status"] == "queued"
+    assert data["state"] == "CREATED"
+    child_id = data["task_id"]
+    child = store.get_task(child_id)
+    run = store.link_task_run(child_id)
+    parent_metadata = json.loads(store.get_task(parent_id)["recovery_json"])
+    child_metadata = json.loads(child["recovery_json"])
+    assert run["parent_task_id"] == parent_id
+    assert run["owner_actor"] == OWNER
+    assert child["state"] == "CREATED"
+    assert json.loads(child["capabilities_json"]) == ["file:read"]
+    assert set(json.loads(store.get_task(parent_id)["capabilities_json"])) == {
+        "agent:spawn",
+        "file:read",
+    }
+    assert child_metadata["owner_actor"] == parent_metadata["owner_actor"] == OWNER
+    assert child_metadata["scope"] == "child_read_only"
+    assert "authorization_scope" not in child_metadata
+    events = store.events(parent_id)
+    audit = next(item for item in events if item["event_type"] == "agent.child_task.authorized")
+    expected = hashlib.sha256(
+        json.dumps(
+            {
+                "operation": "agent_spawn",
+                "target": "supervisor-child-task",
+                "arguments": {
+                    "agent_type": "link",
+                    "query_digest": hashlib.sha256(b"Read the summary").hexdigest(),
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+    assert audit["payload"]["operation_digest"] == expected
     assert agent_tools._SPAWNED_AGENTS == {}
-    assert store.recent_tasks() == []
 
 
-def test_spawn_with_parent_fails_closed_until_supervisor_child_runner_exists(monkeypatch, tmp_path):
+def test_read_only_parent_can_list_only_its_durable_children(tmp_path, monkeypatch):
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
-    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
-    parent_id = _parent(store)
-    before_events = store.events(parent_id)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    with bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        created = AgentSpawnTool().execute(agent_type="link", query="Inspect data")
+        listed = AgentListTool().execute()
 
-    with bind_task(parent_id, source="test"):
-        result = AgentSpawnTool().execute(agent_type="simple", query="do work")
-
-    assert not result.success
-    assert "no agent action was performed" in result.content
-    assert agent_tools._SPAWNED_AGENTS == {}
-    assert [task["id"] for task in store.recent_tasks()] == [parent_id]
-    assert store.events(parent_id) == before_events
+    child_id = json.loads(created.content)["task_id"]
+    children = json.loads(listed.content)
+    assert listed.success
+    assert [child["task_id"] for child in children] == [child_id]
+    assert children[0]["task_state"] == "CREATED"
+    assert "objective_text" not in children[0]
 
 
-def test_supervisor_parent_resolution_is_the_durable_integration_seam(monkeypatch, tmp_path):
+def test_child_scope_is_not_a_public_task_creation_scope(tmp_path):
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
-    monkeypatch.setattr("openjarvis.tasks.supervisor.get_supervisor_store", lambda: store)
-    parent_id = _parent(store)
-
-    assert agent_tools._supervisor_parent_task() is None
-    with bind_task(parent_id):
-        resolved = agent_tools._supervisor_parent_task()
-
-    assert resolved is not None
-    resolved_store, task = resolved
-    assert resolved_store is store
-    assert task["id"] == parent_id
-    assert task["state"] == "CREATED"
+    with pytest.raises(ValueError, match="requires a parent task"):
+        store.create_link_task(
+            "forged child",
+            capability_scope=["child_read_only"],
+            idempotency_key="forged-child-public-scope-001",
+            owner_actor=OWNER,
+        )
 
 
-def test_send_list_and_kill_fail_without_claiming_delivery_or_cancellation():
-    agent_tools._SPAWNED_AGENTS.clear()
+def test_child_fanout_is_bounded(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    with bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        children = [
+            AgentSpawnTool().execute(agent_type="link", query=f"Read item {index}")
+            for index in range(3)
+        ]
+        denied = AgentSpawnTool().execute(agent_type="link", query="Read one more")
+    assert all(result.success for result in children)
+    assert not denied.success
+    assert "fanout limit" in denied.content
+    assert len(store.child_link_tasks(parent_id, owner_actor=OWNER)) == 3
 
-    send = AgentSendTool().execute(agent_id="child-1", message="hello")
-    listing = AgentListTool().execute()
-    kill = AgentKillTool().execute(agent_id="child-1")
 
-    assert not send.success and "no agent action was performed" in send.content
-    assert not listing.success and "no agent action was performed" in listing.content
-    assert not kill.success and "no agent action was performed" in kill.content
-    assert agent_tools._SPAWNED_AGENTS == {}
+def test_spawn_requires_owner_bound_read_only_task_context(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    with bind_task(parent_id, source="jarvis_link", scope="read_only", allowed_capabilities=frozenset({"file:read"})):
+        denied = AgentSpawnTool().execute(agent_type="link", query="Read this")
+    assert not denied.success
+    assert store.child_link_tasks(parent_id, owner_actor=OWNER) == []
 
 
-def test_tool_contracts_keep_existing_capability_gates_and_kill_confirmation():
-    assert "system:admin" in AgentSpawnTool().spec.required_capabilities
-    assert "system:admin" in AgentSendTool().spec.required_capabilities
-    assert "system:admin" in AgentListTool().spec.required_capabilities
-    kill_spec = AgentKillTool().spec
-    assert "system:admin" in kill_spec.required_capabilities
-    assert kill_spec.requires_confirmation is True
+def test_child_scope_cannot_spawn_a_grandchild(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    parent_context = bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    )
+    with parent_context:
+        child_result = AgentSpawnTool().execute(agent_type="link", query="Child one")
+    child_id = json.loads(child_result.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    with bind_task(
+        child_id,
+        source="jarvis_link",
+        scope="child_read_only",
+        allowed_capabilities=frozenset({"file:read"}),
+    ):
+        denied = AgentSpawnTool().execute(agent_type="link", query="Grandchild")
+    assert not denied.success
+    assert "active owner-bound read-only Link task" in denied.content
+    assert len(store.child_link_tasks(parent_id, owner_actor=OWNER)) == 1
+
+
+def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_path, monkeypatch):
+    from openjarvis.tasks import jarvis_supervisor_mcp as mcp
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    parent_id = _active_parent(store)
+    monkeypatch.setattr(mcp, "_STORE", store)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_ID", parent_id)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SOURCE", "jarvis_link")
+    monkeypatch.setenv("JARVIS_SUPERVISOR_TASK_SCOPE", "read_only")
+
+    inventory = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    names = {item["name"] for item in inventory["result"]["tools"]}
+    assert names == {"agent_spawn", "agent_list"}
+    spawned = mcp.handle({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "agent_spawn",
+            "arguments": {"agent_type": "link", "query": "Read the MCP fixture"},
+        },
+    })
+    assert spawned["result"]["isError"] is False
+    child_id = json.loads(spawned["result"]["content"][0]["text"])["task_id"]
+    listed = mcp.handle({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "agent_list", "arguments": {}},
+    })
+    rows = json.loads(listed["result"]["content"][0]["text"])
+    assert rows == [{
+        "task_id": child_id,
+        "parent_task_id": parent_id,
+        "status": "CREATED",
+        "scope": '["child_read_only"]',
+        "created_at": rows[0]["created_at"],
+        "started_at": None,
+        "completed_at": None,
+        "task_state": "CREATED",
+    }]
+    assert "objective_text" not in rows[0]

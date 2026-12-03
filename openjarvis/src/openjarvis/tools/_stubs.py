@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import contextvars
 import json
 import logging
 import queue
@@ -645,7 +646,14 @@ class ToolExecutor:
         # Execute with timeout
         timeout = tool.spec.timeout_seconds or self._default_timeout
         t0 = time.time()
-        future = _TOOL_RUNNER.submit(tool.execute, **params)
+        # Supervisor task ownership and authorization are context-local. Tools
+        # run on bounded worker threads, so carry the caller context across
+        # the executor boundary instead of silently detaching task-scoped tools.
+        tool_context = contextvars.copy_context()
+        future = _TOOL_RUNNER.submit(
+            lambda **tool_params: tool_context.run(tool.execute, **tool_params),
+            **params,
+        )
         try:
             if future is None:
                 result = ToolResult(

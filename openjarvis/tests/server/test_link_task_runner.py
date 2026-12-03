@@ -18,12 +18,14 @@ from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import ToolCall, ToolResult
 from openjarvis.server.routes import _begin_supervised_request
 from openjarvis.server.supervisor_routes import (
+    _post_cancel_link_task_cleanup,
     _development_result_evidence,
     _link_result_for_client,
     router,
 )
 from openjarvis.tasks.supervisor import SupervisorStore, bind_task, current_task_context, link_task_title
 from openjarvis.server.link_task_runner import LinkTaskExecutionRunner
+from openjarvis.tools.agent_tools import AgentSpawnTool
 from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 
@@ -134,7 +136,7 @@ def test_link_runner_executes_codex_agent_once_and_returns_persisted_digest(link
     context = agent.contexts[0]
     assert context.source == "jarvis_link"
     assert context.scope == "read_only"
-    assert context.allowed_capabilities == frozenset({"file:read"})
+    assert context.allowed_capabilities == frozenset({"file:read", "agent:spawn"})
 
     replay = client.post("/v1/jarvis/link/tasks", headers=headers, json=body)
     assert replay.status_code == 200
@@ -153,6 +155,21 @@ def test_link_runner_executes_codex_agent_once_and_returns_persisted_digest(link
         "result_text": "Safe summary: Summarize this read-only task",
         "result_digest": result["result_digest"],
     }
+
+
+def test_public_link_route_rejects_internal_child_scope(link_client):
+    client, _store, _agent = link_client
+    response = client.post(
+        "/v1/jarvis/link/tasks",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+        json={
+            "objective": "attempt public child creation",
+            "capability_scope": ["child_read_only"],
+            "idempotency_key": "public-child-scope-rejected-001",
+            "requester_device_id": "a" * 32,
+        },
+    )
+    assert response.status_code == 409
 
 
 def test_link_task_title_is_specific_bounded_and_does_not_retain_paths_or_secrets():
@@ -194,6 +211,156 @@ def test_link_task_title_migration_backfills_existing_tasks_and_conversations(tm
         assert row["title"] == expected_title
     finally:
         migrated.close()
+
+
+def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_path, monkeypatch):
+    class DelegatingAgent(FakeAgent):
+        def __init__(self, store):
+            super().__init__()
+            self.store = store
+            self.spawn = None
+
+        def run(self, text, *, context=None):
+            self.calls.append(text)
+            bound = current_task_context()
+            self.contexts.append(bound)
+            if bound and bound.scope == "read_only":
+                executor = ToolExecutor(
+                    [AgentSpawnTool()],
+                    supervisor_store=self.store,
+                    agent_id="integration-link-agent",
+                )
+                self.spawn = executor.execute(
+                    ToolCall(
+                        id="spawn-child",
+                        name="agent_spawn",
+                        arguments=json.dumps({
+                            "agent_type": "link",
+                            "query": "Read the child fixture summary",
+                        }),
+                    )
+                )
+                assert self.spawn.success, self.spawn.content
+                return AgentResult(content="Queued the read-only child task.")
+            return AgentResult(content="Child executed: " + text)
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "b" * 32
+    parent = store.create_link_task(
+        "Delegate a read-only child task",
+        capability_scope=["read_only"],
+        idempotency_key="link-child-parent-integration-001",
+        owner_actor=owner,
+    )
+    agent = DelegatingAgent(store)
+    app = FastAPI()
+    app.state.agent = agent
+    app.state.model = "fixture-model"
+    app.state.trace_store = None
+    app.state.bus = None
+    runner = LinkTaskExecutionRunner(
+        app=app,
+        store=store,
+        concurrency=1,
+        min_available_memory_mib=0,
+        poll_interval=0.05,
+        execution_timeout=2,
+    )
+
+    async def _run():
+        await runner.start()
+        try:
+            assert await runner.wait_idle(timeout=4)
+        finally:
+            await runner.stop()
+
+    asyncio.run(_run())
+
+    assert agent.spawn is not None and agent.spawn.success
+    child_id = json.loads(agent.spawn.content)["task_id"]
+    child = store.get_task(child_id)
+    child_run = store.link_task_run(child_id)
+    assert child["state"] == "COMPLETED"
+    assert child_run["status"] == "COMPLETED"
+    assert child_run["parent_task_id"] == parent["task_id"]
+    assert child_run["owner_actor"] == owner
+    assert child_run["result_text"] == "Child executed: Read the child fixture summary"
+    assert [context.scope for context in agent.contexts] == ["read_only", "child_read_only"]
+    assert set(agent.contexts[1].allowed_capabilities) == {"file:read"}
+    parent_events = store.events(parent["task_id"])
+    assert any(event["event_type"] == "agent.child_task.authorized" for event in parent_events)
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_parent_cancellation_fences_queued_child_and_stops_child_process(tmp_path, monkeypatch):
+    import openjarvis.engine.codex_sdk as codex_sdk
+    from openjarvis.tools.agent_tools import AgentSpawnTool
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "f" * 32
+    parent = store.create_link_task(
+        "Parent task to cancel",
+        capability_scope=["read_only"],
+        idempotency_key="link-cancel-parent-child-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"], source="jarvis_link", scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        queued = AgentSpawnTool().execute(agent_type="link", query="Read child data")
+        queued_again = AgentSpawnTool().execute(agent_type="link", query="Read queued child data")
+    child_id = json.loads(queued.content)["task_id"]
+    queued_child_id = json.loads(queued_again.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+
+    cancelled = store.cancel_link_task(parent["task_id"], actor=owner)
+    assert cancelled["state"] == "CANCELLED"
+    assert set(cancelled["child_task_ids"]) == {child_id, queued_child_id}
+    assert store.get_task(child_id)["state"] == "CANCELLED"
+    assert store.link_task_run(child_id)["status"] == "CANCELLED"
+    assert store.get_task(queued_child_id)["state"] == "CANCELLED"
+    assert store.link_task_run(queued_child_id)["status"] == "CANCELLED"
+    with pytest.raises(RuntimeError, match="already been claimed"):
+        store.start_link_task(
+            queued_child_id,
+            objective_digest=store.link_task_run(queued_child_id)["objective_digest"],
+            objective_text_digest=store.link_task_run(queued_child_id)["objective_digest"],
+            capability_scope=["child_read_only"],
+            idempotency_key=store.link_task_run(queued_child_id)["idempotency_key"],
+        )
+
+    stopped = []
+    monkeypatch.setattr(
+        codex_sdk,
+        "cancel_active_codex_task",
+        lambda task_id: stopped.append(task_id) or {
+            "active": task_id == child_id,
+            "confirmed": True,
+            "mcp_processes_stopped": 0,
+        },
+    )
+    cleanup = _post_cancel_link_task_cleanup(store, parent["task_id"], owner, cancelled)
+    assert set(stopped) == {parent["task_id"], child_id, queued_child_id}
+    assert cleanup["child_process_cleanup_pending"] == []
+    assert cleanup["cleanup_pending"] is False
 
 
 def test_assistant_scope_chat_needs_no_vm_workspace_and_keeps_conversation_title(link_client, monkeypatch):
@@ -1416,7 +1583,7 @@ def test_link_engine_context_selects_basic_mcp_mode(monkeypatch):
     from openjarvis.engine.codex_sdk import _approval_handler, _desktop_mode_for_current_task
 
     assert _desktop_mode_for_current_task() == "control"
-    with bind_task("f" * 32, source="jarvis_link", scope="read_only", allowed_capabilities=frozenset({"file:read"})):
+    with bind_task("f" * 32, source="jarvis_link", scope="read_only", allowed_capabilities=frozenset({"file:read", "agent:spawn"})):
         assert _desktop_mode_for_current_task() == "basic"
         handler = _approval_handler("basic")
         assert handler("item/commandExecution/requestApproval", {})["decision"] == "decline"
@@ -1550,7 +1717,7 @@ def test_link_executor_denies_code_execution_outside_read_only_scope(tmp_path):
         link["task_id"],
         source="jarvis_link",
         scope="read_only",
-        allowed_capabilities=frozenset({"file:read"}),
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
     ):
         result = executor.execute(ToolCall(id="link-shell", name="shell_exec", arguments=json.dumps({"command": "echo unsafe"})))
     assert not result.success

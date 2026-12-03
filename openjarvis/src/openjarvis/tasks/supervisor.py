@@ -32,7 +32,10 @@ LINK_SCOPE_CAPABILITIES = {
     # Restricted development scope: bounded project files and the fixed test runner only, inside one
     # allowlisted workspace. Granted only to allowlisted companion devices by the Link host.
     "development": frozenset({"file:read", "file:write", "code:execute", "tool:invoke"}),
-    "read_only": frozenset({"file:read"}),
+    # The Link owner may delegate only bounded read-only child work. The child
+    # itself receives the strict subset in ``child_read_only`` below.
+    "read_only": frozenset({"file:read", "agent:spawn"}),
+    "child_read_only": frozenset({"file:read"}),
     # Narrow, read-only Mac diagnostics. This remains distinct from assistant
     # control scope so version/uptime probes cannot discover screen or control tools.
     "mac_read": frozenset({"file:read", "tool:read"}),
@@ -42,7 +45,9 @@ LINK_SCOPE_CAPABILITIES = {
     # turns every state-changing call into an exact supervisor approval.
     "assistant": frozenset({"file:read", "tool:invoke"}),
 }
-LINK_TASK_SCOPES = frozenset({"read_only", "mac_read", "assistant", "development"})
+LINK_TASK_SCOPES = frozenset({"read_only", "child_read_only", "mac_read", "assistant", "development"})
+MAX_CHILD_TASK_FANOUT = 3
+MAX_CHILD_TASK_DEPTH = 1
 
 
 def is_link_scope(scope) -> bool:
@@ -373,7 +378,8 @@ class SupervisorStore:
               objective_digest TEXT NOT NULL, scope TEXT NOT NULL, scope_digest TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
               title TEXT NOT NULL DEFAULT '', objective_text TEXT, result_digest TEXT, result_summary TEXT, created_at TEXT NOT NULL,
               conversation_id TEXT NOT NULL DEFAULT '', owner_actor TEXT NOT NULL DEFAULT '',
-              started_at TEXT, completed_at TEXT, last_error TEXT
+              started_at TEXT, completed_at TEXT, last_error TEXT,
+              parent_task_id TEXT REFERENCES tasks(id)
             );
             CREATE TABLE IF NOT EXISTS link_conversations(
               owner_actor TEXT NOT NULL, conversation_id TEXT NOT NULL,
@@ -446,6 +452,11 @@ class SupervisorStore:
                 self._db.execute("ALTER TABLE link_task_runs ADD COLUMN owner_actor TEXT NOT NULL DEFAULT ''")
             if link_columns and "title" not in link_columns:
                 self._db.execute("ALTER TABLE link_task_runs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+            if link_columns and "parent_task_id" not in link_columns:
+                self._db.execute("ALTER TABLE link_task_runs ADD COLUMN parent_task_id TEXT REFERENCES tasks(id)")
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_link_task_parent ON link_task_runs(parent_task_id,created_at)"
+            )
             legacy_link_rows = self._db.execute(
                 "SELECT task_id,title,objective_text,created_at,conversation_id,owner_actor "
                 "FROM link_task_runs WHERE title='' ORDER BY created_at ASC"
@@ -585,6 +596,8 @@ class SupervisorStore:
         owner_actor: str | None = None,
         conversation_id: str | None = None,
         goal_id: str | None = None,
+        parent_task_id: str | None = None,
+        authorization_digest: str | None = None,
     ) -> dict[str, Any]:
         """Create a one-shot Link task or return the prior run for a retry."""
         objective = objective.strip()
@@ -602,6 +615,16 @@ class SupervisorStore:
             raise ValueError("conversation_id must be a 32-character lowercase conversation ID")
         if goal_id is not None and not re.fullmatch(r"[0-9a-f]{32}", goal_id):
             raise ValueError("goal_id must be a 32-character lowercase goal ID")
+        is_child = parent_task_id is not None
+        if is_child:
+            if capability_scope != ["child_read_only"]:
+                raise ValueError("child Link tasks require child_read_only scope")
+            if len(objective) > 4000:
+                raise ValueError("child objective exceeds the 4000 character limit")
+            if not isinstance(authorization_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", authorization_digest):
+                raise ValueError("child task authorization digest is invalid")
+        elif capability_scope == ["child_read_only"]:
+            raise ValueError("child_read_only scope requires a parent task")
         scope = capability_scope[0]
         scope_json = canonical_json(capability_scope)
         scope_digest = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
@@ -609,6 +632,44 @@ class SupervisorStore:
         title = link_task_title(objective)
         now = utc_now()
         with self._tx() as db:
+            parent_metadata: dict[str, Any] = {}
+            if is_child:
+                parent = db.execute(
+                    "SELECT state,recovery_json,capabilities_json FROM tasks WHERE id=?",
+                    (parent_task_id,),
+                ).fetchone()
+                parent_run = db.execute(
+                    "SELECT owner_actor,scope FROM link_task_runs WHERE task_id=?",
+                    (parent_task_id,),
+                ).fetchone()
+                if parent is None or parent_run is None:
+                    raise PermissionError("child parent is not a persisted Link task")
+                parent_metadata = json.loads(parent["recovery_json"] or "{}")
+                parent_scope = parent_metadata.get("scope")
+                parent_owner = str(parent_metadata.get("owner_actor") or "")
+                if (
+                    parent["state"] not in ACTIVE_STATES
+                    or parent_metadata.get("source") != "jarvis_link"
+                    or parent_scope != "read_only"
+                    or parent_run["scope"] != canonical_json(["read_only"])
+                    or json.loads(parent["capabilities_json"] or "[]")
+                    != sorted(LINK_SCOPE_CAPABILITIES["read_only"])
+                    or not owner_actor
+                    or owner_actor != parent_owner
+                    or str(parent_run["owner_actor"] or "") != owner_actor
+                ):
+                    raise PermissionError("child task must inherit the active read-only parent's owner")
+                parent_depth = parent_metadata.get("child_depth", 0)
+                if not isinstance(parent_depth, int) or parent_depth >= MAX_CHILD_TASK_DEPTH:
+                    raise PermissionError("child task recursion depth limit reached")
+                fanout = int(
+                    db.execute(
+                        "SELECT COUNT(*) FROM link_task_runs WHERE parent_task_id=?",
+                        (parent_task_id,),
+                    ).fetchone()[0]
+                )
+                if fanout >= MAX_CHILD_TASK_FANOUT:
+                    raise PermissionError("child task fanout limit reached")
             existing = db.execute(
                 "SELECT * FROM link_task_runs WHERE idempotency_key=?",
                 (idempotency_key,),
@@ -618,6 +679,8 @@ class SupervisorStore:
                     raise ValueError("idempotency key was already used for a different Link request")
                 if str(existing["conversation_id"] or "") != conversation_id:
                     raise ValueError("idempotency key was already used in a different conversation")
+                if str(existing["parent_task_id"] or "") != str(parent_task_id or ""):
+                    raise ValueError("idempotency key was already used for a different parent")
                 task_row = db.execute("SELECT recovery_json FROM tasks WHERE id=?", (existing["task_id"],)).fetchone()
                 prior_metadata = json.loads(task_row["recovery_json"] or "{}") if task_row else {}
                 prior_owner = prior_metadata.get("owner_actor")
@@ -681,7 +744,14 @@ class SupervisorStore:
                 "conversation_title": conversation_title,
             }
             authorization_scope = None
-            if owner_actor:
+            if is_child:
+                # The generated child prompt is not an owner-authored scope
+                # grant. It gets only the fixed read-only capability set.
+                metadata["parent_task_id"] = parent_task_id
+                metadata["owner_actor"] = owner_actor
+                metadata["child_depth"] = int(parent_metadata.get("child_depth", 0)) + 1
+                metadata["authorization_digest"] = authorization_digest
+            elif owner_actor:
                 metadata["owner_actor"] = owner_actor
                 from openjarvis.security.authorization_policy import derive_task_authorization_scope
 
@@ -701,8 +771,8 @@ class SupervisorStore:
                 (task_id, objective_digest, "CREATED", canonical_json(sorted(LINK_SCOPE_CAPABILITIES[scope])), canonical_json(metadata), now, now),
             )
             db.execute(
-                "INSERT INTO link_task_runs(task_id,idempotency_key,objective_digest,scope,scope_digest,status,title,objective_text,created_at,conversation_id,owner_actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (task_id, idempotency_key, objective_digest, scope_json, scope_digest, "CREATED", title, objective, now, conversation_id, owner_actor or ""),
+                "INSERT INTO link_task_runs(task_id,idempotency_key,objective_digest,scope,scope_digest,status,title,objective_text,created_at,conversation_id,owner_actor,parent_task_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (task_id, idempotency_key, objective_digest, scope_json, scope_digest, "CREATED", title, objective, now, conversation_id, owner_actor or "", parent_task_id),
             )
             self._event(db, task_id, "task.created", {"request_digest": objective_digest, "source": "jarvis_link", "scope": scope})
             if authorization_scope is not None:
@@ -723,6 +793,18 @@ class SupervisorStore:
                 )
             self._event(db, task_id, "link_task.created", {"idempotency_key": idempotency_key, "scope": scope})
             self._event(db, task_id, "link_task.queued", {"state": "CREATED", "scope": scope})
+            if is_child:
+                self._event(db, task_id, "agent.child_task.linked", {
+                    "parent_task_id": parent_task_id,
+                    "operation_digest": authorization_digest,
+                    "child_scope_digest": scope_digest,
+                })
+                self._event(db, parent_task_id, "agent.child_task.authorized", {
+                    "child_task_id": task_id,
+                    "operation_digest": authorization_digest,
+                    "child_scope_digest": scope_digest,
+                    "child_depth": metadata["child_depth"],
+                })
         return {
             "task_id": task_id, "idempotency_key": idempotency_key,
             "objective_digest": objective_digest, "scope": scope,
@@ -767,6 +849,45 @@ class SupervisorStore:
                     return {**dict(run), "replay": True}
                 if status != "CREATED":
                     raise RuntimeError("Link task has already been claimed")
+            if scope == "child_read_only":
+                if not run["parent_task_id"]:
+                    raise PermissionError("child task has no durable parent relationship")
+                parent = db.execute(
+                    "SELECT recovery_json,capabilities_json,state FROM tasks WHERE id=?",
+                    (run["parent_task_id"],),
+                ).fetchone()
+                if parent is None:
+                    raise PermissionError("child task parent is missing")
+                parent_metadata = json.loads(parent["recovery_json"] or "{}")
+                child_capabilities = set(json.loads(task["capabilities_json"] or "[]"))
+                parent_capabilities = set(json.loads(parent["capabilities_json"] or "[]"))
+                if (
+                    parent_metadata.get("source") != "jarvis_link"
+                    or parent_metadata.get("scope") != "read_only"
+                    or not parent_metadata.get("owner_actor")
+                    or parent_metadata.get("owner_actor") != metadata.get("owner_actor")
+                    or parent_metadata.get("owner_actor") != run["owner_actor"]
+                    or not child_capabilities < parent_capabilities
+                ):
+                    raise PermissionError("child task is not a strict owner-matched capability subset")
+            if run["parent_task_id"]:
+                parent = db.execute(
+                    "SELECT state FROM tasks WHERE id=?", (run["parent_task_id"],)
+                ).fetchone()
+                if parent is None or parent["state"] == "CANCELLED":
+                    db.execute(
+                        "UPDATE tasks SET state='CANCELLED',current_step='parent_cancelled',updated_at=?,last_error='parent_cancelled' WHERE id=? AND state='CREATED'",
+                        (now, task_id),
+                    )
+                    db.execute(
+                        "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,completed_at=?,last_error='parent_cancelled' WHERE task_id=? AND status='CREATED'",
+                        (now, task_id),
+                    )
+                    self._event(db, task_id, "task.state", {
+                        "from": "CREATED", "to": "CANCELLED", "step": "parent_cancelled",
+                    })
+                    self._event(db, task_id, "link_task.cancelled", {"reason": "parent_cancelled"})
+                    return {"task_id": task_id, "status": "CANCELLED", "replay": True}
             if task["state"] != "CREATED":
                 raise RuntimeError("Link task is not in CREATED state")
             db.execute("UPDATE tasks SET state='RUNNING',updated_at=?,current_step='codex_link' WHERE id=? AND state='CREATED'", (now, task_id))
@@ -1019,6 +1140,32 @@ class SupervisorStore:
             row = self._db.execute("SELECT * FROM link_task_runs WHERE task_id=?", (task_id,)).fetchone()
         return dict(row) if row else None
 
+    def child_link_tasks(
+        self, parent_task_id: str, *, owner_actor: str, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        """List bounded, owner-matched child task status without prompt content."""
+        if not owner_actor or not 1 <= limit <= 10:
+            raise ValueError("child task owner or limit is invalid")
+        limit = min(limit, MAX_CHILD_TASK_FANOUT)
+        with self._lock:
+            parent = self._db.execute(
+                "SELECT recovery_json FROM tasks WHERE id=?", (parent_task_id,)
+            ).fetchone()
+            if parent is None:
+                raise KeyError(parent_task_id)
+            metadata = json.loads(parent["recovery_json"] or "{}")
+            if metadata.get("owner_actor") != owner_actor:
+                raise PermissionError("parent task belongs to another owner")
+            rows = self._db.execute(
+                """SELECT r.task_id,r.parent_task_id,r.status,r.scope,r.created_at,
+                          r.started_at,r.completed_at,t.state AS task_state
+                   FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id
+                   WHERE r.parent_task_id=? AND r.owner_actor=?
+                   ORDER BY r.created_at,r.task_id LIMIT ?""",
+                (parent_task_id, owner_actor, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def link_task_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         """Return a safe, persisted Link task status lookup without exposing its objective."""
         with self._lock:
@@ -1111,8 +1258,17 @@ class SupervisorStore:
             if owner and actor != owner and not actor.startswith("api:"):
                 raise PermissionError("Task belongs to another paired device")
             state = task["state"]
-            if state in {"COMPLETED", "FAILED", "CANCELLED"} or run["status"] in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}:
-                return {"state": state, "cancelled": state == "CANCELLED", "action_may_have_started": False}
+            terminal = state in {"COMPLETED", "FAILED", "CANCELLED"} or run["status"] in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
+            children = db.execute(
+                """SELECT r.task_id,r.status,t.state FROM link_task_runs AS r
+                   JOIN tasks AS t ON t.id=r.task_id WHERE r.parent_task_id=?
+                   AND r.status NOT IN ('COMPLETED','FAILED','REJECTED','CANCELLED')
+                   AND t.state IN ('CREATED','PLANNING','RUNNING','VERIFYING','WAITING_APPROVAL','PAUSED')
+                   ORDER BY r.created_at,r.task_id LIMIT ?""",
+                (task_id, MAX_CHILD_TASK_FANOUT),
+            ).fetchall()
+            if terminal and not children:
+                return {"state": state, "cancelled": state == "CANCELLED", "action_may_have_started": False, "child_task_ids": []}
 
             claimed = db.execute(
                 "SELECT 1 FROM mcp_approval_dispatches WHERE task_id=? LIMIT 1", (task_id,)
@@ -1126,33 +1282,77 @@ class SupervisorStore:
                     "SELECT 1 FROM operation_approvals WHERE task_id=? AND status='CONSUMED' LIMIT 1",
                     (task_id,),
                 ).fetchone() is not None
-            if state not in {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED"}:
+            if not terminal and state not in {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED"}:
                 raise RuntimeError(f"Task cannot be cancelled from {state}")
-            db.execute(
-                "UPDATE tasks SET state='CANCELLED',current_step='cancelled',updated_at=?,last_error='cancelled_by_user' WHERE id=?",
-                (now, task_id),
-            )
-            pending = db.execute(
-                "SELECT id FROM operation_approvals WHERE task_id=? AND status IN ('PENDING','APPROVED')",
-                (task_id,),
-            ).fetchall()
-            db.execute(
-                "UPDATE operation_approvals SET status='EXPIRED',last_error='task_cancelled' WHERE task_id=? AND status IN ('PENDING','APPROVED')",
-                (task_id,),
-            )
-            db.execute(
-                "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,completed_at=?,last_error='cancelled_by_user' WHERE task_id=? AND status NOT IN ('COMPLETED','FAILED','REJECTED','CANCELLED')",
-                (now, task_id),
-            )
-            self._event(db, task_id, "task.cancelled", {
-                "actor": actor,
-                "revoked_approval_count": len(pending),
-                "action_may_have_started": claimed,
-            })
-            self._event(db, task_id, "task.state", {"from": state, "to": "CANCELLED", "step": "cancelled"})
-            for approval in pending:
-                self._event(db, task_id, "approval.expired", {"approval_id": approval["id"], "reason": "task_cancelled"})
-            return {"state": "CANCELLED", "cancelled": True, "action_may_have_started": claimed}
+            cancelled = not terminal
+            if cancelled:
+                db.execute(
+                    "UPDATE tasks SET state='CANCELLED',current_step='cancelled',updated_at=?,last_error='cancelled_by_user' WHERE id=?",
+                    (now, task_id),
+                )
+                pending = db.execute(
+                    "SELECT id FROM operation_approvals WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+                    (task_id,),
+                ).fetchall()
+                db.execute(
+                    "UPDATE operation_approvals SET status='EXPIRED',last_error='task_cancelled' WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+                    (task_id,),
+                )
+                db.execute(
+                    "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,completed_at=?,last_error='cancelled_by_user' WHERE task_id=? AND status NOT IN ('COMPLETED','FAILED','REJECTED','CANCELLED')",
+                    (now, task_id),
+                )
+                self._event(db, task_id, "task.cancelled", {
+                    "actor": actor,
+                    "revoked_approval_count": len(pending),
+                    "action_may_have_started": claimed,
+                })
+                self._event(db, task_id, "task.state", {"from": state, "to": "CANCELLED", "step": "cancelled"})
+                for approval in pending:
+                    self._event(db, task_id, "approval.expired", {"approval_id": approval["id"], "reason": "task_cancelled"})
+
+            child_task_ids: list[str] = []
+            for child in children:
+                child_id = str(child["task_id"])
+                child_state = str(child["state"])
+                pending_child = db.execute(
+                    "SELECT id FROM operation_approvals WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+                    (child_id,),
+                ).fetchall()
+                db.execute(
+                    "UPDATE tasks SET state='CANCELLED',current_step='parent_cancelled',updated_at=?,last_error='parent_cancelled' WHERE id=? AND state IN ('CREATED','PLANNING','RUNNING','VERIFYING','WAITING_APPROVAL','PAUSED')",
+                    (now, child_id),
+                )
+                db.execute(
+                    "UPDATE operation_approvals SET status='EXPIRED',last_error='parent_cancelled' WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+                    (child_id,),
+                )
+                db.execute(
+                    "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,completed_at=?,last_error='parent_cancelled' WHERE task_id=? AND status NOT IN ('COMPLETED','FAILED','REJECTED','CANCELLED')",
+                    (now, child_id),
+                )
+                self._event(db, child_id, "task.cancelled", {
+                    "actor": actor,
+                    "parent_task_id": task_id,
+                    "revoked_approval_count": len(pending_child),
+                    "reason": "parent_cancelled",
+                    "action_may_have_started": False,
+                })
+                self._event(db, child_id, "task.state", {
+                    "from": child_state, "to": "CANCELLED", "step": "parent_cancelled",
+                })
+                child_task_ids.append(child_id)
+            if child_task_ids:
+                self._event(db, task_id, "agent.child_tasks.cancelled", {
+                    "child_task_ids": child_task_ids,
+                    "reason": "owner_cancelled_parent",
+                })
+            return {
+                "state": "CANCELLED" if cancelled else state,
+                "cancelled": cancelled,
+                "action_may_have_started": claimed if cancelled else False,
+                "child_task_ids": child_task_ids,
+            }
 
     def _interrupt_link_execution(
         self, db: sqlite3.Connection, task_id: str, previous: str, *,
