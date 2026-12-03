@@ -51,6 +51,7 @@ test('Tasks exposes the authenticated autonomous workspace using supervisor data
         tasks: [
           {
             task_id: taskId,
+            conversation_id: null,
             state: 'COMPLETED',
             summary: 'Verified portfolio preview',
             result_text: 'The artifact was verified.',
@@ -116,6 +117,7 @@ test('fixture long task history and execution details own their scroll without m
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const tasks = Array.from({ length: 40 }, (_, index) => ({
     task_id: (index + 1).toString(16).padStart(32, '0'),
+    conversation_id: null,
     state: 'COMPLETED',
     summary: `Fixture task ${index + 1}: **read-only inspection** with a deliberately long summary for layout verification.`,
     result_text: Array.from({ length: 90 }, (_, line) => `Fixture output line ${line + 1}.\n`).join(
@@ -194,6 +196,7 @@ test('supervisor task detail shows bounded child status and opens the child deta
   const childTaskId = 'b'.repeat(32);
   const parent = {
     task_id: parentTaskId,
+    conversation_id: null,
     state: 'COMPLETED',
     summary: 'Fixture parent task',
     result_text: null,
@@ -432,6 +435,7 @@ test('Autonomous Workspace displays Supervisor cancellation separately from pend
   const detailPath = `**/v1/web/tasks/${taskId}`;
   const task = {
     task_id: taskId,
+    conversation_id: null,
     state: 'RUNNING',
     summary: 'Fixture task with cleanup pending',
     result_text: null,
