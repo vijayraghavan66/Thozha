@@ -5,10 +5,12 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import time
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 
 
 class FixtureEngine:
@@ -74,6 +76,8 @@ def seed_archive(store, device_id):
     scope, key = ["development"], "web-fixture-archive-key"
     run = store.create_link_task("Publish a synthetic test archive.", capability_scope=scope,
                                  idempotency_key=key, owner_actor=f"device:{device_id}")
+    if not run.get("created"):
+        return
     task_id = run["task_id"]
     store.start_link_task(task_id, objective_digest=run["objective_digest"],
                           objective_text_digest=run["objective_digest"], capability_scope=scope,
@@ -91,6 +95,49 @@ def seed_archive(store, device_id):
     store.transition(task_id, "COMPLETED", expected="VERIFYING")
 
 
+def fixture_device_ids(store, root, *, control):
+    """Persist only synthetic device IDs when an explicit restart test root is used."""
+    cache = Path(root) / "web-e2e-device-ids.json"
+    expected_count = 2 if control else 1
+    if cache.is_symlink():
+        raise RuntimeError("Fixture device cache must not be a symbolic link")
+    if cache.exists():
+        try:
+            value = json.loads(cache.read_text(encoding="utf-8"))
+            ids = value.get("device_ids") if isinstance(value, dict) else None
+        except (OSError, ValueError):
+            ids = None
+        if (
+            isinstance(ids, list)
+            and len(ids) == expected_count
+            and all(isinstance(item, str) and len(item) == 32 and all(c in "0123456789abcdef" for c in item) for item in ids)
+        ):
+            now = datetime.now(UTC).isoformat()
+            with store._lock:
+                rows = store._db.execute(
+                    "SELECT id,revoked_at,expires_at FROM paired_devices WHERE id IN ("
+                    + ",".join("?" for _ in ids)
+                    + ")",
+                    tuple(ids),
+                ).fetchall()
+            active = {
+                row["id"]
+                for row in rows
+                if row["revoked_at"] is None and row["expires_at"] > now
+            }
+            if active == set(ids):
+                return ids
+
+    ids = [pair_test_device(store, "Isolated test pairing")]
+    if control:
+        ids.append(pair_test_device(store, "Revocation test pairing"))
+    cache_tmp = cache.with_suffix(".json.new")
+    cache_tmp.write_text(json.dumps({"device_ids": ids}, separators=(",", ":")), encoding="utf-8")
+    os.chmod(cache_tmp, 0o600)
+    os.replace(cache_tmp, cache)
+    return ids
+
+
 class FixtureAgent:
     """The real worker runs this inert agent; no Mac actions or provider calls."""
 
@@ -98,7 +145,10 @@ class FixtureAgent:
 
     def run(self, text, *, context=None):
         from openjarvis.agents._stubs import AgentResult
-        from openjarvis.tasks.supervisor import current_task_context, get_supervisor_store
+        from openjarvis.tasks.supervisor import (
+            current_task_context,
+            get_supervisor_store,
+        )
 
         task = current_task_context()
         if task is None:
@@ -111,7 +161,9 @@ class FixtureAgent:
             return AgentResult(content="Waiting for fixture approval.")
         if text == "Fixture supervisor failure":
             raise RuntimeError("Deterministic fixture supervisor failure")
-        if text == "Fixture slow task":
+        if text == "Fixture restart recovery slow task":
+            time.sleep(60)
+        elif text == "Fixture slow task":
             time.sleep(5)
         else:
             time.sleep(0.8)
@@ -123,6 +175,7 @@ def main():
     origin = os.environ["THOZHA_E2E_ORIGIN"]
     buffered = os.environ.get("THOZHA_E2E_MODE") == "buffered"
     control = os.environ.get("THOZHA_E2E_CONTROL") == "1"
+    persistent_state_root = os.environ.get("THOZHA_E2E_STATE_ROOT", "").strip()
     ollama_port = os.environ.get("THOZHA_E2E_OLLAMA_PORT")
     if control and ollama_port:
         raise SystemExit("Fixture supervisor execution and Ollama-only verification are mutually exclusive.")
@@ -131,8 +184,26 @@ def main():
     backend = backend_root / "openjarvis" / "src"
     if not (backend / "openjarvis" / "server" / "app.py").is_file():
         raise SystemExit("THOZHA_E2E_BACKEND must point to the Thozha backend checkout root")
-    temporary = TemporaryDirectory(prefix="thozha-web-e2e-")
-    with temporary as root:
+    if persistent_state_root:
+        requested_root = Path(persistent_state_root).expanduser()
+        if requested_root.is_symlink():
+            raise SystemExit("THOZHA_E2E_STATE_ROOT must not be a symbolic link")
+        root_path = requested_root.resolve()
+        temp_root = Path(gettempdir()).resolve()
+        if root_path == temp_root or temp_root not in root_path.parents:
+            raise SystemExit("THOZHA_E2E_STATE_ROOT must be a child of the system temp directory")
+        root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(root_path, 0o700)
+        state_context = nullcontext(str(root_path))
+
+        def cleanup_state() -> None:
+            return None
+
+    else:
+        temporary = TemporaryDirectory(prefix="thozha-web-e2e-")
+        state_context = temporary
+        cleanup_state = temporary.cleanup
+    with state_context as root:
         root = str(Path(root).resolve())
         # Never inherit live providers, credentials, stores or the user's home.
         path = os.environ.get("PATH", os.defpath)
@@ -163,13 +234,11 @@ def main():
             from openjarvis.tasks.supervisor import get_supervisor_store
 
             store = get_supervisor_store()
-            primary = pair_test_device(store, "Isolated test pairing")
-            mapped = [primary]
+            mapped = fixture_device_ids(store, root, control=control)
             if control:
                 from openjarvis.engine import codex_sdk
 
-                mapped.append(pair_test_device(store, "Revocation test pairing"))
-                seed_archive(store, primary)
+                seed_archive(store, mapped[0])
 
                 def inert_mcp(tool, arguments, mode, **kwargs):
                     if (tool, arguments, mode) != ("click", {"x": 1, "y": 1}, "control"):
@@ -191,7 +260,7 @@ def main():
                 agent=FixtureAgent() if control else None,
             )
         # Uvicorn can re-raise SIGTERM after ASGI shutdown.
-        app.router.add_event_handler("shutdown", temporary.cleanup)
+        app.router.add_event_handler("shutdown", cleanup_state)
         uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False, log_level="warning")
 
 
