@@ -129,6 +129,7 @@ describe('owner-scoped supervisor API', () => {
       objective: 'Read status only',
       capability_scope: ['read_only'] as const,
       idempotency_key: 'stable-original-task-key',
+      conversation_id: 'c'.repeat(32),
     };
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
       expect(url).toBe('/v1/web/tasks');
@@ -138,6 +139,7 @@ describe('owner-scoped supervisor API', () => {
       return Response.json(
         {
           task_id: taskId,
+          conversation_id: body.conversation_id,
           state: 'COMPLETED',
           summary: 'saved',
           idempotent_replay: true,
@@ -151,6 +153,7 @@ describe('owner-scoped supervisor API', () => {
       api.submitTask({ ...body, capability_scope: [...body.capability_scope] })
     ).resolves.toMatchObject({
       task_id: taskId,
+      conversation_id: body.conversation_id,
       state: 'COMPLETED',
       idempotent_replay: true,
     });

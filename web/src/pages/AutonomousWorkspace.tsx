@@ -27,6 +27,10 @@ import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { CancellationStatus } from './CancellationStatus';
 import { ChildTaskStatus } from './ChildTaskStatus';
 
+function newConversationId() {
+  return crypto.randomUUID().replace(/-/g, '').toLowerCase();
+}
+
 function AgentStatus({ api, connected }: { api: WorkspaceApi; connected: boolean }) {
   const readiness = useQuery({
     queryKey: ['web-control', 'supervisor-readiness'],
@@ -270,6 +274,9 @@ function NewTaskForm({
   devices,
   connected,
   initialObjective,
+  initialConversationId,
+  requireFreshObjective = false,
+  requireOwnerChoices = false,
   clearDraft,
   onSuccess,
   onClose,
@@ -278,14 +285,18 @@ function NewTaskForm({
   devices: { device_id: string; device_name: string }[];
   connected: boolean;
   initialObjective?: string;
+  initialConversationId?: string;
+  requireFreshObjective?: boolean;
+  requireOwnerChoices?: boolean;
   clearDraft: () => void;
   onSuccess: (taskId: string) => void;
   onClose: () => void;
 }) {
   const cache = useQueryClient();
   const [error, setError] = useState<string>();
-  const [scope, setScope] = useState<TaskScope>('read_only');
+  const [scope, setScope] = useState<TaskScope | ''>(requireOwnerChoices ? '' : 'read_only');
   const [workspacePresetId, setWorkspacePresetId] = useState('');
+  const [conversationId] = useState(() => initialConversationId ?? newConversationId());
   const workspaces = useQuery({
     queryKey: ['web-control', 'development-workspaces'],
     queryFn: ({ signal }) => api.listDevelopmentWorkspaces(signal),
@@ -319,7 +330,16 @@ function NewTaskForm({
       }
       return;
     }
-    const selectedScope = String(data.get('capability') || 'read_only') as TaskScope;
+    if (requireFreshObjective && objective === initialObjective?.trim()) {
+      setError('Add a fresh objective before creating the recovery task.');
+      return;
+    }
+    const selectedScopeValue = String(data.get('capability') || scope);
+    if (!['read_only', 'mac_read', 'assistant', 'development'].includes(selectedScopeValue)) {
+      setError('Choose the capability scope for this new task.');
+      return;
+    }
+    const selectedScope = selectedScopeValue as TaskScope;
     const capabilityScope: TaskInput['capability_scope'] = [selectedScope];
     const workspace = String(data.get('workspace_preset_id') || '');
     if (selectedScope === 'development' && !workspace) {
@@ -331,6 +351,7 @@ function NewTaskForm({
       capability_scope: capabilityScope,
       idempotency_key: crypto.randomUUID(),
       requester_device_id: deviceId,
+      conversation_id: conversationId,
       ...(selectedScope === 'development' ? { workspace_preset_id: workspace } : {}),
     });
   }
@@ -344,7 +365,7 @@ function NewTaskForm({
     >
       <form onSubmit={handleForm} className="space-y-4">
         <label className="block text-xs">
-          Goal
+          {requireFreshObjective ? 'New objective (review and edit before submitting)' : 'Goal'}
           <textarea
             name="objective"
             className={`${field} mt-2`}
@@ -377,7 +398,8 @@ function NewTaskForm({
                   type="radio"
                   name="capability"
                   value={cap}
-                  defaultChecked={cap === 'read_only'}
+                  checked={scope === cap}
+                  required={requireOwnerChoices}
                   onChange={() => setScope(cap as TaskScope)}
                 />
                 <span className={muted}>{cap.replace(/_/g, ' ')}</span>
@@ -528,7 +550,12 @@ function TaskDetailPanel({
   taskId: string;
   connected: boolean;
   onClose: () => void;
-  onFollowUp: (prompt: string) => void;
+  onFollowUp: (
+    prompt: string,
+    conversationId: string | null | undefined,
+    requireFreshObjective?: boolean,
+    requireOwnerChoices?: boolean
+  ) => void;
 }) {
   const { task, timeline, mode, error, retry } = useTaskProgress(api, taskId, connected);
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -609,6 +636,29 @@ function TaskDetailPanel({
           Supervisor task failed{task.error_code ? `: ${task.error_code}` : '.'}
         </Notice>
       )}
+      {task?.state === 'PAUSED' && (
+        <div className="space-y-2">
+          <p className={muted}>
+            This task was paused. Its original action will not be replayed. Review the saved events
+            and write a fresh objective to continue as a new task.
+          </p>
+          <button
+            type="button"
+            className={outline}
+            disabled={!connected}
+            onClick={() =>
+              onFollowUp(
+                'The previous task was paused and will not be replayed. My new objective: ',
+                task.conversation_id,
+                true,
+                true
+              )
+            }
+          >
+            Continue as a new task
+          </button>
+        </div>
+      )}
       {task?.state === 'COMPLETED' && task.result_text != null && (
         <>
           <button
@@ -632,7 +682,10 @@ function TaskDetailPanel({
               const omitted =
                 task.result_text!.length > context.length ? '\n\n[Result excerpt shortened]' : '';
               onFollowUp(
-                `I want to follow up on this completed task: ${task.summary || taskId}\n\nResult:\n${context}${omitted}\n\nPlease help me continue from here.`
+                `I want to follow up on this completed task: ${task.summary || taskId}\n\nResult:\n${context}${omitted}\n\nPlease help me continue from here.`,
+                task.conversation_id,
+                false,
+                true
               );
             }}
           >
@@ -728,7 +781,6 @@ export function AutonomousWorkspace({
   initialTaskId,
   draft,
   clearDraft,
-  onFollowUp,
 }: {
   api: WorkspaceApi;
   devices: { device_id: string; device_name: string }[];
@@ -736,15 +788,43 @@ export function AutonomousWorkspace({
   initialTaskId?: string;
   draft?: string;
   clearDraft: () => void;
-  onFollowUp: (prompt: string) => void;
 }) {
   const [selectedTask, setSelectedTask] = useState<string | undefined>(initialTaskId);
   const [showNewTask, setShowNewTask] = useState(Boolean(draft));
+  const [followUpDraft, setFollowUpDraft] = useState<string>();
+  const [followUpConversationId, setFollowUpConversationId] = useState<string>();
+  const [requireFreshObjective, setRequireFreshObjective] = useState(false);
+  const [requireOwnerChoices, setRequireOwnerChoices] = useState(false);
   const [filter, setFilter] = useState<TaskFilter>('all');
 
   useEffect(() => {
     if (initialTaskId) setSelectedTask(initialTaskId);
   }, [initialTaskId]);
+
+  useEffect(() => {
+    if (draft) setShowNewTask(true);
+  }, [draft]);
+
+  function clearTaskDraft() {
+    clearDraft();
+    setFollowUpDraft(undefined);
+    setFollowUpConversationId(undefined);
+    setRequireFreshObjective(false);
+    setRequireOwnerChoices(false);
+  }
+
+  function startFollowUp(
+    objective: string,
+    conversationId: string | null | undefined,
+    freshObjective = false,
+    ownerChoices = false
+  ) {
+    setFollowUpDraft(objective);
+    setFollowUpConversationId(conversationId ?? newConversationId());
+    setRequireFreshObjective(freshObjective);
+    setRequireOwnerChoices(ownerChoices);
+    setShowNewTask(true);
+  }
 
   function onTaskCreated(taskId: string) {
     setSelectedTask(taskId);
@@ -792,7 +872,7 @@ export function AutonomousWorkspace({
               taskId={selectedTask}
               connected={connected}
               onClose={() => setSelectedTask(undefined)}
-              onFollowUp={onFollowUp}
+              onFollowUp={startFollowUp}
             />
           ) : (
             <Panel cls="p-5">
@@ -828,10 +908,19 @@ export function AutonomousWorkspace({
           api={api}
           devices={devices}
           connected={connected}
-          initialObjective={draft}
-          clearDraft={clearDraft}
+          initialObjective={followUpDraft ?? draft}
+          initialConversationId={followUpConversationId}
+          requireFreshObjective={requireFreshObjective}
+          requireOwnerChoices={requireOwnerChoices}
+          clearDraft={clearTaskDraft}
           onSuccess={onTaskCreated}
-          onClose={() => setShowNewTask(false)}
+          onClose={() => {
+            setShowNewTask(false);
+            setFollowUpDraft(undefined);
+            setFollowUpConversationId(undefined);
+            setRequireFreshObjective(false);
+            setRequireOwnerChoices(false);
+          }}
         />
       )}
     </>

@@ -1,4 +1,4 @@
-// Generated from openapi/thozha-v1.yaml at de95a02f.
+// Generated from openapi/thozha-v1.yaml at codex/ultimate-task-continuity.
 // Do not edit. Run npm run contract:generate.
 
 export interface paths {
@@ -967,6 +967,7 @@ export interface components {
             capability_scope: ("read_only" | "mac_read" | "assistant" | "development")[];
             idempotency_key: string;
             requester_device_id: string;
+            conversation_id?: string | null;
             workspace_preset_id?: string | null;
         };
         WebTaskResult: {
@@ -974,6 +975,7 @@ export interface components {
             /** @enum {string} */
             state: "CREATED" | "PLANNING" | "RUNNING" | "VERIFYING" | "WAITING_APPROVAL" | "PAUSED" | "COMPLETED" | "FAILED" | "REJECTED" | "CANCELLED";
             summary: string;
+            conversation_id: string | null;
             result_text?: string | null;
             result_digest?: string | null;
             idempotent_replay: boolean;

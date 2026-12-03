@@ -214,10 +214,17 @@ export function TaskDetail({
   api,
   taskId,
   connected,
+  onStartNewTask,
 }: {
   api: WorkspaceApi;
   taskId: string;
   connected: boolean;
+  onStartNewTask?: (
+    objective: string,
+    conversationId: string | null | undefined,
+    requireFreshObjective: boolean,
+    requireOwnerChoices: boolean
+  ) => void;
 }) {
   const { task, timeline, mode, error, retry } = useTaskProgress(api, taskId, connected);
   const cache = useQueryClient();
@@ -349,7 +356,29 @@ export function TaskDetail({
         </p>
       )}
       {task?.state === 'PAUSED' && (
-        <p className={muted}>Paused by the supervisor. There is no Web task resume control.</p>
+        <div className="space-y-2">
+          <p className={muted}>
+            This task was paused. Its original action will not be replayed. Review the saved events
+            and write a fresh objective to continue as a new task.
+          </p>
+          {onStartNewTask && (
+            <button
+              type="button"
+              className={outline}
+              disabled={!connected}
+              onClick={() =>
+                onStartNewTask(
+                  'The previous task was paused and will not be replayed. My new objective: ',
+                  task.conversation_id,
+                  true,
+                  true
+                )
+              }
+            >
+              Continue as a new task
+            </button>
+          )}
+        </div>
       )}
       {task && (
         <ChildTaskStatus
@@ -374,11 +403,33 @@ export function TaskDetail({
         </button>
       )}
       {task?.state === 'COMPLETED' && task.result_text != null && (
-        <TaskResult
-          key={task.result_digest ?? 'undigested'}
-          text={task.result_text}
-          digest={task.result_digest}
-        />
+        <>
+          <TaskResult
+            key={task.result_digest ?? 'undigested'}
+            text={task.result_text}
+            digest={task.result_digest}
+          />
+          {onStartNewTask && (
+            <button
+              type="button"
+              className={outline}
+              disabled={!connected}
+              onClick={() => {
+                const context = task.result_text!.slice(0, 10_000);
+                const omitted =
+                  task.result_text!.length > context.length ? '\n\n[Result excerpt shortened]' : '';
+                onStartNewTask(
+                  `I want to follow up on this completed task: ${task.summary || taskId}\n\nResult:\n${context}${omitted}\n\nPlease help me continue from here.`,
+                  task.conversation_id,
+                  false,
+                  true
+                );
+              }}
+            >
+              Ask a follow-up
+            </button>
+          )}
+        </>
       )}
       {task?.state === 'COMPLETED' && task.result_text == null && (
         <p className={muted}>

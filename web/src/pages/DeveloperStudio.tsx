@@ -11,24 +11,35 @@ import { DevicePicker } from './DevicePicker';
 import { TaskDetail } from './TaskDetail';
 import { readinessError, taskReadinessBlocker } from './supervisorReadiness';
 
+function newConversationId() {
+  return crypto.randomUUID().replace(/-/g, '').toLowerCase();
+}
+
 function TaskComposer({
   api,
   devices,
   prefill,
+  conversationId: initialConversationId,
+  requireFreshObjective = false,
+  requireOwnerChoices = false,
   connected,
   onAccepted,
 }: {
   api: WorkspaceApi;
   devices: PairedDevice[];
   prefill: string;
+  conversationId?: string;
+  requireFreshObjective?: boolean;
+  requireOwnerChoices?: boolean;
   connected: boolean;
   onAccepted: (taskId: string) => void;
 }) {
   const cache = useQueryClient();
   const [objective, setObjective] = useState(prefill);
   const [selection, setSelection] = useState('');
-  const [scope, setScope] = useState<TaskScope>('read_only');
+  const [scope, setScope] = useState<TaskScope | ''>(requireOwnerChoices ? '' : 'read_only');
   const [workspacePresetId, setWorkspacePresetId] = useState('');
+  const [conversationId] = useState(() => initialConversationId ?? newConversationId());
   const [reviewing, setReviewing] = useState(Boolean(prefill));
   const [checking, setChecking] = useState(false);
   const [preflightError, setPreflightError] = useState('');
@@ -80,6 +91,16 @@ function TaskComposer({
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!connected || !deviceId || !objective.trim() || !verified || submitLock.current) return;
+    if (requireFreshObjective && objective.trim() === prefill.trim()) {
+      setPreflightError('Add a fresh objective before creating the recovery task.');
+      setReviewing(true);
+      return;
+    }
+    if (!scope) {
+      setPreflightError('Choose the capability scope for this new task.');
+      setReviewing(true);
+      return;
+    }
     const body = uncertain
       ? submit.variables?.requester_device_id === deviceId
         ? submit.variables
@@ -89,6 +110,7 @@ function TaskComposer({
           requester_device_id: deviceId,
           capability_scope: [scope],
           idempotency_key: crypto.randomUUID(),
+          conversation_id: conversationId,
           ...(scope === 'development' ? { workspace_preset_id: workspacePresetId } : {}),
         };
     if (!body || (scope === 'development' && !workspacePresetId)) return;
@@ -162,12 +184,14 @@ function TaskComposer({
                   <select
                     className={`${field} mt-2`}
                     value={scope}
+                    required={requireOwnerChoices}
                     onChange={event => {
                       const next = event.target.value;
                       if (next === 'read_only' || next === 'assistant' || next === 'development')
                         setScope(next);
                     }}
                   >
+                    {requireOwnerChoices && <option value="">Choose a capability scope</option>}
                     <option value="read_only">Read-only</option>
                     <option value="assistant">Assistant — approval gated</option>
                     <option value="development">Development — allowlisted</option>
@@ -243,6 +267,7 @@ function TaskComposer({
               disabled={
                 !connected ||
                 !deviceId ||
+                !scope ||
                 !objective.trim() ||
                 !verified ||
                 (scope === 'development' && !workspacePresetId) ||
@@ -290,6 +315,10 @@ export default function DeveloperStudio({
 }) {
   const [filter, setFilter] = useState<'active' | 'completed' | 'all'>('all');
   const [composerOpen, setComposerOpen] = useState(false);
+  const [followUpDraft, setFollowUpDraft] = useState<string>();
+  const [followUpConversationId, setFollowUpConversationId] = useState<string>();
+  const [requireFreshObjective, setRequireFreshObjective] = useState(false);
+  const [requireOwnerChoices, setRequireOwnerChoices] = useState(false);
   const devices = useDevices(api, connected);
   const tasks = useTasks(api, filter, connected);
   const approvals = useQuery({
@@ -305,9 +334,30 @@ export default function DeveloperStudio({
   }, {});
   const accepted = (id: string) => {
     setComposerOpen(false);
-    clearDraft();
+    clearComposerDraft();
     window.location.hash = taskHref(id);
   };
+
+  function clearComposerDraft() {
+    clearDraft();
+    setFollowUpDraft(undefined);
+    setFollowUpConversationId(undefined);
+    setRequireFreshObjective(false);
+    setRequireOwnerChoices(false);
+  }
+
+  function startFollowUp(
+    objective: string,
+    conversationId: string | null | undefined,
+    freshObjective: boolean,
+    ownerChoices: boolean
+  ) {
+    setFollowUpDraft(objective);
+    setFollowUpConversationId(conversationId ?? newConversationId());
+    setRequireFreshObjective(freshObjective);
+    setRequireOwnerChoices(ownerChoices);
+    setComposerOpen(true);
+  }
 
   return (
     <div className={view === 'tasks' ? 'th-tasks-page' : undefined}>
@@ -332,20 +382,23 @@ export default function DeveloperStudio({
           </div>
         }
       />
-      {(composerOpen || Boolean(draft)) && (
+      {(composerOpen || Boolean(draft) || Boolean(followUpDraft)) && (
         <Modal
           title="New task"
           cls="max-w-[720px]"
           close={() => {
             setComposerOpen(false);
-            clearDraft();
+            clearComposerDraft();
           }}
         >
           <TaskComposer
             api={api}
             devices={mapped}
             connected={connected}
-            prefill={draft ?? ''}
+            prefill={followUpDraft ?? draft ?? ''}
+            conversationId={followUpConversationId}
+            requireFreshObjective={requireFreshObjective}
+            requireOwnerChoices={requireOwnerChoices}
             onAccepted={accepted}
           />
         </Modal>
@@ -479,7 +532,13 @@ export default function DeveloperStudio({
                 tabIndex={0}
               >
                 {taskId ? (
-                  <TaskDetail key={taskId} api={api} taskId={taskId} connected={connected} />
+                  <TaskDetail
+                    key={taskId}
+                    api={api}
+                    taskId={taskId}
+                    connected={connected}
+                    onStartNewTask={startFollowUp}
+                  />
                 ) : (
                   <div className="th-task-empty">
                     <div>

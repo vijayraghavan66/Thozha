@@ -1141,10 +1141,6 @@ export function ThozhaWebWorkspaceConcept({
                         initialTaskId={taskId}
                         draft={taskDraft}
                         clearDraft={() => setTaskDraft(undefined)}
-                        onFollowUp={prompt => {
-                          setConversationDraft(prompt);
-                          go('AI Workspace');
-                        }}
                       />
                     </Suspense>
                   )}

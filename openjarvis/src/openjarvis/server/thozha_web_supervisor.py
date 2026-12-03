@@ -85,6 +85,7 @@ class WebTaskCreate(BaseModel):
         min_length=16, max_length=128, pattern=_IDEMPOTENCY_RE.pattern
     )
     requester_device_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    conversation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     workspace_preset_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,48}$")
 
     model_config = ConfigDict(extra="forbid")
@@ -398,8 +399,14 @@ def _task_result(
         if run_state in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
         else task.get("state")
     )
+    conversation_id = run.get("conversation_id")
     return {
         "task_id": task_id,
+        "conversation_id": (
+            conversation_id
+            if isinstance(conversation_id, str) and _TASK_ID_RE.fullmatch(conversation_id)
+            else None
+        ),
         "state": state,
         "summary": str(run.get("result_summary") or ""),
         "result_text": run.get("result_text")
@@ -715,6 +722,7 @@ def create_web_supervisor_router(
                 capability_scope=body.capability_scope,
                 idempotency_key=body.idempotency_key,
                 owner_actor="device:" + body.requester_device_id,
+                conversation_id=body.conversation_id,
             )
         except PermissionError as exc:
             raise HTTPException(

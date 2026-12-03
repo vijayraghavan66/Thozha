@@ -67,6 +67,7 @@ export const taskState = z.enum([
 ]);
 const task = z.object({
   task_id: id,
+  conversation_id: id.nullable(),
   state: taskState,
   summary: z.string(),
   result_text: z.string().nullish(),

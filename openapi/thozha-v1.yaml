@@ -1918,6 +1918,7 @@ components:
         capability_scope: { type: array, minItems: 1, maxItems: 1, items: { type: string, enum: [read_only, mac_read, assistant, development] } }
         idempotency_key: { type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
         requester_device_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        conversation_id: { type: [string, 'null'], pattern: '^[0-9a-f]{32}$' }
         workspace_preset_id: { type: [string, 'null'], minLength: 1, maxLength: 48, pattern: '^[A-Za-z0-9_-]+$' }
     WebWorkspacePreset:
       type: object
@@ -1933,11 +1934,12 @@ components:
         workspaces: { type: array, maxItems: 16, items: { $ref: '#/components/schemas/WebWorkspacePreset' } }
     WebTaskResult:
       type: object
-      required: [task_id, state, summary, idempotent_replay]
+      required: [task_id, state, summary, conversation_id, idempotent_replay]
       properties:
         task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
         state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
         summary: { type: string }
+        conversation_id: { type: [string, 'null'], pattern: '^[0-9a-f]{32}$' }
         result_text: { type: [string, 'null'] }
         result_digest: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
         idempotent_replay: { type: boolean }

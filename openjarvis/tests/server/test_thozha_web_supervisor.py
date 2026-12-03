@@ -231,6 +231,7 @@ def test_web_task_submission_is_owner_bound_idempotent_and_queued(web_client):
     assert first.status_code == 202, first.text
     task_id = first.json()["task_id"]
     assert first.json()["state"] == "CREATED"
+    assert first.json()["conversation_id"] is None
     assert first.json()["idempotent_replay"] is False
     assert runner.wakes == 1
     task = store.get_task(task_id)
@@ -246,6 +247,87 @@ def test_web_task_submission_is_owner_bound_idempotent_and_queued(web_client):
         "/v1/web/tasks", json=_task_body("Different content, same key.")
     )
     assert conflict.status_code == 409
+
+
+def test_web_follow_up_persists_owner_bound_conversation_context(web_client, monkeypatch):
+    client, store, runner = web_client
+    conversation_id = "c" * 32
+    invalid = client.post(
+        "/v1/web/tasks",
+        json={
+            **_task_body("Invalid conversation ID", key="web-conversation-invalid-0001"),
+            "conversation_id": "not-a-conversation-id",
+        },
+    )
+    assert invalid.status_code == 422
+    assert runner.wakes == 0
+
+    first_body = {
+        **_task_body("Explain the first topic.", key="web-conversation-first-0001"),
+        "conversation_id": conversation_id,
+    }
+    first = client.post("/v1/web/tasks", json=first_body)
+    assert first.status_code == 202, first.text
+    first_task_id = first.json()["task_id"]
+    assert first.json()["conversation_id"] == conversation_id
+    assert json.loads(store.get_task(first_task_id)["recovery_json"])["conversation_id"] == conversation_id
+
+    first_run = store.link_task_run(first_task_id)
+    store.start_link_task(
+        first_task_id,
+        objective_digest=first_run["objective_digest"],
+        objective_text_digest=first_run["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=first_run["idempotency_key"],
+    )
+    store.transition(first_task_id, "VERIFYING", expected="RUNNING")
+    store.finish_link_task(
+        first_task_id,
+        result_text="A persisted answer to the first topic.",
+        conversation_user_text=first_body["objective"],
+    )
+    store.transition(first_task_id, "COMPLETED", expected="VERIFYING")
+
+    follow_up_body = {
+        **_task_body("Give a concrete follow-up example.", key="web-conversation-follow-001"),
+        "conversation_id": conversation_id,
+    }
+    follow_up = client.post("/v1/web/tasks", json=follow_up_body)
+    assert follow_up.status_code == 202, follow_up.text
+    follow_up_task_id = follow_up.json()["task_id"]
+    assert follow_up.json()["conversation_id"] == conversation_id
+    assert store.link_conversation_context(
+        follow_up_task_id, follow_up_body["objective"]
+    ) == [
+        {"role": "user", "content": "Explain the first topic."},
+        {"role": "assistant", "content": "A persisted answer to the first topic."},
+        {"role": "user", "content": "Give a concrete follow-up example."},
+    ]
+
+    replay = client.post("/v1/web/tasks", json=follow_up_body)
+    assert replay.status_code == 202
+    assert replay.json()["task_id"] == follow_up_task_id
+    assert replay.json()["conversation_id"] == conversation_id
+    assert runner.wakes == 2
+
+    assert client.post(
+        "/v1/web/tasks", json={**follow_up_body, "conversation_id": "d" * 32}
+    ).status_code == 409
+
+    monkeypatch.setenv("THOZHA_WEB_ALLOWED_DEVICE_IDS", f"{DEVICE_A},{DEVICE_B}")
+    other_device_body = {
+        **_task_body(
+            "A separate device follow-up.",
+            device_id=DEVICE_B,
+            key="web-conversation-other-device-01",
+        ),
+        "conversation_id": conversation_id,
+    }
+    other_device = client.post("/v1/web/tasks", json=other_device_body)
+    assert other_device.status_code == 202, other_device.text
+    assert store.link_conversation_context(
+        other_device.json()["task_id"], other_device_body["objective"]
+    ) == [{"role": "user", "content": "A separate device follow-up."}]
 
 
 def test_web_development_task_requires_owner_configured_workspace_preset(
