@@ -261,7 +261,7 @@ export type Options = {
   signal?: AbortSignal;
   stream?: boolean;
   cursor?: number;
-  accept?: 'application/zip';
+  accept?: 'application/zip' | 'audio/wav';
   explain?: boolean;
   timeoutMs?: number;
 };
@@ -278,6 +278,52 @@ export type Exchange = <T>(
   options: Options,
   consume: (response: Response, signal: AbortSignal) => Promise<T>
 ) => Promise<T>;
+
+const maxSynthesizedAudioBytes = 32 * 1024 * 1024;
+
+async function readWavResponse(response: Response, signal: AbortSignal): Promise<Blob> {
+  if (!response.body) throw new WebApiError('protocol');
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'audio/wav') {
+    await response.body.cancel().catch(() => undefined);
+    throw new WebApiError('protocol');
+  }
+  const declaredLength = response.headers.get('content-length');
+  if (declaredLength !== null) {
+    const length = Number(declaredLength);
+    if (!Number.isSafeInteger(length) || length < 0 || length > maxSynthesizedAudioBytes) {
+      await response.body.cancel().catch(() => undefined);
+      throw new WebApiError('protocol');
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      length += result.value.byteLength;
+      if (length > maxSynthesizedAudioBytes) {
+        await reader.cancel();
+        throw new WebApiError('protocol');
+      }
+      chunks.push(result.value);
+    }
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw error instanceof WebApiError ? error : new WebApiError('connection');
+  } finally {
+    reader.releaseLock();
+  }
+  if (length === 0) throw new WebApiError('protocol');
+  const audio = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    audio.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new Blob([audio.buffer], { type: 'audio/wav' });
+}
 
 async function readControlError(response: Response, signal: AbortSignal) {
   if (
@@ -429,6 +475,23 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
             })
           );
         },
+        synthesizeSpeech: (text: string, signal?: AbortSignal) =>
+          auth(
+            exchange(
+              '/v1/web/speech/synthesize',
+              200,
+              {
+                method: 'POST',
+                body: { text },
+                csrf,
+                signal,
+                accept: 'audio/wav',
+                explain: true,
+                timeoutMs: 120_000,
+              },
+              readWavResponse
+            )
+          ),
         logout: () => request(logoutPath, 204, z.void(), mutation),
         list: (signal?: AbortSignal) =>
           auth(

@@ -65,6 +65,53 @@ describe('browser Web API', () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
+  it('requests authenticated WAV speech synthesis and returns the bounded audio blob', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      expect(input).toBe('/v1/web/speech/synthesize');
+      expect(init).toMatchObject({
+        method: 'POST',
+        credentials: 'same-origin',
+        mode: 'same-origin',
+        cache: 'no-store',
+      });
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Content-Type')).toBe('application/json');
+      expect(headers.get('Accept')).toBe('audio/wav');
+      expect(headers.get('X-Thozha-CSRF')).toBe('test-csrf');
+      expect(headers.has('Authorization')).toBe(false);
+      expect(JSON.parse(String(init?.body))).toEqual({ text: 'A completed response.' });
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'Content-Type': 'audio/wav' },
+      });
+    });
+    const api = createWebApi(fetcher).authorized('test-csrf', vi.fn());
+
+    const audio = await api.synthesizeSpeech('A completed response.');
+
+    expect(audio.type).toBe('audio/wav');
+    expect(audio.size).toBe(3);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('aborts the Web synthesis request with the caller signal', async () => {
+    let requestSignal: AbortSignal | undefined;
+    const fetcher = vi.fn<typeof fetch>().mockImplementation((_input, init) => {
+      requestSignal = init?.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), {
+          once: true,
+        });
+      });
+    });
+    const api = createWebApi(fetcher).authorized('test-csrf', vi.fn());
+    const controller = new AbortController();
+    const pending = api.synthesizeSpeech('A response.', controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toBeDefined();
+    expect(requestSignal?.aborted).toBe(true);
+  });
+
   it('uses only same-origin cookie authentication, CSRF, and the caller’s replay key', async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       expect(input).toBe(`/v1/web/conversations/${conversation}/messages`);

@@ -157,12 +157,14 @@ type LiveResponse = {
 
 function Message({
   message,
+  synthesize,
   cancellation,
   reuse,
   live,
   attachments,
 }: {
   message: WebMessage;
+  synthesize: WorkspaceApi['synthesizeSpeech'];
   cancellation: boolean;
   reuse?: () => void;
   live?: LiveResponse;
@@ -221,8 +223,8 @@ function Message({
         THOZHA
       </div>
       {message.status === 'completed' && <MarkdownMessage content={message.content} />}
-      {message.status === 'completed' && import.meta.env.VITE_SILENT_VOICE === '1' && (
-        <VoiceOutputDemo text={message.content} />
+      {message.status === 'completed' && (
+        <VoiceOutputDemo text={message.content} synthesize={synthesize} />
       )}
       {isPendingResponse(message.status) && (
         <div className="flex flex-wrap items-center gap-3">
@@ -1100,6 +1102,7 @@ export default function ConversationWorkspace({
                 <Message
                   key={message.id}
                   message={message}
+                  synthesize={api.synthesizeSpeech}
                   cancellation={pendingCancellation.has(message.id)}
                   attachments={message.attachments}
                   live={live?.responseId === message.id ? live : undefined}

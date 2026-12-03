@@ -686,6 +686,39 @@ paths:
         '413': { description: Speech upload exceeds the bounded request size. }
         '415': { description: Multipart speech uploads are allowed only on this authenticated route. }
         '501': { description: Speech recognition is not configured on this host. }
+  /v1/web/speech/synthesize:
+    post:
+      operationId: synthesizeWebSpeech
+      security:
+        - WebSessionCookie: []
+          WebCsrf: []
+      x-web-enabled-when: browser owner session and host TTS backend configured
+      tags: [companion]
+      description: >
+        Synthesizes the supplied response text using the host-configured Piper or
+        Kokoro backend. The browser must explicitly request playback; the server
+        returns bounded WAV audio and never plays it automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebSpeechSynthesize' }
+      responses:
+        '200':
+          description: Bounded generated WAV audio; do not cache.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { schema: { type: string, const: nosniff } }
+          content:
+            audio/wav:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { description: Text or generated audio exceeds the bounded size. }
+        '415': { description: JSON is required for synthesis requests. }
+        '501': { description: No configured host TTS backend is available. }
+        '500': { description: Synthesis failed on the configured backend. }
   /v1/web/tasks/{task_id}/events:
     parameters:
       - $ref: '#/components/parameters/TaskId'
@@ -1975,6 +2008,12 @@ components:
         language: { type: [string, 'null'], maxLength: 32 }
         confidence: { type: [number, 'null'], minimum: 0, maximum: 1 }
         duration_seconds: { type: number, minimum: 0 }
+    WebSpeechSynthesize:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 20000 }
     WebSupervisorReadiness:
       type: object
       required: [status, components]

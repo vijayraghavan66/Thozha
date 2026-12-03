@@ -39,7 +39,7 @@ const webPaths = `^/v1/web/(?:${[
   `approvals/(?:pending|${id}(?:/decision)?)`,
   `devices(?:/pairing-invitations(?:/${id}(?:/cancel)?)?|/pairing-requests(?:/${id}/decision)?|/${id}(?:/revoke)?)?`,
   'automations(?:/capabilities|/[a-f0-9]{16}(?:/history|/enable|/disable|/pause|/trigger)?)?',
-  'speech/transcribe',
+  'speech/(?:transcribe|synthesize)',
 ].join('|')})(?:\\?|$)`;
 const proxy: Record<string, ProxyOptions> = upstream
   ? {
