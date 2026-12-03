@@ -996,6 +996,7 @@ async def learning_policy(request: Request):
 # ---- Speech routes ----
 
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
+_MAX_SPEECH_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
 @speech_router.post("/transcribe")
@@ -1010,7 +1011,14 @@ async def transcribe_speech(request: Request):
     if audio_file is None:
         raise HTTPException(status_code=400, detail="Missing 'file' field")
 
-    audio_bytes = await audio_file.read()
+    audio_bytes = await audio_file.read(_MAX_SPEECH_UPLOAD_BYTES + 1)
+    if len(audio_bytes) > _MAX_SPEECH_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Audio upload exceeds {_MAX_SPEECH_UPLOAD_BYTES} bytes",
+        )
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio upload is empty")
     language = form.get("language")
 
     # Detect format from filename

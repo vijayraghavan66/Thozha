@@ -60,6 +60,31 @@ def test_transcribe_endpoint(client, mock_speech_backend):
     assert data["duration_seconds"] == 1.5
 
 
+def test_transcribe_rejects_upload_over_limit_without_running_backend(
+    client, mock_speech_backend, monkeypatch
+):
+    from openjarvis.server import api_routes
+
+    monkeypatch.setattr(api_routes, "_MAX_SPEECH_UPLOAD_BYTES", 4)
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={"file": ("test.wav", b"12345", "audio/wav")},
+    )
+    assert response.status_code == 413
+    mock_speech_backend.transcribe.assert_not_called()
+
+
+def test_transcribe_rejects_empty_upload_without_running_backend(
+    client, mock_speech_backend
+):
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={"file": ("test.wav", b"", "audio/wav")},
+    )
+    assert response.status_code == 400
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_transcribe_endpoint_offloads_backend_work(client, mock_speech_backend):
     expected = TranscriptionResult(
         text="Offloaded",
