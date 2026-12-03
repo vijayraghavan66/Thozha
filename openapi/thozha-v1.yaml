@@ -715,7 +715,7 @@ paths:
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '413': { description: Text or generated audio exceeds the bounded size. }
+        '413': { description: Request body exceeds 32 KiB, text exceeds 5,000 characters, or generated audio exceeds 32 MiB. }
         '415': { description: JSON is required for synthesis requests. }
         '501': { description: No configured host TTS backend is available. }
         '500': { description: Synthesis failed on the configured backend. }
@@ -2013,7 +2013,7 @@ components:
       additionalProperties: false
       required: [text]
       properties:
-        text: { type: string, minLength: 1, maxLength: 20000 }
+        text: { type: string, minLength: 1, maxLength: 5000 }
     WebSupervisorReadiness:
       type: object
       required: [status, components]

@@ -100,7 +100,7 @@ def test_synthesis_requires_web_session_origin_and_csrf_without_host_api_key(tmp
             csrf = _login(client)
             response = client.post(
                 path,
-                headers=_headers(csrf),
+                headers=_headers(csrf) | {"Content-Type": "application/json; charset=utf-8"},
                 json={"text": "Hello from a completed response."},
             )
             assert response.status_code == 200

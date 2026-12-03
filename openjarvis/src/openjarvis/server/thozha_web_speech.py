@@ -13,7 +13,7 @@ MAX_WEB_TTS_AUDIO_BYTES = 32 * 1024 * 1024
 
 
 class WebSpeechSynthesize(BaseModel):
-    text: str = Field(min_length=1, max_length=20_000)
+    text: str = Field(min_length=1, max_length=MAX_WEB_TTS_TEXT_CHARS)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -42,7 +42,12 @@ def create_web_speech_router(require_web_session: Callable[..., Any]) -> APIRout
         _principal=Depends(require_web_session),
     ) -> Response:
         """Return bounded configured-host WAV only after an owner Web-session POST."""
-        content_type = request.headers.get("content-type", "").strip().lower()
+        content_type = (
+            request.headers.get("content-type", "")
+            .split(";", 1)[0]
+            .strip()
+            .lower()
+        )
         if content_type != "application/json":
             raise HTTPException(status_code=415, detail="Content-Type must be application/json")
 
@@ -65,6 +70,15 @@ def create_web_speech_router(require_web_session: Callable[..., Any]) -> APIRout
         try:
             body = WebSpeechSynthesize.model_validate_json(chunks)
         except ValidationError as exc:
+            if any(
+                error.get("type") == "string_too_long"
+                and error.get("loc") == ("text",)
+                for error in exc.errors()
+            ):
+                raise HTTPException(
+                    status_code=413,
+                    detail="Speech text exceeds the 5000 character limit",
+                ) from exc
             raise HTTPException(status_code=422, detail="Invalid speech synthesis request") from exc
 
         text = body.text.strip()
