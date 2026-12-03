@@ -10,6 +10,7 @@ import secrets
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Match
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # preflight is identified by both headers required by the CORS protocol.
         if self._is_cors_preflight(request):
             return await call_next(request)
-        if self._api_key and self._requires_auth(request.url.path):
+        if self._api_key and self._requires_auth(request.url.path) and not _is_session_authenticated_web_route(request):
             auth = request.headers.get("Authorization", "")
             if not auth:
                 return JSONResponse(
@@ -85,10 +86,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         endpoints. This only applies when an API key is configured at all, so
         keyless local use is unchanged.
         """
-        if path == "/v1/web" or path.startswith("/v1/web/"):
-            # Browser Web routes use the owner-bound session and CSRF checks;
-            # they never receive the host API key.
-            return False
         return (
             path.startswith("/v1/")
             or path.startswith("/api/")
@@ -98,6 +95,57 @@ class AuthMiddleware(BaseHTTPMiddleware):
             or path.startswith("/docs/")
             or path.startswith("/redoc/")
         )
+
+
+def _route_has_web_session_dependency(route: object) -> bool:
+    """Return whether a mounted FastAPI route depends on the Web owner session."""
+    from openjarvis.server.thozha_web_auth import require_web_session
+
+    pending = [getattr(route, "dependant", None)]
+    seen: set[int] = set()
+    while pending:
+        dependant = pending.pop()
+        if dependant is None or id(dependant) in seen:
+            continue
+        seen.add(id(dependant))
+        if getattr(dependant, "call", None) is require_web_session:
+            return True
+        pending.extend(getattr(dependant, "dependencies", ()))
+    return False
+
+
+def _is_session_authenticated_web_route(request: Request) -> bool:
+    """Defer API-key auth only for a mounted Web route with its own auth.
+
+    A blanket ``/v1/web`` exemption would make a future route silently
+    unauthenticated if its author forgot the owner-session dependency. Unknown
+    paths and routes without the dependency therefore retain API-key auth.
+    Login is the sole intentional exception: it verifies owner credentials,
+    origin, and rate limits before creating a session.
+    """
+    if not request.url.path.startswith("/v1/web/"):
+        return False
+
+    from openjarvis.server.thozha_web_auth import login
+
+    for route in getattr(request.app.router, "routes", ()):
+        matcher = getattr(route, "matches", None)
+        if not callable(matcher):
+            continue
+        try:
+            match, _ = matcher(request.scope)
+        except Exception:
+            continue
+        if match is not Match.FULL:
+            continue
+        if (
+            request.method.upper() == "POST"
+            and request.url.path == "/v1/web/session/login"
+            and getattr(route, "endpoint", None) is login
+        ):
+            return True
+        return _route_has_web_session_dependency(route)
+    return False
 
 
 def generate_api_key() -> str:

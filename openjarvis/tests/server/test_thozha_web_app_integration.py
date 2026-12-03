@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from openjarvis.server.app import create_app
 
 
-def _app():
-    return create_app(MagicMock(), "test-model")
+def _app(*, api_key: str = ""):
+    return create_app(MagicMock(), "test-model", api_key=api_key)
 
 
 def test_web_api_is_disabled_without_explicit_browser_auth(monkeypatch):
@@ -49,8 +49,32 @@ def test_explicit_web_auth_mounts_owner_scoped_conversation_routes(
     monkeypatch.setenv("THOZHA_WEB_SESSION_DB", str(tmp_path / "web" / "sessions.db"))
     monkeypatch.setenv("THOZHA_WEB_MEMORY_DB", str(tmp_path / "web" / "memory.db"))
 
-    app = _app()
+    app = _app(api_key="oj_sk_test_web_boundary")
     with TestClient(app, base_url=origin) as client:
+        from fastapi.routing import APIRoute
+
+        from openjarvis.server.auth_middleware import (
+            _route_has_web_session_dependency,
+        )
+        from openjarvis.server.thozha_web_auth import login as web_login
+
+        web_routes = [
+            route
+            for route in app.routes
+            if isinstance(route, APIRoute) and route.path.startswith("/v1/web/")
+        ]
+        assert web_routes
+        for route in web_routes:
+            if route.path == "/v1/web/session/login":
+                assert route.endpoint is web_login
+                assert route.methods == {"POST"}
+            else:
+                assert _route_has_web_session_dependency(route), route.path
+
+        missing_session = client.get("/v1/web/conversations")
+        assert missing_session.status_code == 401
+        assert missing_session.json()["detail"] == "Web session required"
+
         login = client.post(
             "/v1/web/session/login",
             headers={"Origin": origin},
@@ -61,6 +85,15 @@ def test_explicit_web_auth_mounts_owner_scoped_conversation_routes(
         )
         assert login.status_code == 200
         csrf = login.json()["csrf_token"]
+
+        # The session login and mounted owner-session routes do not require the
+        # host API key; a newly added unprotected or unknown Web route fails
+        # closed under the host API-key boundary.
+        assert client.get("/v1/web/conversations").status_code == 200
+        assert client.get("/v1/web/unregistered").json()["detail"] == (
+            "Missing Authorization header"
+        )
+        assert client.get("/v1/models").status_code == 401
 
         # Browser auth alone is not a supervisor/device identity. Without an
         # explicit paired-device mapping, privileged task/device routes fail closed.
