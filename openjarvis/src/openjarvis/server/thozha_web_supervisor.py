@@ -835,6 +835,36 @@ def create_web_supervisor_router(
         task, _ = _require_web_task_owner(store, task_id, allowed)
         return _task_result(store, task)
 
+    @router.get("/tasks/{task_id}/children")
+    async def get_child_tasks(
+        task_id: str,
+        request: Request,
+        response: Response,
+        principal=Depends(require_web_session),
+    ) -> dict[str, Any]:
+        """Return safe owner-scoped status for child tasks queued by this task."""
+        response.headers["Cache-Control"] = "no-store"
+        store = store_for(request)
+        allowed = devices_for(request, principal, store)
+        _, owner_actor = _require_web_task_owner(store, task_id, allowed)
+        children = store.child_link_tasks(task_id, owner_actor=owner_actor)
+        return {
+            "parent_task_id": task_id,
+            "children": [
+                {
+                    "task_id": item["task_id"],
+                    "parent_task_id": item["parent_task_id"],
+                    "state": item["task_state"],
+                    "created_at": item["created_at"],
+                    "started_at": item["started_at"],
+                    "completed_at": item["completed_at"],
+                    "result_digest": item["result_digest"],
+                    "result_summary": item["result_summary"],
+                }
+                for item in children
+            ],
+        }
+
     @router.get("/tasks/{task_id}/events")
     async def get_task_events(
         task_id: str,

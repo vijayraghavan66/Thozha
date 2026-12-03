@@ -639,6 +639,23 @@ paths:
               schema: { $ref: '#/components/schemas/WebTaskResult' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /v1/web/tasks/{task_id}/children:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: getWebSupervisorChildTasks
+      security:
+        - WebSessionCookie: []
+      x-web-enabled-when: browser auth and active mapped device configuration
+      tags: [companion]
+      responses:
+        '200':
+          description: Owner-scoped status for bounded read-only child tasks.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebTaskChildList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /v1/web/tasks/{task_id}/events:
     parameters:
       - $ref: '#/components/parameters/TaskId'
@@ -1895,6 +1912,29 @@ components:
         result_digest: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
         idempotent_replay: { type: boolean }
         error_code: { type: [string, 'null'] }
+    WebTaskChildResult:
+      type: object
+      additionalProperties: false
+      required: [task_id, parent_task_id, state, created_at, started_at, completed_at, result_digest, result_summary]
+      properties:
+        task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        parent_task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        state: { type: string, enum: [CREATED, PLANNING, RUNNING, VERIFYING, WAITING_APPROVAL, PAUSED, COMPLETED, FAILED, REJECTED, CANCELLED] }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+        result_digest: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
+        result_summary: { type: [string, 'null'], maxLength: 240 }
+    WebTaskChildList:
+      type: object
+      additionalProperties: false
+      required: [parent_task_id, children]
+      properties:
+        parent_task_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        children:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/WebTaskChildResult' }
     WebSupervisorReadiness:
       type: object
       required: [status, components]

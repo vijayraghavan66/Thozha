@@ -467,6 +467,75 @@ def test_cross_device_task_reads_are_hidden(web_client, monkeypatch):
     assert client.get(f"/v1/web/tasks/{task['task_id']}/events").status_code == 404
 
 
+def test_child_task_status_is_owner_scoped_and_never_returns_prompts_or_raw_result(
+    web_client,
+):
+    client, store, _runner = web_client
+    owner_actor = f"device:{DEVICE_A}"
+    parent = store.create_link_task(
+        "Read-only parent with a child.",
+        capability_scope=["read_only"],
+        idempotency_key="web-child-parent-task-0001",
+        owner_actor=owner_actor,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    child = store.create_link_task(
+        "Sensitive child prompt must remain private.",
+        capability_scope=["child_read_only"],
+        idempotency_key="web-child-status-task-0001",
+        owner_actor=owner_actor,
+        parent_task_id=parent["task_id"],
+        authorization_digest="a" * 64,
+    )
+    store.start_link_task(
+        child["task_id"],
+        objective_digest=child["objective_digest"],
+        objective_text_digest=child["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child["idempotency_key"],
+    )
+    store.transition(child["task_id"], "VERIFYING")
+    store.finish_link_task(
+        child["task_id"],
+        result_text="token=private-child-token /Users/private/secret.txt",
+    )
+    store.transition(child["task_id"], "COMPLETED", expected="VERIFYING")
+
+    response = client.get(f"/v1/web/tasks/{parent['task_id']}/children")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["parent_task_id"] == parent["task_id"]
+    assert body["children"] == [{
+        "task_id": child["task_id"],
+        "parent_task_id": parent["task_id"],
+        "state": "COMPLETED",
+        "created_at": body["children"][0]["created_at"],
+        "started_at": body["children"][0]["started_at"],
+        "completed_at": body["children"][0]["completed_at"],
+        "result_digest": store.link_task_run(child["task_id"])["result_digest"],
+        "result_summary": body["children"][0]["result_summary"],
+    }]
+    summary = body["children"][0]["result_summary"] or ""
+    assert "private-child-token" not in summary
+    assert "/Users/private" not in summary
+    assert "objective_text" not in body["children"][0]
+    assert "result_text" not in body["children"][0]
+
+    other = store.create_link_task(
+        "Other device parent.",
+        capability_scope=["read_only"],
+        idempotency_key="web-child-parent-task-0002",
+        owner_actor=f"device:{DEVICE_B}",
+    )
+    assert client.get(f"/v1/web/tasks/{other['task_id']}/children").status_code == 404
+
+
 def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tmp_path):
     import openjarvis.engine.codex_sdk as codex_sdk
     import openjarvis.tasks.dev_capability as dev_capability
