@@ -146,6 +146,11 @@ def main():
             "THOZHA_WEB_ALLOW_INSECURE_LOOPBACK_DEV": "1",
             "THOZHA_WEB_LOGIN_ATTEMPTS": "100",
         })
+        if control:
+            # The control project uses an inert deterministic agent, so its
+            # synthetic tasks must not depend on the host's available memory.
+            # Production keeps the backend's normal 2048 MiB admission limit.
+            os.environ["OPENJARVIS_LINK_MIN_AVAILABLE_MEMORY_MIB"] = "0"
         os.umask(0o077)
         sys.dont_write_bytecode = True
         sys.path.insert(0, str(backend))

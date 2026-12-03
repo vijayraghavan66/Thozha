@@ -229,6 +229,7 @@ test('prefills without execution, resumes real supervisor SSE, and reloads the v
   await expect(page.getByText('Following supervisor events')).toBeVisible();
   const timeline = page.getByRole('list', { name: 'Saved task events' });
   await expect(timeline.getByText('link_task.completed', { exact: true })).toBeVisible();
+  await expect(timeline.getByText('link_task.resource_deferred', { exact: true })).toHaveCount(0);
   await expect(page.getByText('RESULT SHA-256 VERIFIED')).toBeVisible();
   await expect(page.locator('.th-task-identity .th-silver')).toHaveAttribute(
     'data-state',
