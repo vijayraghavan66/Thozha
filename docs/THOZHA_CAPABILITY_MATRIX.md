@@ -11,7 +11,7 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 | Voice-to-task execution | PARTIAL | `web/src/chat/VoiceOutputDemo.tsx`, `openjarvis/src/openjarvis/server/api_routes.py` | Web voice controls are demos; typed Web task execution is live-verified. Add simulated transcript-to-task routing under the same Supervisor policy. |
 | Push-to-talk | IMPLEMENTED_UNVERIFIED | `android-companion/app/src/main/kotlin/com/jarvis/companion/voice/`, `openjarvis/src/openjarvis/cli/_voice_chat.py` | Android/CLI sessions exist. No live microphone test; Web push-to-talk is not accepted. |
 | Dictation | PARTIAL | `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/transcribe`), Faster Whisper adapters | Backend route and mock tests exist. No microphone/accuracy acceptance. Raw multipart body is capped before parsing; file data has its own 32 MiB cap. |
-| Speech responses | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/synthesize`), `openjarvis/src/openjarvis/speech/` | WAV/provider tests are silent. No model-backed synthesis or speaker playback acceptance. |
+| Speech responses | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/server/api_routes.py` (`/v1/speech/synthesize`), `openjarvis/src/openjarvis/speech/` | WAV/provider tests are silent. Request cancellation reaches cooperative backends such as Piper; other providers may continue in their worker thread. No model-backed synthesis or speaker playback acceptance. |
 | Voice follow-up conversations | PARTIAL | `web/src/chat/ConversationWorkspace.tsx` | Typed conversations persist and support follow-up. Voice follow-ups and playback-queue interruption need deterministic tests. |
 | Screen-context questions | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/mac_desktop_mcp.py`, OpenComputer adapter | AX/screenshot tools are permission and task-scope gated. No personal-screen capture was performed. |
 | Selected-region understanding | PARTIAL | `openjarvis/src/openjarvis/mac_desktop_mcp.py`, overlay geometry | Geometry is synthetic; selected-region capture and interpretation are not live-accepted. |
@@ -56,7 +56,7 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 
 ## Next acceptance gates
 
-1. Re-run the six retained Playwright failures individually and in their original order, with the project-pinned Python and unique ports. Keep product memory-pressure protection enabled; isolate only deterministic fixtures from machine load.
+1. The six previously failing Playwright cases passed in the targeted integrated run (8 tests total, including the three living-workspace variants). The complete Playwright suite remains unrerun; its prior run took about 1.9 hours. Run the broader suite when the isolated test environment and resource budget are available.
 2. Implement durable child-agent lifecycle in the existing Supervisor before restoring any spawn/list/send/kill success responses.
 3. Add deterministic transcript, TTS queue cancellation, stop-speaking-versus-cancel-task, and unsupported-language tests.
 4. Run Android against an isolated current backend/emulator. No physical-device acceptance is implied.
