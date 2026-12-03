@@ -1,4 +1,4 @@
-// Generated from openapi/thozha-v1.yaml at working-tree OpenAPI.
+// Generated from openapi/thozha-v1.yaml at de95a02f.
 // Do not edit. Run npm run contract:generate.
 
 export interface paths {
