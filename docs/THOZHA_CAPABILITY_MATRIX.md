@@ -48,12 +48,13 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 
 ## Verification snapshot (2026-12-03)
 
-- Web unit tests: 55 passed; TypeScript production build and ESLint passed. Voice dictation tests use mocked `getUserMedia`, MediaRecorder and fetch; no audio devices were touched.
-- The six retained Playwright failures passed in the targeted integrated run; the two control tests and six workspace cases completed with 8 passed total. The full Playwright suite was not rerun because its earlier run took about 1.9 hours.
+- Web unit tests: 59 passed; TypeScript production build and ESLint passed. Voice dictation tests use mocked `getUserMedia`, MediaRecorder and fetch; no audio devices were touched.
+- The six retained Playwright failures passed in the targeted integrated run; the two control tests and six workspace cases completed with 8 passed total. The child-status panel fixture passed separately (1 passed). The full Playwright suite was not rerun because its earlier run took about 1.9 hours.
 - Speech routes/Piper tests: 28 passed after request-cancellation changes; discovery tests had 5 passed in the prior focused run. Static PWA/API fallback tests: 6 passed; child Supervisor/tool integration tests: 14 passed. Android: 45 JVM tests passed, the WSS protocol verification task passed, and Android instrumentation tests compiled; no emulator/device test ran.
 - Real isolated child acceptance: parent `eb4bc04cd8984ea5a40531546925f863` completed, then child `959b79a36ed24f9e8f371ded3b20f87f` completed under `child_read_only`. Parent execution took about 15.7 seconds; child execution about 5.4 seconds. Available memory immediately before submission was 2,371 MiB; no host memory gate was overridden.
 - The Web walkthrough reported 16.7 ms p95 requestAnimationFrame intervals in navigation and 16.7 ms p95 during recorded interactions; this is fixture-browser data, not a universal 60 FPS guarantee.
-- Two pre-existing overlay IPC pytest processes remain idle in the main worktree after roughly 19 hours. Their owner is unclear, so they have not been terminated.
+- Ruff reports 70 E501 findings in the previously checked authorization-policy files; a broader scan finds legacy E501/F findings across old Python files, with zero E501 on lines added since the 247 baseline. No wholesale reformat was applied.
+- Two pre-existing overlay IPC pytest processes remain idle in the main worktree after roughly 22 hours. Their owner is unclear, so they have not been terminated.
 
 ## Next acceptance gates
 
