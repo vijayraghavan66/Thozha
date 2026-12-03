@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional
 
 from fastapi import (
@@ -1188,6 +1189,44 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     return voice_id, speed
 
 
+async def _synthesize_backend_cancellable(
+    backend,
+    text: str,
+    *,
+    voice_id: str,
+    speed: float,
+):
+    """Keep TTS on a worker thread and propagate cancellation where supported."""
+    cancelled = threading.Event()
+    try:
+        parameters = inspect.signature(backend.synthesize).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    supports_cancellation = "cancelled" in parameters
+    kwargs = {
+        "voice_id": voice_id,
+        "speed": speed,
+        "output_format": "wav",
+    }
+    if supports_cancellation:
+        kwargs["cancelled"] = cancelled
+    worker = asyncio.create_task(
+        asyncio.to_thread(backend.synthesize, text, **kwargs)
+    )
+    try:
+        # Shield the worker task so cancelling this HTTP request does not
+        # discard the handle before a cooperative backend sees the event.
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled.set()
+        if supports_cancellation:
+            try:
+                await asyncio.shield(worker)
+            except Exception:
+                pass
+        raise
+
+
 @speech_router.post("/synthesize")
 async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     """Synthesize text to speech and return the audio as WAV."""
@@ -1213,12 +1252,11 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
         speed = body.speed
 
     try:
-        result = await asyncio.to_thread(
-            backend.synthesize,
+        result = await _synthesize_backend_cancellable(
+            backend,
             text,
             voice_id=voice_id,
             speed=speed,
-            output_format="wav",
         )
     except Exception as exc:
         logger.exception("Speech synthesis failed")

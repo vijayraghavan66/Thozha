@@ -1,6 +1,7 @@
 """Tests for speech API endpoints."""
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -417,6 +418,36 @@ async def test_concurrent_unavailable_probes_share_attempt_then_retry(mock_tts_b
             assert (await client.get("/v1/speech/tts/health")).json()["available"]
 
     assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_synthesis_request_cancellation_reaches_cooperative_backend():
+    from openjarvis.server.api_routes import _synthesize_backend_cancellable
+
+    started = threading.Event()
+    backend_observed_cancel = threading.Event()
+
+    def cancellable_synthesize(
+        _text, *, voice_id, speed, output_format, cancelled
+    ):
+        assert (voice_id, speed, output_format) == ("test-voice", 1.0, "wav")
+        started.set()
+        while not cancelled.wait(0.01):
+            pass
+        backend_observed_cancel.set()
+        raise RuntimeError("synthesis cancelled")
+
+    backend = SimpleNamespace(synthesize=cancellable_synthesize)
+    task = asyncio.create_task(
+        _synthesize_backend_cancellable(
+            backend, "hello", voice_id="test-voice", speed=1.0
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert backend_observed_cancel.is_set()
 
 
 def test_invalid_synthesis_does_not_load_tts_backend():
