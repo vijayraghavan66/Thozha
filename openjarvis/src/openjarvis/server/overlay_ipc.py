@@ -15,7 +15,9 @@ import re
 import socket
 import stat
 import struct
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -168,6 +170,7 @@ class OverlayIPCServer:
                 "refusing to replace an unowned or non-socket IPC path"
             )
         self.socket_path.unlink()
+
 
     def _peer_uid(self, writer: asyncio.StreamWriter) -> int | None:
         peer = writer.get_extra_info("socket")
@@ -394,3 +397,177 @@ class OverlayIPCServer:
             if task is not None:
                 self._active.discard(task)
             self._writers.discard(writer)
+
+
+class NativeOverlayProcessManager:
+    """Keep the guidance-only native helper alive for each active owner task.
+
+    The model's MCP subprocess is short-lived around approval waits. This
+    manager owns a separate helper lifetime so persisted Supervisor status
+    remains visible while the model is paused for the owner's decision.
+    """
+
+    _ACTIVE_STATES = frozenset(
+        {
+            "CREATED",
+            "PLANNING",
+            "RUNNING",
+            "VERIFYING",
+            "WAITING_APPROVAL",
+            "PAUSED",
+            "NEEDS_REVIEW",
+        }
+    )
+
+    def __init__(
+        self,
+        *,
+        supervisor_store: Any,
+        authorize_task: Callable[[str], bool | Awaitable[bool]],
+        helper_path: Path,
+        socket_path: Path,
+        cursor_directory: Path,
+        allowed_apps: set[str] | frozenset[str],
+        poll_interval: float = 0.5,
+        max_helpers: int = 16,
+    ) -> None:
+        self.store = supervisor_store
+        self.authorize_task = authorize_task
+        self.helper_path = Path(helper_path)
+        self.socket_path = Path(socket_path)
+        self.cursor_directory = Path(cursor_directory)
+        self.allowed_apps = tuple(sorted(allowed_apps))
+        self.poll_interval = min(2.0, max(0.2, poll_interval))
+        self.max_helpers = min(32, max(1, max_helpers))
+        self._processes: dict[str, subprocess.Popen] = {}
+        self._stop_deadline: dict[str, float] = {}
+        self._monitor: asyncio.Task | None = None
+        self._closed = False
+
+    async def start(self) -> None:
+        if self._monitor is None:
+            self._monitor = asyncio.create_task(
+                self._run(), name="thozha-native-overlay-process-manager"
+            )
+
+    async def close(self) -> None:
+        self._closed = True
+        monitor, self._monitor = self._monitor, None
+        if monitor is not None:
+            monitor.cancel()
+            try:
+                await monitor
+            except asyncio.CancelledError:
+                pass
+        processes, self._processes = self._processes, {}
+        self._stop_deadline.clear()
+        for process in processes.values():
+            await asyncio.to_thread(self._stop_process, process)
+
+    async def _run(self) -> None:
+        while not self._closed:
+            try:
+                desired = await asyncio.to_thread(self._authorized_active_task_ids)
+                desired = set(sorted(desired)[: self.max_helpers])
+                for task_id in desired - self._processes.keys():
+                    self._start_task_helper(task_id)
+                now = time.monotonic()
+                for task_id in desired:
+                    self._stop_deadline.pop(task_id, None)
+                for task_id in self._processes.keys() - desired:
+                    deadline = self._stop_deadline.setdefault(task_id, now + 5.0)
+                    if now >= deadline:
+                        process = self._processes.pop(task_id)
+                        self._stop_deadline.pop(task_id, None)
+                        await asyncio.to_thread(self._stop_process, process)
+                for task_id, process in list(self._processes.items()):
+                    if process.poll() is not None:
+                        self._processes.pop(task_id, None)
+                        self._stop_deadline.pop(task_id, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # A transient database or process error must not take down the
+                # Web server. The next bounded poll will reconcile again.
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Native overlay process reconciliation failed error_type=%s",
+                    type(exc).__name__,
+                )
+            await asyncio.sleep(self.poll_interval)
+
+    def _authorized_active_task_ids(self) -> list[str]:
+        result: list[str] = []
+        for task in self.store.recent_tasks(500):
+            task_id = task.get("id")
+            state = task.get("state")
+            if not isinstance(task_id, str) or state not in self._ACTIVE_STATES:
+                continue
+            try:
+                metadata = json.loads(task.get("recovery_json") or "{}")
+            except (TypeError, ValueError):
+                continue
+            if (
+                metadata.get("source") != "jarvis_link"
+                or not isinstance(metadata.get("owner_actor"), str)
+                or not metadata["owner_actor"].startswith("device:")
+            ):
+                continue
+            try:
+                if self.authorize_task(task_id):
+                    result.append(task_id)
+            except Exception:
+                continue
+        return result
+
+    def _start_task_helper(self, task_id: str) -> None:
+        if (
+            not re.fullmatch(r"[0-9a-f]{32}", task_id)
+            or not self.helper_path.is_absolute()
+            or not self.helper_path.is_file()
+            or self.helper_path.is_symlink()
+            or not self.socket_path.is_socket()
+        ):
+            return
+        env = {
+            "PATH": os.defpath,
+            "HOME": str(Path.home()),
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            "OPENCOMPUTER_AGENT": "Thozha",
+            "OPENCOMPUTER_APPS": ",".join(self.allowed_apps),
+            "OPENCOMPUTER_OVERLAY": "1",
+            "OPENCOMPUTER_LOG": "0",
+            "THOZHA_OVERLAY_GUIDANCE_ONLY": "1",
+            "THOZHA_OVERLAY_IPC_PATH": str(self.socket_path),
+            "THOZHA_OVERLAY_CURSOR_DIR": str(self.cursor_directory),
+            "JARVIS_SUPERVISOR_TASK_ID": task_id,
+        }
+        try:
+            process = subprocess.Popen(
+                [str(self.helper_path)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+            )
+        except OSError:
+            return
+        self._processes[task_id] = process
+
+    @staticmethod
+    def _stop_process(process: subprocess.Popen) -> None:
+        if process.poll() is not None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            process.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)

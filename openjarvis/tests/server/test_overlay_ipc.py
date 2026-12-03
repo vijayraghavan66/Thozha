@@ -12,7 +12,11 @@ from pathlib import Path
 import psutil
 import pytest
 
-from openjarvis.server.overlay_ipc import OverlayIPCServer, overlay_event_record
+from openjarvis.server.overlay_ipc import (
+    NativeOverlayProcessManager,
+    OverlayIPCServer,
+    overlay_event_record,
+)
 from openjarvis.tasks.supervisor import SupervisorStore
 
 OWNER = "device:" + "a" * 32
@@ -195,6 +199,63 @@ def test_ipc_rejects_cross_task_and_fabricated_client_events(tmp_path):
         await bridge.close()
         shutil.rmtree(socket_dir, ignore_errors=True)
         store.close()
+
+    asyncio.run(scenario())
+
+
+def test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait(
+    tmp_path,
+):
+    async def scenario():
+        store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+        task_id = _task(store, "persistent-helper")
+        run = store.link_task_run(task_id)
+        store.start_link_task(
+            task_id,
+            objective_digest=run["objective_digest"],
+            objective_text_digest=run["objective_digest"],
+            capability_scope=["assistant"],
+            idempotency_key=run["idempotency_key"],
+        )
+        store.transition(task_id, "WAITING_APPROVAL", expected="RUNNING")
+        socket_dir = Path("/tmp") / f"toipc-{uuid.uuid4().hex[:12]}"
+        bridge = OverlayIPCServer(
+            socket_path=socket_dir / "events.sock",
+            supervisor_store=store,
+            authorize_task=lambda value: value == task_id,
+            poll_interval=0.05,
+            ack_timeout=2,
+        )
+        await bridge.start()
+        manager = NativeOverlayProcessManager(
+            supervisor_store=store,
+            authorize_task=lambda value: value == task_id,
+            helper_path=Path(shutil.which("cat") or "/bin/cat"),
+            socket_path=bridge.socket_path,
+            cursor_directory=socket_dir / "cursors",
+            allowed_apps={"com.thozha.fixture"},
+            poll_interval=0.05,
+            max_helpers=2,
+        )
+        try:
+            await manager.start()
+            for _ in range(40):
+                if task_id in manager._processes:
+                    break
+                await asyncio.sleep(0.05)
+            process = manager._processes.get(task_id)
+            assert process is not None and process.poll() is None
+            pid = process.pid
+            # Waiting for an owner decision keeps the same task-scoped helper
+            # alive even after the model MCP child returns.
+            await asyncio.sleep(0.2)
+            assert manager._processes[task_id].pid == pid
+            assert manager._processes[task_id].poll() is None
+        finally:
+            await manager.close()
+            await bridge.close()
+            shutil.rmtree(socket_dir, ignore_errors=True)
+            store.close()
 
     asyncio.run(scenario())
 

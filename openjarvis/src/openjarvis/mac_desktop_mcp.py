@@ -1,21 +1,24 @@
 """Local MCP bridge used by the OpenJarvis/Codex integration."""
 from __future__ import annotations
 
-import base64
 import asyncio
+import atexit
+import base64
 import hashlib
 import json
 import os
 import platform
 import plistlib
+import queue
 import re
-import shutil
 import secrets
+import shutil
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -44,8 +47,88 @@ _SUPERVISOR_TARGET = os.environ.get("JARVIS_SUPERVISOR_TARGET", "")
 _SUPERVISOR_DIGEST = os.environ.get("JARVIS_SUPERVISOR_OPERATION_DIGEST", "")
 _SUPERVISOR_AUTO_AUTHORIZED = os.environ.get("JARVIS_SUPERVISOR_AUTO_AUTHORIZED") == "1"
 _STORE = None
+_NATIVE_OVERLAY_PERSISTENT = False
+_PERSISTENT_COMPUTER_BRIDGE = None
+_PERSISTENT_COMPUTER_BRIDGE_LOCK = threading.Lock()
 MAC_CONTROL_VENDOR = Path(__file__).resolve().parent / "mac_control_vendor" / "opencomputer"
 MAC_CONTROL_BRIDGE = MAC_CONTROL_VENDOR / "thozha-bridge.mjs"
+
+
+class _PersistentComputerBridge:
+    """Keep one task-scoped native helper alive so its overlay remains visible."""
+
+    def __init__(self, *, command: list[str], env: dict[str, str], signature: tuple[str, ...]):
+        self.signature = signature
+        self.process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            env=env,
+        )
+        self.responses: queue.Queue[str | None] = queue.Queue()
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self._read, name="thozha-native-overlay", daemon=True)
+        self.reader.start()
+
+    def _read(self) -> None:
+        assert self.process.stdout is not None
+        try:
+            for line in self.process.stdout:
+                self.responses.put(line)
+        finally:
+            self.responses.put(None)
+
+    def request(self, request: dict[str, Any], *, timeout: float = 22.0) -> dict[str, Any]:
+        with self.lock:
+            if self.process.poll() is not None or self.process.stdin is None:
+                raise RuntimeError("Persistent native overlay helper exited")
+            self.process.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
+            self.process.stdin.flush()
+            try:
+                line = self.responses.get(timeout=timeout)
+            except queue.Empty as exc:
+                self.close()
+                raise TimeoutError("Native computer request timed out; no retry was attempted") from exc
+            if line is None:
+                raise RuntimeError("Persistent native overlay helper exited without a result")
+            try:
+                response = json.loads(line)
+            except json.JSONDecodeError as exc:
+                self.close()
+                raise RuntimeError("OpenComputer adapter returned an invalid response") from exc
+            if not isinstance(response, dict):
+                self.close()
+                raise RuntimeError("OpenComputer adapter returned an invalid response")
+            return response
+
+    def close(self) -> None:
+        process = self.process
+        if process.poll() is not None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def _close_persistent_computer_bridge() -> None:
+    global _PERSISTENT_COMPUTER_BRIDGE
+    bridge, _PERSISTENT_COMPUTER_BRIDGE = _PERSISTENT_COMPUTER_BRIDGE, None
+    if bridge is not None:
+        bridge.close()
+
+
+atexit.register(_close_persistent_computer_bridge)
 
 def _mac_control_allowed_apps() -> frozenset[str]:
     """Return the administrator-configured exact bundle IDs; wildcard is never accepted."""
@@ -337,7 +420,11 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
         ),
         "OPENCOMPUTER_BACKGROUND_APPS": ",".join(sorted(_mac_control_background_apps())),
         "OPENCOMPUTER_BACKGROUND_APP_PATHS": json.dumps(_mac_control_background_app_paths(), separators=(",", ":")),
-        "OPENCOMPUTER_OVERLAY": "1" if operation == "visual_action" else "0",
+        "OPENCOMPUTER_OVERLAY": "1" if (
+            operation == "visual_action"
+            or (operation == "action" and values.get("interactionMode") == "foreground")
+        ) else "0",
+        "THOZHA_OVERLAY_GUIDANCE_ONLY": "1" if _SUPERVISOR_TASK_ID else "0",
         "OPENCOMPUTER_LOG": "0",
     })
     if operation == "browser" or bundle == "agent-browser":
@@ -345,19 +432,55 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             profile = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_browser_profile()
         child_env["OPENCOMPUTER_AGENT_PROFILE"] = str(profile)
     request = {"operation": operation, "args": values, "nativePath": str(helper)}
-    try:
-        completed = subprocess.run(
-            [node, str(MAC_CONTROL_BRIDGE)], input=json.dumps(request),
-            capture_output=True, text=True, timeout=22, check=False, env=child_env,
+    use_persistent_overlay = (
+        _NATIVE_OVERLAY_PERSISTENT
+        and operation in {"status", "visual_action", "action"}
+        and (
+            operation == "status"
+            or operation == "visual_action"
+            or values.get("interactionMode") == "foreground"
         )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError("Native computer request timed out; no retry was attempted") from exc
-    if completed.returncode:
-        raise RuntimeError("OpenComputer adapter exited without a result")
-    try:
-        response = json.loads(completed.stdout)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("OpenComputer adapter returned an invalid response") from exc
+    )
+    if use_persistent_overlay:
+        global _PERSISTENT_COMPUTER_BRIDGE
+        child_env["THOZHA_OVERLAY_GUIDANCE_ONLY"] = "1"
+        child_env["THOZHA_NATIVE_OVERLAY_PERSISTENT"] = "1"
+        child_env["OPENCOMPUTER_OVERLAY"] = "1"
+        child_env["OPENCOMPUTER_APPS"] = ",".join(sorted(allowed | {"agent-browser"}))
+        signature = (
+            node,
+            str(helper),
+            _SUPERVISOR_TASK_ID,
+            ",".join(sorted(allowed)),
+        )
+        with _PERSISTENT_COMPUTER_BRIDGE_LOCK:
+            if (
+                _PERSISTENT_COMPUTER_BRIDGE is None
+                or _PERSISTENT_COMPUTER_BRIDGE.signature != signature
+                or _PERSISTENT_COMPUTER_BRIDGE.process.poll() is not None
+            ):
+                _close_persistent_computer_bridge()
+                _PERSISTENT_COMPUTER_BRIDGE = _PersistentComputerBridge(
+                    command=[node, str(MAC_CONTROL_BRIDGE)],
+                    env=child_env,
+                    signature=signature,
+                )
+            persistent_bridge = _PERSISTENT_COMPUTER_BRIDGE
+        response = persistent_bridge.request({"operation": operation, "args": values})
+    else:
+        try:
+            completed = subprocess.run(
+                [node, str(MAC_CONTROL_BRIDGE)], input=json.dumps(request),
+                capture_output=True, text=True, timeout=22, check=False, env=child_env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("Native computer request timed out; no retry was attempted") from exc
+        if completed.returncode:
+            raise RuntimeError("OpenComputer adapter exited without a result")
+        try:
+            response = json.loads(completed.stdout)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("OpenComputer adapter returned an invalid response") from exc
     if not response.get("ok"):
         error = response.get("error") or {}
         code = str(error.get("code") or "NATIVE_CONTROL_FAILED")
@@ -1308,7 +1431,7 @@ def tool_list():
         common += [
           {
             "name": "desktop_action",
-            "description": "Launch an administrator-allowlisted app explicitly named in the owner task. For Chrome, use only the isolated task-browser alias agent-browser; never target com.google.Chrome or the personal profile. The Supervisor classifies each actual operation: exact owner-scoped public-search input and reviewed reversible operations may be automatic; sensitive actions, app restarts, and scope expansions require exact approval. Prefer exact Accessibility selectors. Foreground mode may change the active app or keyboard focus and is guarded by native user-activity checks. Non-interrupting mode supports only direct Accessibility button actions in separately allowlisted background apps; it never sends global pointer or keyboard events.",
+            "description": "Launch an administrator-allowlisted app explicitly named in the owner task. For Chrome, use only the isolated task-browser alias agent-browser; never target com.google.Chrome or the personal profile. The Supervisor classifies each actual operation: exact owner-scoped public-search input and reviewed reversible operations may be automatic; sensitive actions, app restarts, and scope expansions require exact approval. Prefer exact Accessibility selectors. Bind preconditions and expected values to the state indicator that changes, not to the action button; for a counter, check the counter label before/after clicking its separate increment button. Foreground mode may change the active app or keyboard focus and is guarded by native user-activity checks. Non-interrupting mode supports only direct Accessibility button actions in separately allowlisted background apps; it never sends global pointer or keyboard events.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -2453,6 +2576,22 @@ def handle(m):
     return None
 
 def main():
+    global _NATIVE_OVERLAY_PERSISTENT
+    # The MCP process is scoped to one task. Keep its overlay helper alive until
+    # the MCP input stream closes so the ghost pointer and Supervisor status do
+    # not disappear when an individual computer-use call returns.
+    _NATIVE_OVERLAY_PERSISTENT = sys.platform == "darwin" and bool(_SUPERVISOR_TASK_ID)
+    if _NATIVE_OVERLAY_PERSISTENT:
+        # Subscribe before the model issues a UI operation. The panel is
+        # guidance-only and the IPC stream is bound to this task at process
+        # creation, so the person sees task state while authorization is pending.
+        try:
+            _run_opencomputer("status")
+        except Exception as exc:
+            print(
+                f"Thozha native guidance overlay unavailable: {type(exc).__name__}",
+                file=sys.stderr,
+            )
     for line in os.sys.stdin:
         try:
             response=handle(json.loads(line))

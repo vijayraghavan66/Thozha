@@ -1,18 +1,12 @@
 import {createComputer} from './src/computer.mjs';
+import {createInterface} from 'node:readline';
 import {matchesSelector, selectUnique, validSelector} from './thozha-selectors.mjs';
 import {requireWindowScope} from './thozha-window-guard.mjs';
 
-const request = JSON.parse(await new Promise((resolve, reject) => {
-  let data = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', chunk => { data += chunk; if (data.length > 128 * 1024) reject(new Error('request too large')); });
-  process.stdin.on('end', () => resolve(data));
-}));
-const {operation, args = {}, nativePath} = request;
-const app = args.app;
-const startedAt = Date.now();
 const configuredApps = (process.env.THOZHA_MAC_CONTROL_ALLOWED_APPS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-const computer = createComputer({apps: app ? [app] : configuredApps, overlay: operation === 'visual_action' || (operation === 'action' && args.interactionMode === 'foreground'), agent: 'Thozha', executable: nativePath, timeoutMs: 15000});
+const helperApps = [...new Set([...configuredApps, 'agent-browser'])];
+const overlayEnabled = process.env.THOZHA_NATIVE_OVERLAY_PERSISTENT === '1' || process.env.OPENCOMPUTER_OVERLAY === '1';
+const computer = createComputer({apps: helperApps, overlay: overlayEnabled, agent: 'Thozha', executable: process.env.OPENCOMPUTER_NATIVE, timeoutMs: 15000});
 const assertionMatches = (nodes, assertion) => {
   const found = (nodes ?? []).filter(node => matchesSelector(node, assertion.selector));
   const exists = assertion.exists !== false;
@@ -55,7 +49,11 @@ const redactEditableValues = state => ({
     return node;
   }),
 });
-try {
+async function handleRequest(request) {
+  const {operation, args = {}} = request;
+  const app = args.app;
+  const startedAt = Date.now();
+  try {
   let result;
   if (operation === 'status') {
     result = await computer.request('status');
@@ -274,8 +272,21 @@ try {
     throw new Error('unsupported operation');
   }
   process.stdout.write(JSON.stringify({ok: true, result}) + '\n');
-} catch (error) {
-  process.stdout.write(JSON.stringify({ok: false, error: {code: error.code ?? 'NATIVE_CONTROL_FAILED', message: String(error.message ?? error).slice(0, 500)}}) + '\n');
-} finally {
-  computer.close();
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ok: false, error: {code: error.code ?? 'NATIVE_CONTROL_FAILED', message: String(error.message ?? error).slice(0, 500)}}) + '\n');
+  }
 }
+
+const input = createInterface({input: process.stdin});
+for await (const line of input) {
+  if (Buffer.byteLength(line) > 128 * 1024) {
+    process.stdout.write(JSON.stringify({ok: false, error: {code: 'REQUEST_TOO_LARGE', message: 'request too large'}}) + '\n');
+    continue;
+  }
+  try {
+    await handleRequest(JSON.parse(line));
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ok: false, error: {code: error.code ?? 'INVALID_REQUEST', message: String(error.message ?? error).slice(0, 500)}}) + '\n');
+  }
+}
+computer.close();

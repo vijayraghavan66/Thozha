@@ -234,6 +234,44 @@ def test_native_child_uses_fixed_helper_and_disables_duplicate_approval_and_logs
     assert request["args"] == {}
 
 
+def test_supervisor_visual_actions_reuse_one_task_scoped_native_process(
+    monkeypatch, tmp_path
+):
+    import sys
+
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_NATIVE_OVERLAY_PERSISTENT", True)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    helper = tmp_path / "native-helper"
+    helper.touch()
+    node = tmp_path / "node"
+    node.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        " request=json.loads(line)\n"
+        " print(json.dumps({'ok':True,'result':{'pid':os.getpid(),'operation':request['operation']}}), flush=True)\n"
+    )
+    node.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    monkeypatch.setenv("THOZHA_OPENCOMPUTER_NATIVE", str(helper))
+    mac_desktop_mcp._close_persistent_computer_bridge()
+    try:
+        first = mac_desktop_mcp._run_opencomputer(
+            "visual_action", {"app": "com.thozha.fixture", "action": "move"}
+        )
+        second = mac_desktop_mcp._run_opencomputer(
+            "visual_action", {"app": "com.thozha.fixture", "action": "click"}
+        )
+        assert first["pid"] == second["pid"]
+        assert second["operation"] == "visual_action"
+        assert mac_desktop_mcp._PERSISTENT_COMPUTER_BRIDGE is not None
+        assert mac_desktop_mcp._PERSISTENT_COMPUTER_BRIDGE.process.poll() is None
+    finally:
+        mac_desktop_mcp._close_persistent_computer_bridge()
+
+
 def test_browser_native_child_uses_task_profile_and_internal_browser_only(monkeypatch, tmp_path):
     monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
     monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)

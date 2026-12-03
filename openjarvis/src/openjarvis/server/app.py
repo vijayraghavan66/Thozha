@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import pathlib
+import re
 import stat
 import sys
 import threading
@@ -338,6 +339,7 @@ def create_app(
     app.state.web_automation_scheduler = None
     app.state.web_automation_scheduler_store = None
     app.state.native_overlay_ipc = None
+    app.state.native_overlay_manager = None
 
     @app.on_event("startup")
     async def _start_durable_link_task_runner() -> None:
@@ -422,8 +424,8 @@ def create_app(
 
     @app.on_event("startup")
     async def _start_native_overlay_ipc() -> None:
-        """Opt-in same-user IPC; it is never a public TCP listener."""
-        if sys.platform != "darwin" or os.environ.get("THOZHA_NATIVE_OVERLAY_IPC_ENABLED") != "1":
+        """Start the owner-scoped same-user event socket on macOS only."""
+        if sys.platform != "darwin":
             return
         context = getattr(app.state, "thozha_web_auth", None)
         auth_config = getattr(context, "config", None)
@@ -433,12 +435,16 @@ def create_app(
             return
         try:
             from types import SimpleNamespace
+
             from openjarvis.core.paths import get_config_dir
+            from openjarvis.server.overlay_ipc import (
+                NativeOverlayProcessManager,
+                OverlayIPCServer,
+            )
             from openjarvis.server.thozha_web_supervisor import (
                 _require_web_task_owner,
                 resolve_web_device_ids,
             )
-            from openjarvis.server.overlay_ipc import OverlayIPCServer
 
             owner_principal = SimpleNamespace(user_id=auth_config.owner_id)
 
@@ -464,13 +470,45 @@ def create_app(
             )
             await bridge.start()
             app.state.native_overlay_ipc = bridge
+            helper = (
+                pathlib.Path(__file__).resolve().parents[1]
+                / "mac_control_vendor"
+                / "opencomputer"
+                / "build"
+                / "opencomputer-native"
+            )
+            allowed_apps = {
+                item.strip()
+                for item in os.environ.get(
+                    "THOZHA_MAC_CONTROL_ALLOWED_APPS", ""
+                ).split(",")
+                if item.strip()
+                and re.fullmatch(r"[A-Za-z0-9._-]{3,255}", item.strip())
+            }
+            manager = NativeOverlayProcessManager(
+                supervisor_store=store,
+                authorize_task=authorize_task,
+                helper_path=helper,
+                socket_path=socket_path,
+                cursor_directory=cursor_dir,
+                allowed_apps=allowed_apps,
+                max_helpers=4,
+            )
+            await manager.start()
+            app.state.native_overlay_manager = manager
             app.state.native_overlay_ipc_reason = None
         except Exception as exc:
             app.state.native_overlay_ipc_reason = "startup_failed"
-            logger.warning("Native overlay IPC disabled error_type=%s", type(exc).__name__)
+            logger.warning(
+                "Native overlay IPC disabled error_type=%s", type(exc).__name__
+            )
 
     @app.on_event("shutdown")
     async def _stop_native_overlay_ipc() -> None:
+        manager = getattr(app.state, "native_overlay_manager", None)
+        if manager is not None:
+            await manager.close()
+            app.state.native_overlay_manager = None
         bridge = getattr(app.state, "native_overlay_ipc", None)
         if bridge is not None:
             await bridge.close()
@@ -647,7 +685,8 @@ def create_app(
     from openjarvis.server.supervisor_routes import router as supervisor_router
 
     app.include_router(supervisor_router)
-    from openjarvis.server.goal_routes import configure_goal_runtime, router as goal_router
+    from openjarvis.server.goal_routes import configure_goal_runtime
+    from openjarvis.server.goal_routes import router as goal_router
 
     app.include_router(goal_router)
     configure_goal_runtime(app)
