@@ -70,6 +70,54 @@ class WorkflowGuardrailTest {
     }
 
     @Test
+    fun interruptedRejectionRestoresAsUncertainAndWaitsForMatchingSupervisorResult() {
+        val now = 1_800_000_100_000L
+        val submitting = ApprovalDecisionPresentation.submitting(
+            approvalId = "approval-1234567890",
+            taskId = "task-123456789012",
+            decision = "reject",
+            operation = "mcp:tool",
+            target = "fixture:target",
+            nowUnixMs = now,
+        )!!
+
+        val restored = ApprovalDecisionPresentation.afterRestart(submitting)
+        assertEquals(ApprovalDecisionPhase.UNKNOWN, restored.phase)
+        assertTrue("process death leaves the rejection uncertain until a supervisor read", ApprovalDecisionPresentation.needsSupervisorReconciliation(restored))
+        assertTrue("uncertain rejection cannot be blindly tapped again", ApprovalDecisionPresentation.blocksAnotherTap(restored))
+        assertNull("approval identity mismatch cannot settle the pending rejection", ApprovalDecisionPresentation.authoritative(
+            restored,
+            mapOf(
+                "kind" to "approval.decision_result",
+                "approval_id" to restored.approvalId,
+                "task_id" to restored.taskId,
+                "decision" to "approve",
+                "status" to "REJECTED",
+                "execution_state" to "REJECTED",
+            ),
+            now + 1,
+        ))
+
+        val rejected = ApprovalDecisionPresentation.authoritative(
+            restored,
+            mapOf(
+                "kind" to "approval.decision_result",
+                "approval_id" to restored.approvalId,
+                "task_id" to restored.taskId,
+                "decision" to "reject",
+                "status" to "REJECTED",
+                "execution_state" to "REJECTED",
+                "executed" to false,
+                "success" to false,
+            ),
+            now + 2,
+        )!!
+        assertEquals(ApprovalDecisionPhase.REJECTED, rejected.phase)
+        assertFalse("authoritative rejection is terminal and does not keep polling", ApprovalDecisionPresentation.needsSupervisorReconciliation(rejected))
+        assertNull("a later active task snapshot cannot resurrect a rejected operation", ApprovalDecisionPresentation.taskState(rejected, "RUNNING", now + 3))
+    }
+
+    @Test
     fun taskActivityExposesCancellationOnlyForOpenApiRequests() {
         fun row(state: String, transport: String = "api"): TimelineRow =
             TimelinePresentation.sections(

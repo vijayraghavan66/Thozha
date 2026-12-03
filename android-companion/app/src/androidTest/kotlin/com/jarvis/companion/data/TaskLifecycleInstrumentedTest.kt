@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jarvis.companion.link.LinkMode
 import com.jarvis.companion.link.LinkSettings
 import com.jarvis.companion.model.ApiException
+import com.jarvis.companion.model.Approval
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -241,6 +242,67 @@ class TaskLifecycleInstrumentedTest {
                 JSONObject(it.body).length() == 0
             })
             assertEquals("usb", store.lastMacConnection().second)
+        } finally {
+            server.close()
+            server.awaitStopped()
+            preferences.edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun rejectedApprovalNetworkFailureIsNotAutoReplayedAndExplicitRetryKeepsIdempotencyKey() {
+        val context = isolatedPreferencesContext()
+        val preferences = context.getSharedPreferences("jarvis_companion", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        val store = SecureStore(context)
+        LinkSettings(context).mode = LinkMode.LOCAL_USB
+        val approval = Approval(
+            id = "a".repeat(32),
+            taskId = "b".repeat(32),
+            operation = "mcp:tool",
+            targetResource = "fixture:target",
+            reason = "Review this operation.",
+            risk = "requires_user_approval",
+            operationDigest = "c".repeat(64),
+            createdAt = "2026-12-03T10:00:00Z",
+            expiresAt = "2026-12-03T10:30:00Z",
+            parametersSummary = "fixture operation",
+        )
+        val server = OneRequestAtATimeServer(
+            actions = listOf(
+                ServerAction.CloseWithoutResponse,
+                ServerAction.Respond(200, """{"status":"REJECTED"}"""),
+            ),
+        )
+        store.setBaseUrl("http://127.0.0.1:${server.port}")
+        store.savePairing("12345678".repeat(4), "instrumented-token")
+        val api = JarvisApi(context, store)
+
+        try {
+            val first = runCatching { api.decide(approval, "reject") }.exceptionOrNull()
+            assertTrue("a dropped response is an uncertain API error", first is ApiException)
+            assertEquals("a single decision tap must not trigger a transport-level replay", 1, server.capturedRequests.size)
+
+            val response = api.decide(approval, "reject")
+            assertEquals("REJECTED", response.optString("status"))
+            assertEquals(2, server.capturedRequests.size)
+            val requests = server.capturedRequests.toList()
+            assertTrue("both attempts use the fixed authenticated decision endpoint", requests.all {
+                it.requestLine == "POST /v1/jarvis/approvals/${approval.id}/decision HTTP/1.1"
+            })
+            assertTrue("retry preserves the same decision idempotency key", requests.map {
+                JSONObject(it.body).optString("idempotency_key")
+            }.let { it.size == 2 && it[0].isNotBlank() && it[0] == it[1] })
+            assertTrue("the exact rejection is bound to the approval and task", requests.all {
+                val body = JSONObject(it.body)
+                body.optString("decision") == "reject" &&
+                    body.optString("task_id") == approval.taskId &&
+                    body.optString("expected_operation_digest") == approval.operationDigest &&
+                    !body.has("continuation_objective")
+            })
+            assertTrue("the existing pairing bearer is used", requests.all {
+                it.headers.contains("authorization: bearer instrumented-token")
+            })
         } finally {
             server.close()
             server.awaitStopped()

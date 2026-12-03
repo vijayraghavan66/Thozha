@@ -208,9 +208,11 @@ class AndroidLocalGatewayTaskEventWssChannel(
                     if (wasCurrent) socket = null
                     diagnostic("wss_failed", "exception=${t.javaClass.simpleName} http=${response?.code ?: 0}")
                     if (!wasCurrent) return
-                    if (response?.code == 401 || response?.code == 403) terminalFailure("WSS_AUTH_REJECTED")
-                    else if (hasCertificateFailure(t)) terminalFailure("GATEWAY_TLS_REJECTED")
-                    else scheduleReconnect("WSS_DISCONNECTED")
+                    when (classifyTaskEventSocketFailure(response?.code, hasCertificateFailure(t))) {
+                        TaskEventSocketFailure.AUTH_REJECTED -> terminalFailure("WSS_AUTH_REJECTED")
+                        TaskEventSocketFailure.TLS_REJECTED -> terminalFailure("GATEWAY_TLS_REJECTED")
+                        TaskEventSocketFailure.RETRYABLE -> scheduleReconnect("WSS_DISCONNECTED")
+                    }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -497,6 +499,15 @@ internal fun buildTaskEventsWssUrl(hostname: String, port: Int, idempotencyKey: 
 internal fun reconnectDelayMs(attempt: Int): Long {
     require(attempt >= 0)
     return (1_000L shl attempt.coerceAtMost(5)).coerceAtMost(30_000L)
+}
+
+internal enum class TaskEventSocketFailure { AUTH_REJECTED, TLS_REJECTED, RETRYABLE }
+
+/** Authentication and pinned-identity failures must stop; transient network/server failures may reconnect. */
+internal fun classifyTaskEventSocketFailure(httpStatus: Int?, certificateFailure: Boolean): TaskEventSocketFailure = when {
+    httpStatus == 401 || httpStatus == 403 -> TaskEventSocketFailure.AUTH_REJECTED
+    certificateFailure -> TaskEventSocketFailure.TLS_REJECTED
+    else -> TaskEventSocketFailure.RETRYABLE
 }
 
 internal fun buildTaskEventAck(supervisorTaskId: String, sequence: Long): String {

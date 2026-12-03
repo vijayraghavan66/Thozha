@@ -44,6 +44,11 @@ object TaskEventWssProtocolChecks {
         check(reconnectDelayMs(1) == 2_000L)
         check(reconnectDelayMs(5) == 30_000L)
         check(reconnectDelayMs(9) == 30_000L)
+        check(classifyTaskEventSocketFailure(null, certificateFailure = false) == TaskEventSocketFailure.RETRYABLE)
+        check(classifyTaskEventSocketFailure(503, certificateFailure = false) == TaskEventSocketFailure.RETRYABLE)
+        check(classifyTaskEventSocketFailure(401, certificateFailure = false) == TaskEventSocketFailure.AUTH_REJECTED)
+        check(classifyTaskEventSocketFailure(403, certificateFailure = true) == TaskEventSocketFailure.AUTH_REJECTED)
+        check(classifyTaskEventSocketFailure(null, certificateFailure = true) == TaskEventSocketFailure.TLS_REJECTED)
 
         val ledger = TaskEventAckLedger(initialCursor = 4, maxPending = 2)
         check(ledger.offer(5) == EventSequenceOffer.ACCEPTED)
@@ -55,6 +60,15 @@ object TaskEventWssProtocolChecks {
         check(ledger.acknowledged == 4L)
         check(ledger.markPersisted(5) == 7L) { "persisted events were not cumulatively acknowledged in order" }
         check(ledger.markPersisted(7) == 7L) { "duplicate persistence ACK should be idempotent" }
+
+        // After process recreation, the next session starts from the cursor that was persisted,
+        // and a server replay at that cursor cannot create a second durable lifecycle row.
+        val restoredLedger = TaskEventAckLedger(initialCursor = 0)
+        restoredLedger.resetFromDurableCursor(7)
+        check(restoredLedger.acknowledged == 7L)
+        check(restoredLedger.offer(7) == EventSequenceOffer.DUPLICATE)
+        check(restoredLedger.offer(8) == EventSequenceOffer.ACCEPTED)
+        check(restoredLedger.markPersisted(8) == 8L)
 
         val taskId = "a".repeat(32)
         val requestKey = "request-1234567890"
@@ -120,6 +134,9 @@ object TaskEventWssProtocolChecks {
         actionOrder.clear()
         check(!persistBeforeTaskEventAck({ actionOrder += "persist"; false }) { actionOrder += "ack" })
         check(actionOrder == listOf("persist")) { "failed persistence was acknowledged" }
+        actionOrder.clear()
+        check(!persistBeforeTaskEventAck({ actionOrder += "persist"; error("disk unavailable") }) { actionOrder += "ack" })
+        check(actionOrder == listOf("persist")) { "persistence exception was acknowledged" }
 
         val ack = JSONObject(buildTaskEventAck(taskId, 12L))
         check(ack.optString("type") == "ack" && ack.optInt("protocol") == 1)
