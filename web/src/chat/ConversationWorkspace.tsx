@@ -45,7 +45,7 @@ import {
 import type { ConversationAction } from './ConversationActions';
 import { CommandResult } from './CommandResult';
 import { parseSlash, slashCommands, titleFromMessage } from './slashCommands';
-import { VoiceInputDemo } from './VoiceInputDemo';
+import { VoiceDictation } from './VoiceDictation';
 
 const maxMessageLength = 16_000;
 const starters = [
@@ -974,6 +974,15 @@ export default function ConversationWorkspace({
     setPaletteIndex(0);
   }
 
+  function appendVoiceTranscript(transcript: string) {
+    const append = (current: string) => (current ? `${current}\n${transcript}` : transcript);
+    if (id) setDrafts(previous => ({ ...previous, [id]: append(previous[id] ?? '') }));
+    else if (writingNew) {
+      setFresh(true);
+      setFirstDraft(append);
+    }
+  }
+
   function completeCommand(name: string) {
     updateDraft(`/${name} `);
     setPaletteDismissed(true);
@@ -1333,14 +1342,16 @@ export default function ConversationWorkspace({
                 >
                   <WorkspaceIcon name="attach" />
                 </button>
-                <VoiceInputDemo
-                  disabled={composerDisabled}
-                  onTranscript={sample => updateDraft(draft ? `${draft}\n${sample}` : sample)}
+                <VoiceDictation
+                  api={api}
+                  disabled={!active || composerDisabled}
+                  onTranscript={appendVoiceTranscript}
                 />
                 <span id={fieldId} className="sr-only">
                   PNG, JPEG, or PDF · 8 MiB each · up to 5 per message . Enter to send. Shift+Enter
-                  for a new line. Slash for commands. Voice demo simulates events and never accesses
-                  the microphone.
+                  for a new line. Slash for commands. Voice dictation starts only after you select
+                  Start voice dictation. Stop to transcribe; review or edit the result before
+                  sending.
                 </span>
                 <details className="th-composer-help">
                   <summary aria-label="Message help" title="Attachments and keyboard shortcuts">

@@ -106,6 +106,7 @@ const attachmentUpload = z.object({
   attachment: attachmentContract,
   replayed: z.boolean(),
 }) satisfies z.ZodType<Schemas['WebAttachmentUploadResult']>;
+const speechTranscript = z.object({ text: z.string().trim().min(1) });
 
 function uploadWithProgress(
   path: string,
@@ -414,6 +415,20 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
             auth(exchange(path, status, { ...options, explain: true }, consume)),
           csrf
         ),
+        transcribeSpeech: (audio: Blob, fileName: string, signal?: AbortSignal) => {
+          const body = new FormData();
+          body.append('file', audio, fileName);
+          return auth(
+            request('/v1/speech/transcribe', 200, speechTranscript, {
+              method: 'POST',
+              rawBody: body,
+              csrf,
+              signal,
+              explain: true,
+              timeoutMs: 120_000,
+            })
+          );
+        },
         logout: () => request(logoutPath, 204, z.void(), mutation),
         list: (signal?: AbortSignal) =>
           auth(
