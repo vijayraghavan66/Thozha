@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -963,6 +963,8 @@ def create_app(
         @app.get("/{full_path:path}")
         async def spa_catch_all(full_path: str):
             """Serve static files directly, fall back to index.html for SPA routes."""
+            if full_path == "v1" or full_path.startswith("v1/"):
+                raise HTTPException(status_code=404, detail="API route not found")
             if full_path:
                 candidate = (static_dir / full_path).resolve()
                 # Path traversal prevention

@@ -98,6 +98,13 @@ class TestPWAServing:
         data = resp.json()
         assert data["object"] == "list"
 
+    def test_unmounted_api_routes_return_json_404_not_spa_html(self, client_with_static):
+        """Disabled opt-in APIs must not be disguised as successful SPA responses."""
+        response = client_with_static.get("/v1/web/automations/capabilities")
+        assert response.status_code == 404
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == {"detail": "API route not found"}
+
     def test_path_traversal_blocked(self, client_with_static):
         """Path traversal attempts should fall back to index.html."""
         resp = client_with_static.get("/../../etc/passwd")
