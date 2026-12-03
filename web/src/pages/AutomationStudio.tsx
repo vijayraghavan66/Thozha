@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mayHaveBeenAccepted, type WorkspaceApi } from '../api/client';
+import { WebApiError } from '../api/errors';
 import type {
   AutomationAction,
   AutomationCapabilities,
@@ -25,6 +26,12 @@ import {
 
 const automationDetailKey = (id: string) => [...automationsKey, id] as const;
 const scheduleLabels = { interval: 'Interval', once: 'One time', cron: 'Cron' };
+function localDraftFallback(error: unknown) {
+  return (
+    httpStatus(error) === 404 ||
+    (error instanceof WebApiError && (error.kind === 'html' || error.kind === 'protocol'))
+  );
+}
 type ScheduleSave =
   | { kind: 'create'; body: AutomationInput; key: string }
   | { kind: 'update'; id: string; body: AutomationPatch };
@@ -500,7 +507,7 @@ export default function AutomationStudio({
     enabled: connected && caps?.operations.list === true,
   });
   const mapped = devices.isSuccess ? devices.data.devices : [];
-  if (httpStatus(capabilities.error) === 404) return <AutomationDrafts />;
+  if (localDraftFallback(capabilities.error)) return <AutomationDrafts />;
   const canEdit =
     builder === 'create'
       ? caps?.operations.create === true && mapped.length > 0
