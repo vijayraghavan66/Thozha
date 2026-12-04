@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 03:30 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed checkpoint: `92b6a723`; the public-source verification role is live-tested.
+Updated: 2026-12-05 03:32 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `2c3736c7`.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -16,6 +16,7 @@ This ledger records work on the development branch only. Production Thozha was n
 - A real Codex canary confirmed that the `link` child has no local file-reading tool, despite earlier documentation calling it a file-analysis role. Its capability set is now empty, its Codex working directory is an empty owner-only task folder, and prompts describe it as context-only analysis. Public repository reads remain in the separate allowlisted research role.
 - Added the forwarded `research.repository_read` event to the owner-facing event allowlist with strict URL, hash, and child-ID projection. Cross-owner access remains denied.
 - Added a separate `verification_child` role that independently classifies claims against the same owner-scoped public README reader. It has only `network:fetch`; it cannot write, run tests, access local apps, or read other URLs.
+- The synthesis watchdog now marks a task failed when cancellation is unconfirmed and retains the worker slot until the synchronous model call returns; it does not start a retry beside that call.
 
 ## Independent reviews
 
@@ -39,6 +40,7 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Child-workspace, codex tool-scope, agent, runner and route suite: **200 passed** after the context-only capability correction. Source-event/owner and context-only canary regressions passed separately.
 - Five targeted source-event/workspace/capability regressions passed; critical Ruff syntax/name checks passed for all changed files.
 - Public-source verification role and parent/child synthesis changes passed their focused tests; a separate six-module suite passed **237 tests** after the verifier was added.
+- The complete Link runner suite passed **89 tests** after the unconfirmed-timeout handling was added.
 - A synthesis-to-owner-event-feed assertion and cross-owner denial test passed separately.
 - Verification-role schema, capabilities, Codex/MCP profile, and synthesis tests are running; final counts will be recorded before commit.
 - Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
@@ -69,6 +71,7 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Test native HeyClicky above a real application, including physical coordinate scaling, clicks, typing, scrolling, app switching, cancellation and multiple displays. This requires a fresh task-scoped owner authorization and live macOS acceptance.
 - Reconcile the dirty production checkout into an isolated staging plan, including data-preservation checks and rollback rehearsal. Do not replace or restart production without owner approval.
 - The generic synchronous inference interface cannot forcibly terminate every engine thread at the runner watchdog deadline. The runner retains capacity until the call returns, avoiding unbounded concurrent retries; engine-specific cancellation or process isolation is needed for a hard universal stop.
+- Coding children, code/test verification children, and computer-use children are still absent. The top-level development task path exists, but this runner had no `JARVIS_DEV_WORKER_CONFIG`; no Linux VM coding run or patch approval was attempted.
 
 ## Change log
 
@@ -90,3 +93,4 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 03:13 | Added a synthesis-to-owner-event-feed assertion and validated cross-owner denial; two focused source-evidence tests passed. |
 | 03:28 | Added public-source verification child role and completed a real Codex verification → synthesis task; source claim was supported by README only. |
 | 03:30 | Focused verification-role suite passed 237 tests; code/test verification remains a separate unimplemented role. |
+| 03:32 | Added fail-visible synthesis timeout handling that retains the worker slot when engine cancellation is unconfirmed; Link runner suite passed 89/89. |
