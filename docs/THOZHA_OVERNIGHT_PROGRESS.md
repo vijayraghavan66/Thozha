@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 03:05 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed checkpoint: `6c8867c8`; context-only child and event-feed hardening is under verification.
+Updated: 2026-12-05 03:13 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `54d6381e`; owner-event-feed integration coverage is being finalized.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -37,6 +37,7 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Latest backend focused regressions after the live research fix: **265 passed, 1 skipped**. Ruff critical syntax/name checks pass on the changed route, runner, Supervisor and tests.
 - Child-workspace, codex tool-scope, agent, runner and route suite: **200 passed** after the context-only capability correction. Source-event/owner and context-only canary regressions passed separately.
 - Five targeted source-event/workspace/capability regressions passed; critical Ruff syntax/name checks passed for all changed files.
+- A synthesis-to-owner-event-feed assertion and cross-owner denial test passed separately.
 - Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
 - `git diff --check`: passed.
 - Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
@@ -82,3 +83,4 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 02:43 | Full Playwright rerun passed 48/48 after the latest Supervisor route changes; staging runbook is ready for owner review. |
 | 02:50 | Added context-only child workspace, removed its unused file-read capability, and exposed only validated repository-read evidence to the owning client feed. Targeted tests: 200 passed in the affected suite; five source/workspace regressions passed. |
 | 03:05 | Confirmed the network-only Codex research role still completes end-to-end; the read-only context child cannot retrieve a disposable canary and now has no filesystem capability. |
+| 03:13 | Added a synthesis-to-owner-event-feed assertion and validated cross-owner denial; two focused source-evidence tests passed. |

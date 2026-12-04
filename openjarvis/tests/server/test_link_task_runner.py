@@ -499,10 +499,16 @@ def test_research_parent_waits_for_child_evidence_before_finalizing(
 
 
 def test_research_child_results_can_be_claimed_by_the_owner_bound_research_parent(
-    tmp_path, monkeypatch
+    link_client, monkeypatch
 ):
-    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
-    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    client, store, _ = link_client
+    from openjarvis.server import supervisor_routes
+
+    monkeypatch.setattr(
+        supervisor_routes,
+        "authorize_supervisor_request",
+        lambda _request: "device:" + "a" * 32,
+    )
     owner = "device:" + "a" * 32
     source_url = "https://github.com/example/project"
     parent = store.create_link_task(
@@ -562,8 +568,22 @@ def test_research_child_results_can_be_claimed_by_the_owner_bound_research_paren
         and event["payload"].get("url") == source_url
         for event in store.events(parent["task_id"])
     )
-    store.close()
-    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+    response = client.get(
+        f"/v1/jarvis/link/tasks/{parent['idempotency_key']}/events?after_seq=0",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+    )
+    assert response.status_code == 200
+    source_event = next(
+        event
+        for event in response.json()["events"]
+        if event["event_type"] == "research.repository_read"
+        and event["payload"].get("child_task_id") == child_id
+    )
+    assert source_event["payload"] == {
+        "url": source_url,
+        "readme_sha256": "d" * 64,
+        "child_task_id": child_id,
+    }
 
 
 def test_synthesis_child_scope_validation_is_parent_bound_and_exact():
