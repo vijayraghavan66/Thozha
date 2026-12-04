@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 03:51 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed checkpoint: `ce2f6526`; final verification changes are uncommitted.
+Updated: 2026-12-05 04:11 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `5be44935`.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -44,6 +44,7 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Public-source verification role and parent/child synthesis changes passed their focused tests; a separate six-module suite passed **237 tests** after the verifier was added.
 - The complete Link runner suite passed **89 tests** after the unconfirmed-timeout handling was added.
 - A synthesis-to-owner-event-feed assertion and cross-owner denial test passed separately.
+- Verification MCP dispatch is owner/URL-scoped, generic network tools are denied for verifier children, and unconfirmed synthesis cleanup is persisted for restart recovery.
 - Verification-role schema, capabilities, Codex/MCP profile, synthesis, source-evidence and tool-scope tests passed; the focused six-module suite passed **237 tests**.
 - Latest focused backend suite after durable cleanup, verifier callbacks and workspace scoping: **270 passed**. Link runner tests include the unconfirmed-cancellation path and owner-visible source evidence.
 - Final affected backend suite after verifier and cleanup hardening: **270 passed**. The Link runner subset passed **89 tests**; Ruff critical syntax/name checks pass.
@@ -107,3 +108,4 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 03:46 | Real Web UI Codex acceptance evidence saved; task completion and verification-child activity were visible in the conversation. Focused backend suite passed 237 tests and 7 targeted regressions passed. |
 | 03:47 | Web Vitest rerun stalled before loading the Vite config; process sampling showed an idle runner. It was interrupted and recorded as a harness limitation, not a test failure. |
 | 04:09 | Final focused backend suite passed 270 tests; Vite preview startup prevented a new full Playwright rerun, while the prior 48/48 suite and real Web acceptance remain green. |
+| 04:11 | Independent security review confirmed the verifier dispatch, network denial and durable timeout cleanup fixes; critical Ruff checks passed. |
