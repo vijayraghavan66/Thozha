@@ -542,11 +542,63 @@ class LinkTaskExecutionRunner:
             if not done:
                 from openjarvis.engine.codex_sdk import cancel_active_codex_task
 
+                cancellation = {"confirmed": False}
+                cancellation_error_type = None
                 try:
-                    await asyncio.to_thread(cancel_active_codex_task, task_id)
+                    cancellation = await asyncio.to_thread(cancel_active_codex_task, task_id)
+                except Exception as exc:
+                    cancellation_error_type = type(exc).__name__
                 finally:
                     self._cleanup_wake.set()
-                await asyncio.shield(execution)
+                stopped, _ = await asyncio.wait({execution}, timeout=5.0)
+                if not stopped:
+                    reason = "synthesis_timeout_unconfirmed"
+                    current = await asyncio.to_thread(self.store.get_task, task_id)
+                    if current and current.get("state") == "RUNNING":
+                        try:
+                            await asyncio.to_thread(
+                                self.store.finish_link_task, task_id, error=reason
+                            )
+                            current = await asyncio.to_thread(self.store.get_task, task_id)
+                            if current and current.get("state") == "RUNNING":
+                                await asyncio.to_thread(
+                                    self.store.transition,
+                                    task_id,
+                                    "FAILED",
+                                    expected="RUNNING",
+                                    step="agent_synthesis_cancel_unconfirmed",
+                                    error=reason,
+                                )
+                        except Exception:
+                            logger.exception(
+                                "Could not persist synthesis cancellation timeout task=%s",
+                                task_id[:8],
+                            )
+                    await asyncio.to_thread(
+                        self.store.record_event,
+                        task_id,
+                        "agent.synthesis.cancel_unconfirmed",
+                        {
+                            "cancellation_confirmed": cancellation.get("confirmed") is True,
+                            "cancellation_error_type": cancellation_error_type,
+                            "worker_slot_retained": True,
+                        },
+                    )
+                    # Keep the non-cancellable model thread inside the concurrency
+                    # budget. Its result is discarded; no retry starts beside it.
+                    self._active[task_id] = execution
+                    execution.add_done_callback(lambda _worker: self.wake())
+                    _perf(
+                        trace,
+                        "synthesis_cancel_unconfirmed",
+                        started_ns,
+                        task_id=task_id[:8],
+                    )
+                    return
+                try:
+                    await asyncio.shield(execution)
+                except Exception:
+                    pass
                 raise TimeoutError("child result synthesis exceeded its execution deadline")
             result = await asyncio.shield(execution)
             current = await asyncio.to_thread(self.store.get_task, task_id)
