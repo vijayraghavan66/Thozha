@@ -114,6 +114,51 @@ def test_read_only_parent_can_list_only_its_durable_children(tmp_path, monkeypat
     assert "objective_text" not in children[0]
 
 
+def test_terminal_child_state_emits_sanitized_persisted_parent_event(
+    tmp_path, monkeypatch
+):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    with bind_task(
+        parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=frozenset({"file:read", "agent:spawn"}),
+    ):
+        queued = AgentSpawnTool().execute(
+            agent_type="link", query="Review public project documentation"
+        )
+    child_id = json.loads(queued.content)["task_id"]
+    run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=run["objective_digest"],
+        objective_text_digest=run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=run["idempotency_key"],
+    )
+    store.finish_link_task(
+        child_id,
+        result_text="A private child response must stay in its own record.",
+    )
+    store.transition(child_id, "VERIFYING")
+    store.transition(child_id, "COMPLETED")
+    child_digest = store.link_task_run(child_id)["result_digest"]
+
+    event = next(
+        item
+        for item in store.events(parent_id)
+        if item["event_type"] == "agent.child_task.updated"
+    )
+    assert event["payload"] == {
+        "child_task_id": child_id,
+        "state": "COMPLETED",
+        "result_digest": child_digest,
+    }
+    assert "private child response" not in json.dumps(event["payload"])
+
+
 def test_child_scope_is_not_a_public_task_creation_scope(tmp_path):
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
     with pytest.raises(ValueError, match="requires a parent task"):

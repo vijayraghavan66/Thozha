@@ -13,6 +13,11 @@ import { useQuery } from '@tanstack/react-query';
 import type { Conversation, WorkspaceApi } from '../../api/client';
 import { errorText } from '../../api/client';
 import { Settings } from '../../pages/WorkspacePages';
+import {
+  isChatConversationId,
+  readChatTaskLinks,
+  writeChatTaskLinks,
+} from '../../chat/taskAssociation';
 import { useApprovals, useDevices, useTasks, taskHref, httpStatus } from '../../pages/controlState';
 import { Approvals } from '../../pages/Approvals';
 import { Chip, Head, Loading, Modal, Notice } from '../ui';
@@ -390,6 +395,8 @@ export function ThozhaWebWorkspaceConcept({
   const taskParam = new URLSearchParams(hash.split('?')[1]).get('task');
   const taskId = taskParam && /^[0-9a-f]{32}$/.test(taskParam) ? taskParam : undefined;
   const [taskDraft, setTaskDraft] = useState<string>();
+  const [taskDraftConversationId, setTaskDraftConversationId] = useState<string>();
+  const [chatTaskLinks, setChatTaskLinks] = useState(readChatTaskLinks);
   const [conversationDraft, setConversationDraft] = useState<string>();
   const [visitedChat, setVisitedChat] = useState(
     () => currentPage(window.location.hash) === 'AI Workspace'
@@ -421,6 +428,7 @@ export function ThozhaWebWorkspaceConcept({
   const [activeResult, setActiveResult] = useState(0);
   const [motion, setMotion] = useState(motionPreference);
   const [chatActivity, setChatActivity] = useState<IdentityState>('idle');
+  useEffect(() => writeChatTaskLinks(chatTaskLinks), [chatTaskLinks]);
   const routeTransition = useRef<ViewTransition | null>(null);
   const main = useRef<HTMLElement>(null);
   const searchAnchor = useRef<HTMLDivElement>(null);
@@ -429,6 +437,8 @@ export function ThozhaWebWorkspaceConcept({
   const inspectorTrigger = useRef<HTMLButtonElement>(null);
   const inspectorPanel = useRef<HTMLElement>(null);
   const focusAfterNavigation = useRef(false);
+  const focusAfterConversationAction = useRef(false);
+  const suppressNavigationFocusAfterConversationAction = useRef(false);
   const drawerClosingRef = useRef(false);
   const drawerCloseTimer = useRef<number | null>(null);
   const matching = sections.filter(([name]) =>
@@ -521,28 +531,36 @@ export function ThozhaWebWorkspaceConcept({
   function finishConversationAction(message: string, preserveSelection = false) {
     const changedId = conversationAction?.conversation.id ?? conversationRename?.id;
     const currentHash = window.location.hash;
+    let startsFreshConversation = false;
     if (
       !preserveSelection &&
       currentPage(currentHash) === 'AI Workspace' &&
       new URLSearchParams(currentHash.split('?')[1]).get('conversation') === changedId
     ) {
-      if (conversationAction?.type === 'delete') startNewConversation();
-      else window.history.replaceState(window.history.state, '', '#/ai-workspace');
+      suppressNavigationFocusAfterConversationAction.current = true;
+      if (conversationAction?.type === 'delete') {
+        startsFreshConversation = true;
+        startNewConversation();
+      } else window.history.replaceState(window.history.state, '', '#/ai-workspace');
       setHash(window.location.hash);
     }
     setChangedConversationId(changedId);
     setConversationNotice(message);
     setConversationAction(null);
     setConversationRename(null);
-    requestAnimationFrame(() => {
-      const fallback = conversationFallback.current;
-      const target =
-        fallback?.isConnected && !fallback.closest('[inert], [hidden]')
-          ? fallback
-          : (document.querySelector<HTMLButtonElement>('.th-v4-history-restore') ?? main.current);
-      target?.focus({ preventScroll: true });
-    });
+    focusAfterConversationAction.current = !startsFreshConversation;
   }
+
+  useLayoutEffect(() => {
+    if (!focusAfterConversationAction.current) return;
+    focusAfterConversationAction.current = false;
+    const fallback = conversationFallback.current;
+    const target =
+      fallback?.isConnected && !fallback.closest('[inert], [hidden]')
+        ? fallback
+        : (document.querySelector<HTMLButtonElement>('.th-v4-history-restore') ?? main.current);
+    target?.focus({ preventScroll: true });
+  }, [conversationAction, conversationRename, changedConversationId, page]);
 
   useEffect(() => {
     let previous = currentPage(window.location.hash);
@@ -577,6 +595,11 @@ export function ThozhaWebWorkspaceConcept({
   }, []);
   useEffect(() => {
     document.title = `Thozha · ${page}`;
+    if (suppressNavigationFocusAfterConversationAction.current) {
+      suppressNavigationFocusAfterConversationAction.current = false;
+      focusAfterNavigation.current = false;
+      return;
+    }
     if (!focusAfterNavigation.current) return;
     focusAfterNavigation.current = false;
     main.current?.focus({ preventScroll: true });
@@ -1140,7 +1163,10 @@ export function ThozhaWebWorkspaceConcept({
                         connected={!problem}
                         initialTaskId={taskId}
                         draft={taskDraft}
-                        clearDraft={() => setTaskDraft(undefined)}
+                        clearDraft={() => {
+                          setTaskDraft(undefined);
+                          setTaskDraftConversationId(undefined);
+                        }}
                       />
                     </Suspense>
                   )}
@@ -1152,7 +1178,22 @@ export function ThozhaWebWorkspaceConcept({
                         connected={!problem}
                         taskId={taskId}
                         draft={taskDraft}
-                        clearDraft={() => setTaskDraft(undefined)}
+                        clearDraft={() => {
+                          setTaskDraft(undefined);
+                          setTaskDraftConversationId(undefined);
+                        }}
+                        onCreatedFromChat={
+                          taskDraftConversationId
+                            ? createdTaskId => {
+                                setChatTaskLinks(previous => ({
+                                  ...previous,
+                                  [taskDraftConversationId]: createdTaskId,
+                                }));
+                                setTaskDraftConversationId(undefined);
+                                go('AI Workspace');
+                              }
+                            : undefined
+                        }
                         view={page === 'Tasks' ? 'tasks' : 'developer'}
                       />
                     </Suspense>
@@ -1199,8 +1240,20 @@ export function ThozhaWebWorkspaceConcept({
                       workspaceIdentity={supervisorIdentity}
                       initialDraft={conversationDraft}
                       clearInitialDraft={() => setConversationDraft(undefined)}
-                      onReviewTask={objective => {
+                      chatTaskLinks={chatTaskLinks}
+                      onHideTask={(conversationId, hiddenTaskId) =>
+                        setChatTaskLinks(previous => {
+                          if (previous[conversationId] !== hiddenTaskId) return previous;
+                          const next = { ...previous };
+                          delete next[conversationId];
+                          return next;
+                        })
+                      }
+                      onReviewTask={(objective, conversationId) => {
                         setTaskDraft(objective);
+                        setTaskDraftConversationId(
+                          isChatConversationId(conversationId) ? conversationId : undefined
+                        );
                         go('Tasks');
                       }}
                       inspector={inspectorSlot}

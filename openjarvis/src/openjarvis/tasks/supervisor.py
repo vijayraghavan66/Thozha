@@ -579,8 +579,62 @@ class SupervisorStore:
                 raise RuntimeError(f"Task state changed: expected {expected}, found {old}")
             if new_state != old and new_state not in _TRANSITIONS[old]:
                 raise RuntimeError(f"Invalid task transition {old} -> {new_state}")
-            db.execute("UPDATE tasks SET state=?,current_step=COALESCE(?,current_step),updated_at=?,last_error=? WHERE id=?", (new_state, step, utc_now(), error, task_id))
+            now = utc_now()
+            db.execute(
+                "UPDATE tasks SET state=?,current_step=COALESCE(?,current_step),"
+                "updated_at=?,last_error=? WHERE id=?",
+                (new_state, step, now, error, task_id),
+            )
             self._event(db, task_id, "task.state", {"from": old, "to": new_state, "step": step, "error": error, "verification": evidence or {}})
+            if new_state != old and new_state in {
+                "COMPLETED", "FAILED", "CANCELLED", "REJECTED"
+            }:
+                child = db.execute(
+                    "SELECT parent_task_id,owner_actor,result_digest FROM link_task_runs WHERE task_id=?",
+                    (task_id,),
+                ).fetchone()
+                parent_task_id = str(child["parent_task_id"] or "") if child else ""
+                child_owner = str(child["owner_actor"] or "") if child else ""
+                if parent_task_id and child_owner:
+                    parent = db.execute(
+                        "SELECT t.recovery_json,r.owner_actor,r.scope "
+                        "FROM tasks AS t JOIN link_task_runs AS r ON r.task_id=t.id "
+                        "WHERE t.id=?",
+                        (parent_task_id,),
+                    ).fetchone()
+                    if parent is not None:
+                        try:
+                            metadata = json.loads(parent["recovery_json"] or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            metadata = {}
+                        if (
+                            metadata.get("source") == "jarvis_link"
+                            and metadata.get("scope") == "read_only"
+                            and metadata.get("owner_actor") == child_owner
+                            and parent["owner_actor"] == child_owner
+                            and parent["scope"] == canonical_json(["read_only"])
+                        ):
+                            payload = {
+                                "child_task_id": task_id,
+                                "state": new_state,
+                            }
+                            digest = child["result_digest"]
+                            if (
+                                new_state == "COMPLETED"
+                                and isinstance(digest, str)
+                                and re.fullmatch(r"[0-9a-f]{64}", digest)
+                            ):
+                                payload["result_digest"] = digest
+                            self._event(
+                                db,
+                                parent_task_id,
+                                "agent.child_task.updated",
+                                payload,
+                            )
+                            db.execute(
+                                "UPDATE tasks SET updated_at=? WHERE id=?",
+                                (now, parent_task_id),
+                            )
 
     def record_event(self, task_id: str, event_type: str, payload: dict[str, Any] | None = None) -> None:
         with self._tx() as db:

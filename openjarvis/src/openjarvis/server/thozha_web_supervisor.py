@@ -71,6 +71,8 @@ _EVENT_PAYLOAD_KEYS = frozenset(
         "archive_bytes",
         "filename",
         "source_count",
+        "child_task_id",
+        "result_digest",
         "readme_sha256",
         "elapsed_ms",
         "success",
@@ -359,11 +361,21 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
     it is never copied from event payload data.
     """
     payload = event.get("payload")
+    event_type = event.get("event_type")
+    if not isinstance(event_type, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]{1,100}", event_type
+    ):
+        event_type = "event"
+    allowed_payload_keys = _EVENT_PAYLOAD_KEYS
+    if event_type == "agent.child_task.updated":
+        # Child lifecycle events only need an identity, terminal state, and
+        # digest for clients to refresh the separately owner-scoped child API.
+        allowed_payload_keys = frozenset({"child_task_id", "state", "result_digest"})
     safe_payload = (
         {
             key: value
             for key, value in payload.items()
-            if key in _EVENT_PAYLOAD_KEYS
+            if key in allowed_payload_keys
             and (
                 isinstance(value, (bool, int, float))
                 or isinstance(value, str)
@@ -373,11 +385,23 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         if isinstance(payload, dict)
         else {}
     )
-    event_type = event.get("event_type")
-    if not isinstance(event_type, str) or not re.fullmatch(
-        r"[A-Za-z0-9_.-]{1,100}", event_type
-    ):
-        event_type = "event"
+    if event_type == "agent.child_task.updated":
+        child_task_id = safe_payload.get("child_task_id")
+        if (
+            not isinstance(child_task_id, str)
+            or not _TASK_ID_RE.fullmatch(child_task_id)
+        ):
+            safe_payload.pop("child_task_id", None)
+        if safe_payload.get("state") not in {
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "REJECTED",
+        }:
+            safe_payload.pop("state", None)
+        digest = safe_payload.get("result_digest")
+        if not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest):
+            safe_payload.pop("result_digest", None)
     return {
         "task_id": task_id,
         "seq": event.get("seq"),

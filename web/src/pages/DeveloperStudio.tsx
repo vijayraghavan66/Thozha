@@ -304,6 +304,7 @@ export default function DeveloperStudio({
   taskId,
   draft,
   clearDraft,
+  onCreatedFromChat,
   view = 'developer',
 }: {
   api: WorkspaceApi;
@@ -311,6 +312,7 @@ export default function DeveloperStudio({
   taskId?: string;
   draft?: string;
   clearDraft: () => void;
+  onCreatedFromChat?: (taskId: string) => void;
   view?: 'tasks' | 'developer';
 }) {
   const [filter, setFilter] = useState<'active' | 'completed' | 'all'>('all');
@@ -334,8 +336,9 @@ export default function DeveloperStudio({
   }, {});
   const accepted = (id: string) => {
     setComposerOpen(false);
+    if (onCreatedFromChat) onCreatedFromChat(id);
+    else window.location.hash = taskHref(id);
     clearComposerDraft();
-    window.location.hash = taskHref(id);
   };
 
   function clearComposerDraft() {

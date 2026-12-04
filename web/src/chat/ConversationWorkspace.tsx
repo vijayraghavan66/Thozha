@@ -46,6 +46,8 @@ import type { ConversationAction } from './ConversationActions';
 import { CommandResult } from './CommandResult';
 import { parseSlash, slashCommands, titleFromMessage } from './slashCommands';
 import { VoiceDictation } from './VoiceDictation';
+import { ConversationTaskActivity } from './ConversationTaskActivity';
+import type { ChatTaskLinks } from './taskAssociation';
 
 const maxMessageLength = 16_000;
 const starters = [
@@ -269,6 +271,8 @@ export default function ConversationWorkspace({
   connected,
   reduced,
   onReviewTask,
+  chatTaskLinks,
+  onHideTask,
   inspector,
   titleSlot,
   onManageConversation,
@@ -282,7 +286,9 @@ export default function ConversationWorkspace({
   active: boolean;
   connected: boolean;
   reduced: boolean;
-  onReviewTask: (objective: string) => void;
+  onReviewTask: (objective: string, conversationId: string | null) => void;
+  chatTaskLinks: ChatTaskLinks;
+  onHideTask: (conversationId: string, taskId: string) => void;
   inspector: HTMLElement | null;
   titleSlot: HTMLElement | null;
   onManageConversation: (action: ConversationAction) => void;
@@ -381,6 +387,7 @@ export default function ConversationWorkspace({
   const items = list.data?.items.filter(item => Boolean(item.archived_at) === archived) ?? [];
   const selected = fresh ? undefined : (items.find(item => item.id === selection) ?? items[0]);
   const id = selected?.id ?? null;
+  const chatTaskId = id ? chatTaskLinks[id] : undefined;
   const detail = useConversationSnapshot(
     api.get,
     id,
@@ -927,7 +934,7 @@ export default function ConversationWorkspace({
       }
       if (slash.command.name === 'task') {
         setSlashError('');
-        onReviewTask(slash.argument);
+        onReviewTask(slash.argument, id);
       } else {
         updateDraft('');
         setCommandResult(slash.command.name);
@@ -1117,6 +1124,14 @@ export default function ConversationWorkspace({
                 />
               );
             })}
+            {id && chatTaskId && (
+              <ConversationTaskActivity
+                api={api}
+                taskId={chatTaskId}
+                connected={connected && active}
+                onHide={() => onHideTask(id, chatTaskId)}
+              />
+            )}
             {awaitingHistory && (
               <p role="status" className={muted}>
                 Message accepted. Waiting for its saved response status…
@@ -1466,7 +1481,7 @@ export default function ConversationWorkspace({
                   type="button"
                   className={`${outline} mt-3`}
                   disabled={!connected}
-                  onClick={() => onReviewTask(slash ? '' : draft.trim())}
+                  onClick={() => onReviewTask(slash ? '' : draft.trim(), id)}
                 >
                   Review as supervisor task
                 </button>

@@ -207,7 +207,13 @@ test('supervisor task detail shows bounded child status and opens the child deta
   const child = {
     task_id: childTaskId,
     parent_task_id: parentTaskId,
+    agent_identity: 'Codex Link · read-only',
+    assigned_task_title: 'Read the bounded child fixture result',
     state: 'COMPLETED',
+    progress_summary: 'Child result is ready.',
+    latest_activity: 'Child result completed.',
+    latest_activity_at: '2026-12-03T04:00:05Z',
+    tool_activity_summary: 'No external tools were used; this child is read-only.',
     created_at: '2026-12-03T04:00:00Z',
     started_at: '2026-12-03T04:00:01Z',
     completed_at: '2026-12-03T04:00:05Z',
@@ -226,6 +232,9 @@ test('supervisor task detail shows bounded child status and opens the child deta
     return route.fulfill({
       json: {
         parent_task_id: taskId,
+        aggregate_summary: taskId === parentTaskId
+          ? 'Delegated results: 1 completed, 0 failed, 0 cancelled, 0 rejected.'
+          : null,
         children: taskId === parentTaskId ? [child] : [],
       },
     });
@@ -253,6 +262,58 @@ test('supervisor task detail shows bounded child status and opens the child deta
   await expect(
     page.getByRole('region', { name: 'Child tasks' }).getByText('No child tasks were reported.')
   ).toBeVisible();
+});
+
+test('a slash task from an existing chat returns with persisted Supervisor activity', async ({
+  page,
+}) => {
+  await signIn(page);
+  const session = await (await page.request.get('/v1/web/session')).json();
+  const createdConversation = await page.request.post('/v1/web/conversations', {
+    headers: {
+      Origin: new URL(page.url()).origin,
+      'X-Thozha-CSRF': session.csrf_token as string,
+    },
+    data: { title: 'Chat task activity acceptance' },
+  });
+  expect(createdConversation.status()).toBe(201);
+  const { id: conversationId } = await createdConversation.json();
+  await page.goto(`/#/ai-workspace?conversation=${conversationId}`);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Chat task activity acceptance' })).toBeVisible();
+
+  const chatResponse = page.waitForResponse(response =>
+    response.url().endsWith('/messages/stream') && response.request().method() === 'POST'
+  );
+  await page.getByRole('textbox', { name: 'Message Jarvis' }).fill('Please answer in ordinary chat.');
+  await page.getByRole('button', { name: 'Send ↑' }).click();
+  expect((await chatResponse).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: /Fixture response/ })).toBeVisible();
+
+  await page.getByRole('textbox', { name: 'Message Jarvis' }).fill('/task Review two independent fixture notes');
+  await page.getByRole('button', { name: 'Review task', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'New task' });
+  await pairedDevice(page);
+  const submission = page.waitForResponse(
+    response => response.url().endsWith(taskPath) && response.request().method() === 'POST'
+  );
+  await dialog.getByRole('button', { name: 'Submit reviewed task', exact: true }).click();
+  const response = await submission;
+  expect(response.status()).toBe(202);
+  const task = await response.json();
+  await expect(page).toHaveURL(/#\/ai-workspace$/);
+
+  const activity = page.getByRole('region', { name: 'Supervisor task activity' });
+  await expect(activity).toBeVisible();
+  await expect(activity.getByText('Completed', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(activity.getByText(/Test engine only:/).first()).toBeVisible();
+  await expect(activity.getByRole('link', { name: 'Open full task details' })).toBeVisible();
+  expect(
+    await page.evaluate(
+      key => JSON.parse(localStorage.getItem(key) ?? '{}'),
+      'thozha-web.chat-task-links.v1'
+    )
+  ).toEqual({ [conversationId]: task.task_id });
 });
 
 test('prefills without execution, resumes real supervisor SSE, and reloads the verified result', async ({

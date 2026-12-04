@@ -157,7 +157,9 @@ test('sidebar actions survive reload and protect other conversations', async ({
     await expect(confirmation).toHaveCount(0);
     expect(writes).toBe(2);
     await expect(history.getByRole('link', { name: target })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Open conversations' })).toBeFocused();
+    // Deleting the selected chat starts a fresh conversation, so focus belongs
+    // in its composer after the route and modal have settled.
+    await expect(page.getByRole('textbox', { name: 'Message Jarvis' })).toBeFocused();
     await page.reload();
     await openHistory(page);
     await expect(history.getByRole('link', { name: keep })).toBeVisible();

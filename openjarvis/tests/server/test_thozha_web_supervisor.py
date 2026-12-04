@@ -22,6 +22,7 @@ from openjarvis.server import supervisor_routes
 from openjarvis.server.overlay_ipc import OverlayIPCServer
 from openjarvis.server.thozha_web_auth import WebPrincipal
 from openjarvis.server.thozha_web_supervisor import (
+    _safe_event,
     _require_web_task_owner,
     create_web_supervisor_router,
     is_web_device_active,
@@ -35,6 +36,53 @@ from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 WEB_OWNER = "web-owner"
 DEVICE_A = "a" * 32
 DEVICE_B = "b" * 32
+
+
+def test_child_lifecycle_event_sse_projection_keeps_only_bounded_public_fields():
+    parent_id = "a" * 32
+    child_id = "b" * 32
+    digest = "c" * 64
+    projected = _safe_event(
+        {
+            "seq": 8,
+            "task_seq": 4,
+            "event_type": "agent.child_task.updated",
+            "created_at": "2026-12-04T00:00:00Z",
+            "payload": {
+                "child_task_id": child_id,
+                "state": "COMPLETED",
+                "result_digest": digest,
+                "result_summary": "private child output",
+                "objective_text": "private child prompt",
+            },
+        },
+        task_id=parent_id,
+    )
+    assert projected == {
+        "task_id": parent_id,
+        "seq": 8,
+        "task_seq": 4,
+        "event_type": "agent.child_task.updated",
+        "created_at": "2026-12-04T00:00:00Z",
+        "payload": {
+            "child_task_id": child_id,
+            "state": "COMPLETED",
+            "result_digest": digest,
+        },
+    }
+    malformed = _safe_event(
+        {
+            "seq": 9,
+            "event_type": "agent.child_task.updated",
+            "payload": {
+                "child_task_id": "not-a-task-id",
+                "state": "RUNNING",
+                "result_digest": "not-a-digest",
+            },
+        },
+        task_id=parent_id,
+    )
+    assert malformed["payload"] == {}
 
 
 def test_supervisor_task_event_is_projected_as_human_readable_mac_progress():
