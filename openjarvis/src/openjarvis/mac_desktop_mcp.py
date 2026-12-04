@@ -274,6 +274,25 @@ def _desktop_action_state_preflight_error(
         value = node.get("value")
         return value.casefold() if isinstance(value, str) else ""
 
+    def contains_state(value: str, expected_value: str) -> bool:
+        """Match a state value without treating a short word as a substring."""
+        value = value.strip()
+        expected_value = expected_value.strip()
+        if not value or not expected_value:
+            return False
+        if value == expected_value or (
+            len(expected_value) >= 8 and value.startswith(expected_value)
+        ):
+            return True
+        # For short values, require token boundaries ("Open" must not match
+        # "Opening"). Longer, distinctive strings retain valueContains
+        # semantics so labels such as "Counter: 1 item" can be recognized.
+        if len(expected_value) < 8:
+            return re.search(
+                rf"(?<!\w){re.escape(expected_value)}(?!\w)", value, re.I
+            ) is not None
+        return expected_value in value
+
     selector = args.get("selector", {})
     target_matches = [node for node in nodes if matches(node, selector)]
     if len(target_matches) != 1:
@@ -301,10 +320,12 @@ def _desktop_action_state_preflight_error(
         value_matches = [
             node
             for node in nodes
-            if accessible_text(node).strip() == expected_value.strip()
+            if contains_state(accessible_text(node), expected_value)
         ]
         selected_value_matches = [
-            node for node in expected_matches if expected_value in accessible_text(node)
+            node
+            for node in expected_matches
+            if contains_state(accessible_text(node), expected_value)
         ]
         if selected_value_matches:
             return "The requested after-state is already satisfied before the action; no approval or action was issued."
@@ -376,30 +397,80 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
             return ""
         return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:limit]
 
-    def visible_state_value(value: Any, *, redact: bool = False) -> str:
-        text = visible(value, 120)
-        sensitive_label = re.search(
-            r"password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|"
-            r"upi|payment|credit card|\baccount\b|\bemail\b|\bphone\b|"
-            r"\baddress\b|\bSSN\b|social security|tax id|birth date|\bDOB\b",
-            text,
-            re.I,
-        )
-        if (
-            redact
-            or sensitive_label
+    def sensitive_ui_text(text: str) -> bool:
+        return bool(
+            re.search(
+                r"password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|"
+                r"upi|payment|credit card|\baccount\b|\bemail\b|\bphone\b|"
+                r"\baddress\b|\bSSN\b|social security|tax id|birth date|\bDOB\b",
+                text,
+                re.I,
+            )
             or re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text, re.I)
             or re.search(r"(?<!\d)\d{7,}(?!\d)", text)
-        ):
+            or re.search(r"(?<!\d)\+?\d[\d .()-]{7,}\d(?!\d)", text)
+            or re.search(
+                r"\b\d{1,6}\s+[A-Z0-9 .'-]{2,40}\s+"
+                r"(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|boulevard|blvd|apt|apartment)\b",
+                text,
+                re.I,
+            )
+        )
+
+    def visible_state_value(value: Any, *, redact: bool = False) -> str:
+        text = visible(value, 120)
+        if redact or sensitive_ui_text(text):
             return "[sensitive value omitted]"
-        return repr(text)
+        if re.fullmatch(r"counter:\s*\d{1,6}", text, re.I) or re.fullmatch(
+            r"(?:ready|saved|open|closed|enabled|disabled|selected|checked|unchecked|completed|finished|connected|disconnected|on|off)",
+            text,
+            re.I,
+        ):
+            return repr(text)
+        return "[state value omitted]"
+
+    def safe_selector_value(field: Any, value: Any) -> str:
+        text = visible(value)
+        # Accessibility labels and identifiers can contain account names,
+        # document titles, or app-specific data. Only disclose a small set of
+        # generic fixture/UI identifiers in the approval prose.
+        safe_static_selectors = {
+            "back", "cancel", "close", "continue", "counter-value", "done",
+            "increment", "increment counter", "next", "open", "save", "search",
+            "submit", "ok",
+        }
+        if re.fullmatch(r"counter:\s*\d{1,6}", text, re.I):
+            return text
+        if sensitive_ui_text(text) or text.casefold() not in safe_static_selectors:
+            return "[control value omitted]"
+        return text
+
+    def safe_url_summary(raw_url: str) -> str:
+        try:
+            parsed = urlsplit(raw_url)
+            host = parsed.hostname or "unknown host"
+            if parsed.port is not None:
+                host = f"{host}:{parsed.port}"
+            summary = f"https://{host}"
+            if parsed.path:
+                if parsed.path == "/":
+                    summary += "/"
+                else:
+                    summary += "/[path hidden]"
+            if parsed.query:
+                summary += "?[query hidden]"
+            if parsed.fragment:
+                summary += "#[fragment hidden]"
+            return summary
+        except ValueError:
+            return "an approved HTTPS destination"
 
     action = str(args.get("action") or "")
     app = visible(args.get("app"), 255)
     if action == "launch":
         if args.get("url"):
             return (
-                f"Foreground interruption warning: Open {visible(args['url'], 2048)} in {app}. "
+                f"Foreground interruption warning: Open {safe_url_summary(args['url'])} in {app}. "
                 "Safari may choose a tab or window according to its settings; Thozha does not issue a close-tab action. "
                 "This may change keyboard focus or the active Space."
             )
@@ -412,17 +483,26 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     precondition = args.get("precondition") if isinstance(args.get("precondition"), dict) else {}
     expected = args.get("expected") if isinstance(args.get("expected"), dict) else {}
     expected_selector = expected.get("selector") if isinstance(expected.get("selector"), dict) else {}
-    control = f"{visible(selector.get('field'), 24)} {visible(selector.get('value'))}"
-    window = visible(args.get("windowTitle"))
+    control = (
+        f"{visible(selector.get('field'), 24)} "
+        f"{safe_selector_value(selector.get('field'), selector.get('value'))}"
+    )
+    window = "the selected authorized window"
     if action == "click":
         verb = f"Click {control}"
     elif action == "type_text":
         verb = f"Type {len(str(args.get('text') or ''))} characters into {control}"
     else:
         verb = f"Press {visible(args.get('key'), 24)} on {control}"
-    expected_name = f"{visible(expected_selector.get('field'), 24)} {visible(expected_selector.get('value'))}"
+    expected_name = (
+        f"{visible(expected_selector.get('field'), 24)} "
+        f"{safe_selector_value(expected_selector.get('field'), expected_selector.get('value'))}"
+    )
     precondition_selector = precondition.get("selector") if isinstance(precondition.get("selector"), dict) else {}
-    precondition_name = f"{visible(precondition_selector.get('field'), 24)} {visible(precondition_selector.get('value'))}"
+    precondition_name = (
+        f"{visible(precondition_selector.get('field'), 24)} "
+        f"{safe_selector_value(precondition_selector.get('field'), precondition_selector.get('value'))}"
+    )
     if isinstance(precondition.get("valueContains"), str):
         before = (
             f"Proceed only if {precondition_name} contains "

@@ -107,6 +107,16 @@ def test_desktop_action_preflight_binds_expected_values_to_observed_state_contro
     assert error is not None
     assert "different Accessibility control" in error
     assert "no approval or action" in error.lower()
+    suffixed_nodes = [
+        nodes[0],
+        {**nodes[1], "value": "Counter: 0 items", "label": "Counter: 0 items"},
+    ]
+    assert "different Accessibility control" in (
+        mac_desktop_mcp._desktop_action_state_preflight_error(
+            malformed, suffixed_nodes
+        )
+        or ""
+    )
 
     same_control_after_state = {
         **malformed,
@@ -136,6 +146,59 @@ def test_desktop_action_preflight_binds_expected_values_to_observed_state_contro
         correctly_bound, nodes
     ) is None
 
+
+def test_desktop_action_preflight_uses_exact_matches_for_short_state_values():
+    args = {
+        "action": "click",
+        "selector": {"field": "identifier", "value": "open-action"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "open-action"}
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "open-action"},
+            "valueContains": "Done",
+        },
+    }
+    nodes = [
+        {"role": "AXButton", "label": "Open record", "identifier": "open-action"},
+        {"role": "AXStaticText", "label": "Result", "value": "Done"},
+    ]
+
+    error = mac_desktop_mcp._desktop_action_state_preflight_error(args, nodes)
+
+    assert error is not None
+    assert "different Accessibility control" in error
+
+    short_args = {
+        **args,
+        "precondition": {
+            "selector": {"field": "identifier", "value": "ready-state"},
+            "valueContains": "Ready",
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "result-state"},
+            "valueContains": "Open",
+        },
+    }
+    short_substring_only = [
+        nodes[0],
+        {"role": "AXStaticText", "identifier": "ready-state", "value": "Ready"},
+        {"role": "AXStaticText", "identifier": "other-state", "value": "Opening record"},
+    ]
+    assert mac_desktop_mcp._desktop_action_state_preflight_error(
+        short_args, short_substring_only
+    ) is None
+    short_token_on_other_control = [
+        nodes[0],
+        {"role": "AXStaticText", "identifier": "ready-state", "value": "Ready"},
+        {"role": "AXStaticText", "identifier": "other-state", "value": "Open record"},
+    ]
+    assert "another Accessibility control" in (
+        mac_desktop_mcp._desktop_action_state_preflight_error(
+            short_args, short_token_on_other_control
+        )
+        or ""
+    )
 
 def test_desktop_action_preflight_refuses_an_already_satisfied_after_state():
     args = {
@@ -388,6 +451,13 @@ def test_safari_url_launch_is_https_only_foreground_and_exactly_approved(monkeyp
     assert "https://www.youtube.com/" in reason
     assert "does not issue a close-tab action" in reason
     assert "Foreground interruption warning" in reason
+    private_url_reason = mac_desktop_mcp._desktop_action_approval_reason(
+        {**request, "url": "https://example.test/reset/account-123?token=secret-value#private"}
+    )
+    assert "https://example.test/[path hidden]?[query hidden]#[fragment hidden]" in private_url_reason
+    assert "account-123" not in private_url_reason
+    assert "secret-value" not in private_url_reason
+    assert "private" not in private_url_reason
 
     for invalid in (
         {**request, "url": "http://www.youtube.com/"},
@@ -1052,4 +1122,26 @@ def test_type_text_approval_summary_hides_the_entered_contents(monkeypatch):
     assert f"Type {len('private sample text')} characters" in summary
     assert "private sample text" not in summary
     assert "[sensitive value omitted]" in summary
-    assert "sample-input" in summary
+    assert "sample-input" not in summary
+    assert "[control value omitted]" in summary
+
+
+def test_desktop_action_approval_summary_hides_unreviewed_selector_values():
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "Fixture",
+        "selector": {"field": "label", "value": "Vijay Raghavan medical records"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "profile-vijay-25589"}
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "profile-vijay-25589"}
+        },
+    }
+    summary = mac_desktop_mcp._desktop_action_approval_reason(args)
+    assert "Vijay Raghavan" not in summary
+    assert "medical records" not in summary
+    assert "profile-vijay-25589" not in summary
+    assert summary.count("[control value omitted]") >= 3
