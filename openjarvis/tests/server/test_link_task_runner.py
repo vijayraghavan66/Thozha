@@ -2428,7 +2428,12 @@ def test_cancel_after_mcp_dispatch_claim_stops_continuation_but_reports_possible
     )
 
     cancelled = store.cancel_link_task(task_id, actor="device:" + "c" * 32)
-    assert cancelled == {"state": "CANCELLED", "cancelled": True, "action_may_have_started": True}
+    assert cancelled == {
+        "state": "CANCELLED",
+        "cancelled": True,
+        "action_may_have_started": True,
+        "child_task_ids": [],
+    }
     assert store.link_task_run(task_id)["status"] == "CANCELLED"
     assert store.get_task(task_id)["state"] == "CANCELLED"
     assert not claim_consumed_mcp_approval(

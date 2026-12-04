@@ -38,6 +38,16 @@ def test_intellij_read_only_diagnosis_uses_mac_tools_not_vm_development():
     assert "Do not use `jarvis_dev` for this Mac application task." in instructions
 
 
+def test_supervisor_delegation_is_dynamic_and_discloses_current_child_limits():
+    instructions = codex_sdk._INSTRUCTIONS
+    assert "decide dynamically whether an owner-authorized task benefits from delegation" in instructions
+    assert "Keep simple or self-contained work direct" in instructions
+    assert "up to three `link` children" in instructions
+    assert "do not wait for child completion" not in instructions
+    assert "does not wait for child completion or synthesize their results" in instructions
+    assert "external research, file edits, test execution, or computer control" in instructions
+
+
 def test_cancel_active_codex_task_stops_its_app_server_and_dev_mcp_children(monkeypatch):
     task_id = "e" * 32
 
