@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 03:13 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `54d6381e`; owner-event-feed integration coverage is being finalized.
+Updated: 2026-12-05 03:30 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed checkpoint: `92b6a723`; the public-source verification role is live-tested.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -15,6 +15,7 @@ This ledger records work on the development branch only. Production Thozha was n
 - A real Codex-backed research parent now waits for and synthesizes its research child. The route previously failed the parent for missing source evidence before the child had a chance to run; the Supervisor now defers that evidence check while owner-bound children exist, forwards only validated child source-read events, and fails the parent honestly if required evidence is still missing.
 - A real Codex canary confirmed that the `link` child has no local file-reading tool, despite earlier documentation calling it a file-analysis role. Its capability set is now empty, its Codex working directory is an empty owner-only task folder, and prompts describe it as context-only analysis. Public repository reads remain in the separate allowlisted research role.
 - Added the forwarded `research.repository_read` event to the owner-facing event allowlist with strict URL, hash, and child-ID projection. Cross-owner access remains denied.
+- Added a separate `verification_child` role that independently classifies claims against the same owner-scoped public README reader. It has only `network:fetch`; it cannot write, run tests, access local apps, or read other URLs.
 
 ## Independent reviews
 
@@ -37,7 +38,9 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Latest backend focused regressions after the live research fix: **265 passed, 1 skipped**. Ruff critical syntax/name checks pass on the changed route, runner, Supervisor and tests.
 - Child-workspace, codex tool-scope, agent, runner and route suite: **200 passed** after the context-only capability correction. Source-event/owner and context-only canary regressions passed separately.
 - Five targeted source-event/workspace/capability regressions passed; critical Ruff syntax/name checks passed for all changed files.
+- Public-source verification role and parent/child synthesis changes passed their focused tests; a separate six-module suite passed **237 tests** after the verifier was added.
 - A synthesis-to-owner-event-feed assertion and cross-owner denial test passed separately.
+- Verification-role schema, capabilities, Codex/MCP profile, and synthesis tests are running; final counts will be recorded before commit.
 - Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
 - `git diff --check`: passed.
 - Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
@@ -57,10 +60,11 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - With the child reduced to `network:fetch` only, another real task completed parent `2e76ff3ea23b422695215b3949a79e14`, child `4799607c37234dfc828adeb2520d489d`, and tool-disabled synthesis. A real GitHub reader event carried `readme_sha256=5f3e47f336e2abc12306438b74e6470aa5e0f881f1aa0544749e2dd9df7270d9`. Approximate inference spans: 34.1 s parent, 20.3 s child, 12.5 s synthesis.
 - A separate disposable canary task verified that a `child_read_only` Codex execution could not access a sentinel file in its runtime directory and reported that no local file-reading tool was available. The child role is now documented and scoped as context-only, with an empty task-specific working directory.
 - After removing `file:read` from research children, a new real Codex parent (`2e76ff3ea23b422695215b3949a79e14`) and research child (`4799607c37234dfc828adeb2520d489d`) completed with only `network:fetch`; the result carried a verified README hash and the parent synthesized the result.
+- Real public-source verification task completed: parent `2aea8f7f2432407183ddd35ab0584541` spawned child `82144796cf784eb8ac49b7fd965b316c` with `verification_child` scope, read the owner-named README, and synthesized “supported by the README.” It explicitly did not claim runtime behavior verification. Approximate spans: 46.2 s parent, 20.3 s child, 11.5 s synthesis.
 
 ## Remaining high-priority work
 
-- Build and run a genuine Web-submitted research → coding → verification workflow through Thozha, with real child executions and final synthesized response. Research is now a constrained role; separate coding and verification roles are not implemented.
+- Build and run a genuine Web-submitted research → coding → verification workflow through Thozha. Research and public-source verification child roles have real Codex acceptance; coding children and independent code/test verification children are not implemented.
 - Verify task-event/agent activity in a live authenticated engine session rather than fixture-only browser acceptance.
 - Test native HeyClicky above a real application, including physical coordinate scaling, clicks, typing, scrolling, app switching, cancellation and multiple displays. This requires a fresh task-scoped owner authorization and live macOS acceptance.
 - Reconcile the dirty production checkout into an isolated staging plan, including data-preservation checks and rollback rehearsal. Do not replace or restart production without owner approval.
@@ -84,3 +88,5 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 02:50 | Added context-only child workspace, removed its unused file-read capability, and exposed only validated repository-read evidence to the owning client feed. Targeted tests: 200 passed in the affected suite; five source/workspace regressions passed. |
 | 03:05 | Confirmed the network-only Codex research role still completes end-to-end; the read-only context child cannot retrieve a disposable canary and now has no filesystem capability. |
 | 03:13 | Added a synthesis-to-owner-event-feed assertion and validated cross-owner denial; two focused source-evidence tests passed. |
+| 03:28 | Added public-source verification child role and completed a real Codex verification → synthesis task; source claim was supported by README only. |
+| 03:30 | Focused verification-role suite passed 237 tests; code/test verification remains a separate unimplemented role. |

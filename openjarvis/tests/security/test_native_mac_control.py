@@ -687,6 +687,18 @@ def test_research_child_exposes_only_fixed_public_github_reader(monkeypatch):
     assert "fixed owner-scoped GitHub reader" in denied["content"][0]["text"]
 
 
+def test_verification_child_exposes_only_fixed_public_github_reader(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "verification")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SOURCE", "jarvis_link")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SCOPE", "verification_child")
+
+    names = {tool["name"] for tool in mac_desktop_mcp.tool_list()}
+
+    assert names == {"background_research_read_repository"}
+    denied = mac_desktop_mcp.call_tool("background_research_save_report", {})
+    assert denied["isError"] is True
+
+
 def test_safari_youtube_scope_expansion_requires_exact_one_use_approval(tmp_path, monkeypatch):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
     store = SupervisorStore(str(tmp_path / "supervisor.db"))

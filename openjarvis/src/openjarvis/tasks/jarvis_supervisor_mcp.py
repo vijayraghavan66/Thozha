@@ -22,7 +22,7 @@ TOOLS = [
     {
         "name": "agent_spawn",
         "description": (
-            "Queue a bounded context-analysis or public-GitHub research child under the current owner task. "
+            "Queue a bounded context-analysis, public-GitHub research, or independent source-verification child under the current owner task. "
             "Context-analysis children have no file or computer access; include all needed excerpts in the query. "
             "The durable runner starts the child after the parent turn releases its worker slot."
         ),
@@ -30,7 +30,7 @@ TOOLS = [
             "type": "object",
             "required": ["agent_type", "query"],
             "properties": {
-                "agent_type": {"type": "string", "enum": ["link", "research"]},
+                "agent_type": {"type": "string", "enum": ["link", "research", "verification"]},
                 "query": {"type": "string", "minLength": 1, "maxLength": 4000},
             },
             "additionalProperties": False,
@@ -92,13 +92,13 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
     if name == "agent_spawn" and (
         not isinstance(arguments, dict)
         or set(arguments) != {"agent_type", "query"}
-        or arguments.get("agent_type") not in {"link", "research"}
+                or arguments.get("agent_type") not in {"link", "research", "verification"}
         or not isinstance(arguments.get("query"), str)
     ):
         return _text(
-            "agent_spawn accepts agent_type='link' or 'research' and a query string "
+            "agent_spawn accepts agent_type='link', 'research', or 'verification' and a query string "
             "(1–4000 characters). link analyzes only supplied context and cannot read files. research "
-            "is restricted to GitHub URLs already named by the owner. Do not add "
+            "and verification are restricted to GitHub URLs already named by the owner. Do not add "
             "workspace, or capability fields.",
             True,
         )

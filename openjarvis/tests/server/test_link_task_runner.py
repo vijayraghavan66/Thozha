@@ -6,6 +6,7 @@ import json
 import uuid
 import asyncio
 import sqlite3
+import threading
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -498,8 +499,12 @@ def test_research_parent_waits_for_child_evidence_before_finalizing(
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
-def test_research_child_results_can_be_claimed_by_the_owner_bound_research_parent(
-    link_client, monkeypatch
+@pytest.mark.parametrize(
+    ("agent_type", "child_scope"),
+    [("research", "research_child"), ("verification", "verification_child")],
+)
+def test_public_source_child_results_are_claimed_and_forwarded_to_the_owner_parent(
+    link_client, monkeypatch, agent_type, child_scope
 ):
     client, store, _ = link_client
     from openjarvis.server import supervisor_routes
@@ -528,16 +533,16 @@ def test_research_child_results_can_be_claimed_by_the_owner_bound_research_paren
         allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only_research"],
     ):
         spawned = AgentSpawnTool().execute(
-            agent_type="research", query=f"Review the README for {source_url}"
+            agent_type=agent_type, query=f"Review the README for {source_url}"
         )
     assert spawned.success
     child_id = json.loads(spawned.content)["task_id"]
     child_run = store.link_task_run(child_id)
-    assert child_run["scope"] == '["research_child"]'
+    assert child_run["scope"] == json.dumps([child_scope], separators=(",", ":"))
     assert store.start_link_task(
         child_id, objective_digest=child_run["objective_digest"],
         objective_text_digest=child_run["objective_digest"],
-        capability_scope=["research_child"], idempotency_key=child_run["idempotency_key"],
+        capability_scope=[child_scope], idempotency_key=child_run["idempotency_key"],
     )["status"] == "RUNNING"
     store.finish_link_task(child_id, result_text="README documents a local-first architecture.")
     store.record_event(
@@ -880,6 +885,112 @@ def test_parent_synthesis_retry_budget_fails_closed(tmp_path, monkeypatch):
     assert events.count("agent.synthesis.failed") == 1
     store.close()
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_unconfirmed_synthesis_cancellation_fails_task_and_retains_worker_slot(
+    tmp_path, monkeypatch
+):
+    import openjarvis.engine.codex_sdk as codex_sdk
+
+    release_model = threading.Event()
+
+    class UninterruptibleSynthesisEngine:
+        def generate(self, messages, *, tools, disable_tools, **kwargs):
+            assert tools == []
+            assert disable_tools is True
+            release_model.wait(timeout=15)
+            return {"content": "A late result that must be ignored."}
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    monkeypatch.setattr(
+        codex_sdk,
+        "cancel_active_codex_task",
+        lambda _task_id: {"active": True, "confirmed": False},
+    )
+    owner = "device:" + "9" * 32
+    parent = store.create_link_task(
+        "Review one source and return the evidence",
+        capability_scope=["read_only"],
+        idempotency_key="synthesis-cancel-unconfirmed-parent-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"], objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"], idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"], source="jarvis_link", scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        spawned = AgentSpawnTool().execute(agent_type="link", query="Review the supplied result")
+    child_id = json.loads(spawned.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id, objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"], idempotency_key=child_run["idempotency_key"],
+    )
+    store.finish_link_task(child_id, result_text="The supplied result is ready.")
+    store.transition(child_id, "VERIFYING")
+    store.transition(child_id, "COMPLETED")
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"], provisional_result_text="Waiting for the child.",
+        conversation_user_text="Review the supplied result.",
+    )
+
+    app = FastAPI()
+    app.state.agent = None
+    app.state.engine = UninterruptibleSynthesisEngine()
+    app.state.model = "fixture-model"
+    app.state.trace_store = None
+    app.state.bus = None
+    runner = LinkTaskExecutionRunner(
+        app=app, store=store, concurrency=1, min_available_memory_mib=0,
+        poll_interval=0.05, execution_timeout=0.05,
+    )
+
+    async def _run():
+        await runner.start()
+        try:
+            deadline = asyncio.get_running_loop().time() + 7
+            while asyncio.get_running_loop().time() < deadline:
+                current = await asyncio.to_thread(store.get_task, parent["task_id"])
+                if current and current["state"] == "FAILED":
+                    break
+                await asyncio.sleep(0.01)
+            assert store.get_task(parent["task_id"])["state"] == "FAILED"
+            assert store.link_task_synthesis(parent["task_id"])["state"] == "FAILED"
+            assert parent["task_id"] in runner._active
+            assert not await runner.wait_idle(timeout=0.1)
+            event = next(
+                item for item in store.events(parent["task_id"])
+                if item["event_type"] == "agent.synthesis.cancel_unconfirmed"
+            )
+            assert event["payload"] == {
+                "cancellation_confirmed": False,
+                "cancellation_error_type": None,
+                "worker_slot_retained": True,
+            }
+            release_model.set()
+            assert await runner.wait_idle(timeout=2)
+        finally:
+            release_model.set()
+            await runner.stop()
+
+    try:
+        asyncio.run(_run())
+        assert store.link_task_run(parent["task_id"])["result_text"] is None
+        assert not any(
+            event["event_type"] == "agent.synthesis.retry_scheduled"
+            for event in store.events(parent["task_id"])
+        )
+    finally:
+        release_model.set()
+        store.close()
+        monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
 def test_parent_cancellation_fences_queued_child_and_stops_child_process(tmp_path, monkeypatch):

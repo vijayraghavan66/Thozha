@@ -40,6 +40,9 @@ LINK_SCOPE_CAPABILITIES = {
     # Research children can use one fixed public GitHub reader bound to URLs
     # inherited as a strict subset of the owner's explicit task scope.
     "research_child": frozenset({"network:fetch"}),
+    # Verification children independently re-read only the same owner-scoped
+    # public GitHub sources; they cannot edit code or execute project tests.
+    "verification_child": frozenset({"network:fetch"}),
     # Narrow, read-only Mac diagnostics. This remains distinct from assistant
     # control scope so version/uptime probes cannot discover screen or control tools.
     "mac_read": frozenset({"file:read", "tool:read"}),
@@ -51,6 +54,7 @@ LINK_SCOPE_CAPABILITIES = {
 }
 LINK_TASK_SCOPES = frozenset({
     "read_only", "read_only_research", "child_read_only", "research_child",
+    "verification_child",
     "mac_read", "assistant", "development"
 })
 MAX_CHILD_TASK_FANOUT = 3
@@ -208,8 +212,8 @@ def _valid_synthesis_child_scope(scope_json: str, capabilities_json: str, parent
         return False
     if scope == ["child_read_only"]:
         expected = LINK_SCOPE_CAPABILITIES["child_read_only"]
-    elif scope == ["research_child"] and parent_scope == "read_only_research":
-        expected = LINK_SCOPE_CAPABILITIES["research_child"]
+    elif scope in (["research_child"], ["verification_child"]) and parent_scope == "read_only_research":
+        expected = LINK_SCOPE_CAPABILITIES[scope[0]]
     else:
         return False
     return capabilities == sorted(expected)
@@ -759,13 +763,17 @@ class SupervisorStore:
             raise ValueError("goal_id must be a 32-character lowercase goal ID")
         is_child = parent_task_id is not None
         if is_child:
-            if capability_scope not in (["child_read_only"], ["research_child"]):
+            if capability_scope not in (
+                ["child_read_only"], ["research_child"], ["verification_child"]
+            ):
                 raise ValueError("child Link task role is unsupported")
             if len(objective) > 4000:
                 raise ValueError("child objective exceeds the 4000 character limit")
             if not isinstance(authorization_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", authorization_digest):
                 raise ValueError("child task authorization digest is invalid")
-        elif capability_scope in (["child_read_only"], ["research_child"]):
+        elif capability_scope in (
+            ["child_read_only"], ["research_child"], ["verification_child"]
+        ):
             raise ValueError("child scope requires a parent task")
         scope = capability_scope[0]
         scope_json = canonical_json(capability_scope)
@@ -894,7 +902,7 @@ class SupervisorStore:
                 metadata["owner_actor"] = owner_actor
                 metadata["child_depth"] = int(parent_metadata.get("child_depth", 0)) + 1
                 metadata["authorization_digest"] = authorization_digest
-                if scope == "research_child":
+                if scope in {"research_child", "verification_child"}:
                     from openjarvis.security.authorization_policy import derive_task_authorization_scope
 
                     authorization_scope = derive_task_authorization_scope(
@@ -1034,7 +1042,7 @@ class SupervisorStore:
                     return {**dict(run), "replay": True}
                 if status != "CREATED":
                     raise RuntimeError("Link task has already been claimed")
-            if scope in {"child_read_only", "research_child"}:
+            if scope in {"child_read_only", "research_child", "verification_child"}:
                 if not run["parent_task_id"]:
                     raise PermissionError("child task has no durable parent relationship")
                 parent = db.execute(
@@ -1050,7 +1058,7 @@ class SupervisorStore:
                 if (
                     parent_metadata.get("source") != "jarvis_link"
                     or parent_scope not in {"read_only", "read_only_research"}
-                    or (scope == "research_child" and parent_scope != "read_only_research")
+                    or (scope in {"research_child", "verification_child"} and parent_scope != "read_only_research")
                     or not parent_metadata.get("owner_actor")
                     or parent_metadata.get("owner_actor") != metadata.get("owner_actor")
                     or parent_metadata.get("owner_actor") != run["owner_actor"]
@@ -1059,7 +1067,7 @@ class SupervisorStore:
                     or not child_capabilities < parent_capabilities
                 ):
                     raise PermissionError("child task is not a strict owner-matched capability subset")
-                if scope == "research_child":
+                if scope in {"research_child", "verification_child"}:
                     parent_authorization = parent_metadata.get("authorization_scope")
                     child_authorization = metadata.get("authorization_scope")
                     parent_research = (
@@ -1111,7 +1119,13 @@ class SupervisorStore:
                     return {"task_id": task_id, "status": "CANCELLED", "replay": True}
             if task["state"] != "CREATED":
                 raise RuntimeError("Link task is not in CREATED state")
-            execution_step = "codex_research" if scope == "research_child" else "codex_link"
+            execution_step = (
+                "codex_research"
+                if scope == "research_child"
+                else "codex_verification"
+                if scope == "verification_child"
+                else "codex_link"
+            )
             db.execute("UPDATE tasks SET state='RUNNING',updated_at=?,current_step=? WHERE id=? AND state='CREATED'", (now, execution_step, task_id))
             # Clear the queued prompt in the same transaction that claims execution.
             # If the process dies after this point, restart recovery pauses the task
@@ -1503,7 +1517,9 @@ class SupervisorStore:
                         )
                     )
             for child in children:
-                if json.loads(child["scope"]) != ["research_child"]:
+                if json.loads(child["scope"]) not in (
+                    ["research_child"], ["verification_child"]
+                ):
                     continue
                 child_task = db.execute(
                     "SELECT recovery_json FROM tasks WHERE id=?", (child["task_id"],)
@@ -1968,10 +1984,13 @@ class SupervisorStore:
             except (TypeError, json.JSONDecodeError):
                 child_scope = []
             is_research = child_scope == ["research_child"]
+            is_verification = child_scope == ["verification_child"]
             item["agent_identity"] = (
                 "Codex Research · public GitHub"
                 if is_research
-                else "Codex Link · read-only"
+                else "Codex Verification · public GitHub"
+                if is_verification
+                else "Codex Analysis · task context"
             )
             title = item.pop("title", None)
             if isinstance(title, str) and title.strip():

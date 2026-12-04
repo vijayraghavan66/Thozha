@@ -47,8 +47,9 @@ def test_supervisor_delegation_is_dynamic_and_discloses_current_child_limits():
     assert "do not wait for child completion" not in instructions
     assert "waits for terminal child states" in instructions
     assert "tool-disabled synthesis pass" in instructions
-    assert "For repository research, queue `research` children only if the owner task has an explicit GitHub source scope" in instructions
-    assert "Coding, verification, and computer child roles are not yet implemented" in instructions
+    assert "For repository research or independent public-source claim verification" in instructions
+    assert "Coding and computer child roles are not yet implemented" in instructions
+    assert "code/test verification is not implemented by the public-source verifier" in instructions
 
 
 def test_cancel_active_codex_task_stops_its_app_server_and_dev_mcp_children(monkeypatch):
@@ -832,6 +833,30 @@ def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monke
     assert 'mcp_servers.jarvis_mac.env.JARVIS_DESKTOP_MODE="research"' in overrides
     assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_TASK_SCOPE="research_child"' in overrides
     assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_AUTO_AUTHORIZED="1"' in overrides
+    assert "features.shell_tool=false" in overrides
+    assert "features.unified_exec=false" in overrides
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_verification_child_codex_profile_is_read_only_and_repository_scoped(tmp_path, monkeypatch):
+    from openjarvis.engine.codex_sdk import _config_overrides
+    from openjarvis.tasks import supervisor
+
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    with supervisor.bind_task(
+        "c" * 32,
+        source="jarvis_link",
+        scope="verification_child",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["verification_child"],
+    ):
+        overrides = set(_config_overrides("verification"))
+    assert 'mcp_servers.jarvis_mac.enabled=true' in overrides
+    assert 'mcp_servers.jarvis_mac.env.JARVIS_DESKTOP_MODE="verification"' in overrides
+    assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_TASK_SCOPE="verification_child"' in overrides
+    assert 'mcp_servers.jarvis_dev.enabled=false' in overrides
+    assert 'mcp_servers.jarvis_supervisor.enabled=false' in overrides
     assert "features.shell_tool=false" in overrides
     assert "features.unified_exec=false" in overrides
     store.close()

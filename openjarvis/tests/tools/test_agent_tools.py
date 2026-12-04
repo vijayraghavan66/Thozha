@@ -185,6 +185,55 @@ def test_research_child_is_limited_to_owner_named_public_github_sources(tmp_path
     store.close()
 
 
+def test_verification_child_is_bound_to_owner_named_public_sources(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    source_url = "https://github.com/example/project"
+    parent = store.create_link_task(
+        f"Research {source_url} and verify the key claims.",
+        capability_scope=["read_only"],
+        idempotency_key="read-only-verification-parent-0001",
+        owner_actor=OWNER,
+    )
+    assert parent["scope"] == "read_only_research"
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only_research"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only_research",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only_research"],
+    ):
+        queued = AgentSpawnTool().execute(
+            agent_type="verification",
+            query=f"Independently verify this claim about {source_url}",
+        )
+        denied = AgentSpawnTool().execute(
+            agent_type="verification",
+            query="Inspect https://github.com/unrelated/other and verify its claims",
+        )
+
+    assert queued.success
+    assert not denied.success
+    child_id = json.loads(queued.content)["task_id"]
+    child = store.get_task(child_id)
+    run = store.link_task_run(child_id)
+    metadata = json.loads(child["recovery_json"])
+    assert run["scope"] == '["verification_child"]'
+    assert json.loads(child["capabilities_json"]) == ["network:fetch"]
+    assert metadata["authorization_scope"]["repository_research"]["projects"] == [
+        source_url
+    ]
+    listed = store.child_link_tasks(parent["task_id"], owner_actor=OWNER)
+    assert listed[0]["agent_identity"] == "Codex Verification · public GitHub"
+    store.close()
+
+
 def test_terminal_child_state_emits_sanitized_persisted_parent_event(
     tmp_path, monkeypatch
 ):
@@ -329,7 +378,7 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
     })
     assert unsupported["result"]["isError"] is True
     refusal = unsupported["result"]["content"][0]["text"]
-    assert "agent_type='link' or 'research'" in refusal
+    assert "agent_type='link', 'research', or 'verification'" in refusal
     assert "Do not add workspace" in refusal
     assert "capability fields" in refusal
     spawned = mcp.handle({
@@ -355,7 +404,7 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
     assert rows[0]["parent_task_id"] == parent_id
     assert rows[0]["status"] == rows[0]["task_state"] == "CREATED"
     assert rows[0]["scope"] == '["child_read_only"]'
-    assert rows[0]["agent_identity"] == "Codex Link · read-only"
+    assert rows[0]["agent_identity"] == "Codex Analysis · task context"
     assert rows[0]["assigned_task_title"] == "Read MCP fixture"
     assert rows[0]["progress_summary"] == "Queued for an independent worker."
     assert rows[0]["latest_activity"] == "Child task progress updated."

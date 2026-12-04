@@ -1637,14 +1637,15 @@ def _begin_mac_read_audit(operation: str):
         raise
 
 def tool_list():
-    if MODE == "research":
+    if MODE in {"research", "verification"}:
+        role_label = "verification" if MODE == "verification" else "research"
         return [
             {
                 "name": "background_research_read_repository",
                 "description": (
                     "Read metadata and a bounded README excerpt from one exact public GitHub "
-                    "repository URL in the owner-authorized research scope. No other network "
-                    "or file operation is available to a research child."
+                    f"repository URL in the owner-authorized {role_label} scope. No other network "
+                    f"or file operation is available to a {role_label} child."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1836,17 +1837,21 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
 
     decision = _authorization_decision(name, args, stage="enforcement")
     if (
-        MODE not in {"control", "workspace", "research"}
+        MODE not in {"control", "workspace", "research", "verification"}
         or (
-            MODE == "research"
+            MODE in {"research", "verification"}
             and (
                 _SUPERVISOR_SOURCE != "jarvis_link"
-                or _SUPERVISOR_SCOPE != "research_child"
+                or _SUPERVISOR_SCOPE
+                != ("verification_child" if MODE == "verification" else "research_child")
             )
         )
         or not _SUPERVISOR_AUTO_AUTHORIZED
         or decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}
-        or (MODE == "research" and name != "background_research_read_repository")
+        or (
+            MODE in {"research", "verification"}
+            and name != "background_research_read_repository"
+        )
     ):
         return text_result(f"Background research denied: {decision.reason}", True)
     store = _supervisor_store()
@@ -1923,8 +1928,8 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
 
 
 def call_tool(name,args):
-    if MODE == "research" and name != "background_research_read_repository":
-        return text_result("Research child tool scope allows only the fixed owner-scoped GitHub reader.", True)
+    if MODE in {"research", "verification"} and name != "background_research_read_repository":
+        return text_result("This child role allows only the fixed owner-scoped GitHub reader.", True)
     if name in {"click", "type_text", "press_key", "scroll"}:
         return text_result(
             "Legacy global input is disabled. Use task-scoped computer_use_observe "
