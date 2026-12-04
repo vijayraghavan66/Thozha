@@ -26,6 +26,24 @@ function eventLabel(event: SupervisorEvent) {
   if (event.event_type === 'link_task.queued') return 'Task queued for execution';
   if (event.event_type === 'agent.child_task.authorized') return 'A child agent was assigned';
   if (event.event_type === 'agent.child_task.linked') return 'Child agent linked to this task';
+  if (event.event_type === 'agent.child_task.updated') {
+    const childState = event.payload.state;
+    if (childState === 'COMPLETED') return 'Child agent completed';
+    if (childState === 'FAILED') return 'Child agent failed';
+    if (childState === 'REJECTED') return 'Child agent was rejected';
+    if (childState === 'CANCELLED') return 'Child agent was cancelled';
+  }
+  if (event.event_type === 'agent.synthesis.waiting_for_children')
+    return 'Waiting for child agent results';
+  if (event.event_type === 'agent.synthesis.started') return 'Synthesizing child agent results';
+  if (event.event_type === 'agent.synthesis.completed')
+    return 'Final response synthesized from child results';
+  if (event.event_type === 'agent.synthesis.retry_scheduled')
+    return 'Retrying final result synthesis';
+  if (event.event_type === 'agent.synthesis.failed') return 'Final result synthesis failed';
+  if (event.event_type === 'agent.synthesis.blocked')
+    return 'Final result synthesis is paused for review';
+  if (event.event_type === 'agent.synthesis.cancelled') return 'Result synthesis cancelled';
   if (event.event_type === 'link_task.completed') return 'Supervisor task completed';
   if (event.event_type === 'link_task.failed') return 'Supervisor task failed';
   if (event.event_type === 'approval.consumed') return 'Owner approval consumed';
@@ -111,7 +129,7 @@ export function ConversationTaskActivity({
             </ol>
           )}
           {task.state === 'COMPLETED' && task.result_text && (
-            <details className="mt-3">
+            <details className="mt-3" open>
               <summary className="cursor-pointer text-xs font-semibold">
                 Show saved task result
               </summary>

@@ -497,7 +497,15 @@ def _begin_supervised_request(request: Request, user_text: str) -> str:
     return task_id
 
 
-def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, req, complexity_info=None, **kwargs):
+def _run_supervised_agent(
+    task_id: str,
+    approval_id: str | None,
+    agent,
+    model,
+    req,
+    complexity_info=None,
+    **kwargs,
+):
     """Run an agent with an unforgeable server-side task context and persist outcome."""
     from openjarvis.tasks.supervisor import bind_task, get_supervisor_store
 
@@ -582,13 +590,30 @@ def _run_supervised_agent(task_id: str, approval_id: str | None, agent, model, r
                             evidence={"missing_requirements": missing_evidence[:16]},
                         )
                 else:
-                    store.finish_link_task(
-                        task_id,
-                        result_text=text,
-                        conversation_user_text=conversation_user_text,
+                    deferred = bool(
+                        scope_name in {"read_only", "read_only_research"}
+                        and store.begin_link_task_synthesis(
+                            task_id,
+                            provisional_result_text=text,
+                            conversation_user_text=conversation_user_text,
+                        )
                     )
+                    if not deferred:
+                        store.finish_link_task(
+                            task_id,
+                            result_text=text,
+                            conversation_user_text=conversation_user_text,
+                        )
                 task = store.get_task(task_id)
-        if task and task["state"] == "VERIFYING":
+        synthesis = store.link_task_synthesis(task_id) if is_link_task else None
+        waiting_for_children = bool(
+            synthesis and synthesis.get("state") in {"WAITING_CHILDREN", "RUNNING"}
+        )
+        if (
+            not waiting_for_children
+            and task
+            and task["state"] == "VERIFYING"
+        ):
             store.transition(task_id, "COMPLETED", evidence={"response_returned": True})
         return result
     except Exception as exc:

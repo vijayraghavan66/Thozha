@@ -306,7 +306,7 @@ test('a slash task from an existing chat returns with persisted Supervisor activ
   const activity = page.getByRole('region', { name: 'Supervisor task activity' });
   await expect(activity).toBeVisible();
   await expect(activity.getByText('Completed', { exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(activity.getByText(/Test engine only:/).first()).toBeVisible();
+  await expect(activity.getByText(/Test engine only:/).last()).toBeVisible();
   await expect(activity.getByRole('link', { name: 'Open full task details' })).toBeVisible();
   expect(
     await page.evaluate(

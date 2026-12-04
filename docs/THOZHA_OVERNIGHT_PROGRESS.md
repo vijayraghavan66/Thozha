@@ -1,0 +1,67 @@
+# Thozha 3.0 Overnight Progress
+
+Updated: 2026-12-05 01:51 IST  
+Branch: `feature/native-mac-computer-control`  
+Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`
+
+This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
+
+## Current checkpoint work
+
+- Preserved the existing durable parent-synthesis implementation and added parent-bound aggregation for `research_child` results. Synthesis accepts only the exact capability set for the child role; a public-research child is accepted only beneath a `read_only_research` parent.
+- Fixed the performance event helper so task-runner spans are emitted again. Added a regression that confirms an event is logged.
+- Kept synthesis tool-disabled, bounded to persisted owner/task evidence, redacted before prompt construction, and atomically persisted with the final Link conversation result.
+- Updated the capability matrix with the research-child capability and remaining role gaps.
+- The browser task-activity panel is exercised by the full Web E2E workflow and displays the final persisted Supervisor result.
+
+## Independent reviews
+
+Three real read-only subagent reviews completed:
+
+1. **Security review:** found that research-child tasks could not pass the parent synthesis role check. The scope/capability validation and a regression now address it. It found no cross-owner disclosure in the inspected child result or event paths.
+2. **Orchestration review:** confirmed the same research aggregation bug and noted that a synchronous, non-cancellable engine call can hold its bounded worker slot past the runner watchdog. This process-safety limitation remains explicit; no detached retry is started while the timed-out inference thread is still active.
+3. **Overlay review:** confirmed the code path uses owner/task-bound local IPC, sanitized persisted events, click-through guidance windows and local Accessibility geometry. The reviewer did not launch the overlay. Native AppKit display behavior remains unverified.
+
+These were code reviews, not Thozha child-agent executions. Real Codex-backed child-to-parent synthesis was not run: the isolated Codex profile at `/tmp/thozha-native-mac-e2e/server-home/codex-home` is absent. No credential was copied and no login was initiated.
+
+## Verification evidence
+
+- Backend focused regressions after the fixes: **263 passed, 1 skipped** across Link task runner, Supervisor routes, overlay IPC, Codex MCP tool scope, agent spawning, background research and capability enforcement.
+- Web Vitest: **70 passed** across 19 files.
+- Web Playwright: **48 passed** using an isolated fixture backend and Chromium. The first attempt used the host interpreter and stopped because it lacked `tomlkit`; rerunning with `openjarvis/.venv/bin/python` completed successfully.
+- Web TypeScript build/typecheck and ESLint: passed.
+- Web production build: passed (Vite emitted only upstream Zod annotation warnings).
+- Native overlay synthetic Swift package tests: **16 passed**. These cover deterministic ghost interpolation, reduced motion, coordinate mapping, event reduction and click-through/input declaration properties. They do not prove the overlay appears above live macOS applications.
+- `git diff --check`: passed.
+- Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
+- Default-safe backend suite: **9,999 passed, 56 failed, 96 skipped, 72 deselected**. The body completed; stock pytest then spent several minutes in its temp-directory dead-symlink cleanup. A second run used a test-harness-only plugin to skip that cleanup and produce the report.
+- Baseline comparison: detached clean `f6197ed7` worktree reproduced the same 56 failures from the default-safe run. Its selected failure groups also included four Ollama-dependent skill tests, yielding 60 failures and 386 passes in the baseline subset. The default-safe run excluded those live/engine tests. No new failing tests were identified versus baseline.
+- Ruff syntax/undefined-name checks (`E9,F63,F7,F82`) on changed Python modules: passed. A broad Ruff style run reports 1,352 existing E501/other findings across the repository; no blanket format rewrite was made.
+
+## Live acceptance and boundaries
+
+- The prior isolated counter fixture was physically accepted by the owner in an earlier session: the owner reported seeing the ghost pointer and `Counter: 1`. That task’s Supervisor record still ended in failure because the old postcondition targeted the button. No fresh live Mac action was performed in this session.
+- No computer-control action was issued while the owner was offline. No real mouse, keyboard, microphone, speaker, screenshot, personal Safari session, Finder state, or IDE project was touched.
+- No Android device or emulator was accessed during this session.
+- Production checkout state was only previously inspected read-only: `main` was divergent and dirty. It remains untouched. No staging deployment, reconciliation, backup rotation or restart was attempted.
+- Existing real Codex child tasks were verified in prior acceptance (`2185dab38ef04e30b08c400992fc7b3c`, `7c2cf614c7834e158eeca07b55b8049a`). The work in this session did not repeat that live run.
+
+## Remaining high-priority work
+
+- Build and run a genuine Web-submitted research → coding → verification workflow through Thozha, with real child executions and final synthesized response. Research is now a constrained role; separate coding and verification roles are not implemented.
+- Verify task-event/agent activity in a live authenticated engine session rather than fixture-only browser acceptance.
+- Test native HeyClicky above a real application, including physical coordinate scaling, clicks, typing, scrolling, app switching, cancellation and multiple displays. This requires a fresh task-scoped owner authorization and live macOS acceptance.
+- Reconcile the dirty production checkout into an isolated staging plan, including data-preservation checks and rollback rehearsal. Do not replace or restart production without owner approval.
+- The generic synchronous inference interface cannot forcibly terminate every engine thread at the runner watchdog deadline. The runner retains capacity until the call returns, avoiding unbounded concurrent retries; engine-specific cancellation or process isolation is needed for a hard universal stop.
+
+## Change log
+
+| Time (IST) | Change / evidence |
+|---|---|
+| 01:42 | Web unit suite passed (70 tests); focused backend suite passed (260 passed, 1 skipped before new regressions). |
+| 01:44 | Initial E2E startup failed because default Python could not import `tomlkit`; reran with project virtualenv. |
+| 01:48 | Playwright E2E passed 48/48; Python focused suite passed 262/1 skipped after research aggregation fix. |
+| 01:50 | Synthetic native overlay Swift suite passed 16/16. |
+| 01:51 | Default-safe full backend suite executed; pytest's normal temp cleanup delayed its report, so a second run used a test-harness-only cleanup override. |
+| 02:03 | Baseline failure comparison complete; all 56 current default-safe failures reproduce at the starting commit. |
+| 02:06 | Final focused backend regressions passed 263/1 skipped; Ruff critical syntax checks passed. |

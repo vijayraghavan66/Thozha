@@ -30,11 +30,23 @@ const event: SupervisorEvent = {
   created_at: '2026-12-04T04:00:00Z',
   payload: { child_task_id: 'b'.repeat(32) },
 };
+const synthesisEvent: SupervisorEvent = {
+  seq: 6,
+  event_type: 'agent.synthesis.completed',
+  created_at: '2026-12-04T04:00:06Z',
+  payload: { state: 'COMPLETED', result_digest: 'a'.repeat(64) },
+};
+const childUpdateEvent: SupervisorEvent = {
+  seq: 5,
+  event_type: 'agent.child_task.updated',
+  created_at: '2026-12-04T04:00:05Z',
+  payload: { child_task_id: 'b'.repeat(32), state: 'COMPLETED' },
+};
 
 function renderPanel(onHide = vi.fn()) {
   progress.current = {
     task,
-    timeline: { total: 4, events: [event] },
+    timeline: { total: 6, events: [event, childUpdateEvent, synthesisEvent] },
     mode: 'history',
     error: undefined,
     retry: vi.fn(),
@@ -50,14 +62,14 @@ afterEach(() => {
 
 describe('conversation task activity', () => {
   it('shows persisted task state, actual event labels, child panel and saved result', async () => {
-    const user = userEvent.setup();
     renderPanel();
     expect(screen.getByRole('status')).toHaveTextContent('Showing saved task activity');
     expect(screen.getByText('Completed')).toBeVisible();
     expect(screen.getByText('Task completed with verified output.')).toBeVisible();
     expect(screen.getByText('A child agent was assigned')).toBeVisible();
+    expect(screen.getByText('Child agent completed')).toBeVisible();
+    expect(screen.getByText('Final response synthesized from child results')).toBeVisible();
     expect(screen.getByLabelText('Child agent activity')).toBeVisible();
-    await user.click(screen.getByText('Show saved task result'));
     expect(
       screen.getByText(/The isolated child found the relevant file and verified the summary\./)
     ).toBeVisible();

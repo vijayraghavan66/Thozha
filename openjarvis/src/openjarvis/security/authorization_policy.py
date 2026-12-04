@@ -479,7 +479,7 @@ def derive_task_authorization_scope(
     if explicit_urls:
         scope["explicit_https_urls"] = sorted(set(explicit_urls))
         projects = sorted({url for url in explicit_urls if _GITHUB_PROJECT.fullmatch(url) and url.rsplit("/", 1)[1] not in {".", ".."}})
-        if 2 <= len(projects) <= 5 and re.search(r"\b(research|compare)\b", objective, re.I):
+        if 1 <= len(projects) <= 5 and re.search(r"\b(research|compare)\b", objective, re.I):
             scope["repository_research"] = {
                 "projects": projects,
                 "write_report": bool(re.search(r"\b(?:create|write|save)\b.{0,70}\breport\b", objective, re.I)),

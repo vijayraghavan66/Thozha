@@ -299,6 +299,14 @@ class ToolExecutor:
                 required.add(capability.value if hasattr(capability, "value") else str(capability))
         except Exception:
             return "Link task tool requirements could not be verified."
+        if (
+            context.scope in {"read_only_research", "research_child"}
+            and "network:fetch" in required
+        ):
+            return (
+                "Generic network tools are unavailable to this research role; "
+                "use only its fixed owner-scoped public repository MCP reader."
+            )
         if not required.issubset(set(context.allowed_capabilities)):
             return "Tool capability is outside the Link task scope."
         return None

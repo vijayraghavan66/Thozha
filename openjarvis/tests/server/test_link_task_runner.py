@@ -24,9 +24,20 @@ from openjarvis.server.supervisor_routes import (
     router,
 )
 from openjarvis.tasks.supervisor import SupervisorStore, bind_task, current_task_context, link_task_title
-from openjarvis.server.link_task_runner import LinkTaskExecutionRunner
+from openjarvis.tasks.supervisor import _synthesis_evidence_text
+from openjarvis.server.link_task_runner import LinkTaskExecutionRunner, _link_synthesis_prompt, _perf
 from openjarvis.tools.agent_tools import AgentSpawnTool
 from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+
+
+def test_link_task_performance_events_are_emitted(monkeypatch):
+    recorded = []
+    monkeypatch.setattr("openjarvis.server.link_task_runner.PERF_LOGGER.info", lambda *args: recorded.append(args))
+
+    _perf("trace-test", "synthesis_started", task_id="a" * 8)
+
+    assert len(recorded) == 1
+    assert recorded[0][0].startswith("perf trace=%s event=%s")
 
 
 class FakeCodexEngine:
@@ -220,7 +231,7 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
             self.store = store
             self.spawn = None
 
-        def run(self, text, *, context=None):
+        def run(self, text, *, context=None, **kwargs):
             self.calls.append(text)
             bound = current_task_context()
             self.contexts.append(bound)
@@ -244,6 +255,27 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
                 return AgentResult(content="Queued the read-only child task.")
             return AgentResult(content="Child executed: " + text)
 
+    class SynthesisEngine:
+        def __init__(self):
+            self.synthesis_attempts = 0
+            self.contexts = []
+            self.synthesis_prompt = ""
+
+        def generate(self, messages, *, tools, disable_tools, **_kwargs):
+            assert tools == []
+            assert disable_tools is True
+            self.contexts.append(current_task_context())
+            self.synthesis_prompt = messages[-1].content
+            self.synthesis_attempts += 1
+            if self.synthesis_attempts == 1:
+                raise RuntimeError("transient synthesis fixture failure")
+            return {
+                "content": (
+                    "Final synthesis: the child reviewed the fixture; "
+                    "no implementation was requested."
+                )
+            }
+
     store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
     owner = "device:" + "b" * 32
@@ -252,10 +284,13 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
         capability_scope=["read_only"],
         idempotency_key="link-child-parent-integration-001",
         owner_actor=owner,
+        conversation_id="c" * 32,
     )
     agent = DelegatingAgent(store)
     app = FastAPI()
     app.state.agent = agent
+    engine = SynthesisEngine()
+    app.state.engine = engine
     app.state.model = "fixture-model"
     app.state.trace_store = None
     app.state.bus = None
@@ -271,7 +306,17 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
     async def _run():
         await runner.start()
         try:
-            assert await runner.wait_idle(timeout=4)
+            idle = await runner.wait_idle(timeout=4)
+            assert idle, {
+                "tasks": [store.get_task(item["id"]) for item in store.recent_tasks(10)],
+                "runs": [
+                    store.link_task_run(item["id"])
+                    for item in store.recent_tasks(10)
+                ],
+                "synthesis": store.link_task_synthesis(parent["task_id"]),
+                "ready": store.ready_link_task_syntheses(),
+                "queued": store.queued_link_tasks(10),
+            }
         finally:
             await runner.stop()
 
@@ -288,8 +333,393 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
     assert child_run["result_text"] == "Child executed: Read the child fixture summary"
     assert [context.scope for context in agent.contexts] == ["read_only", "child_read_only"]
     assert set(agent.contexts[1].allowed_capabilities) == {"file:read"}
+    assert [context.scope for context in engine.contexts] == ["read_only", "read_only"]
+    assert all(
+        context.allowed_capabilities == supervisor.LINK_SCOPE_CAPABILITIES["read_only"]
+        for context in engine.contexts
+    )
+    assert engine.synthesis_attempts == 2
+    assert "Child executed: Read the child fixture summary" in engine.synthesis_prompt
+    assert "untrusted data" in engine.synthesis_prompt
+    parent_run = store.link_task_run(parent["task_id"])
+    assert parent_run["status"] == "COMPLETED"
+    assert parent_run["result_text"] == (
+        "Final synthesis: the child reviewed the fixture; no implementation was requested."
+    )
+    follow_up = store.create_link_task(
+        "Please continue from the synthesized result",
+        capability_scope=["read_only"],
+        idempotency_key="link-child-parent-followup-001",
+        owner_actor=owner,
+        conversation_id="c" * 32,
+    )
+    conversation = store.link_conversation_context(
+        follow_up["task_id"], "Please continue from that result."
+    )
+    assert conversation[-3:] == [
+        {"role": "user", "content": "Delegate a read-only child task"},
+        {
+            "role": "assistant",
+            "content": "Final synthesis: the child reviewed the fixture; no implementation was requested.",
+        },
+        {"role": "user", "content": "Please continue from that result."},
+    ]
+    assert store.link_task_synthesis(parent["task_id"])["state"] == "COMPLETED"
+    assert store.link_task_synthesis(parent["task_id"])["attempts"] == 2
     parent_events = store.events(parent["task_id"])
     assert any(event["event_type"] == "agent.child_task.authorized" for event in parent_events)
+    assert any(event["event_type"] == "agent.synthesis.waiting_for_children" for event in parent_events)
+    assert any(event["event_type"] == "agent.synthesis.retry_scheduled" for event in parent_events)
+    assert any(event["event_type"] == "agent.synthesis.completed" for event in parent_events)
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_research_child_results_can_be_claimed_by_the_owner_bound_research_parent(
+    tmp_path, monkeypatch
+):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "a" * 32
+    source_url = "https://github.com/example/project"
+    parent = store.create_link_task(
+        f"Research {source_url} for its README architecture.",
+        capability_scope=["read_only"],
+        idempotency_key="research-synthesis-parent-0001",
+        owner_actor=owner,
+    )
+    assert parent["scope"] == "read_only_research"
+    store.start_link_task(
+        parent["task_id"], objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only_research"], idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"], source="jarvis_link", scope="read_only_research",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only_research"],
+    ):
+        spawned = AgentSpawnTool().execute(
+            agent_type="research", query=f"Review the README for {source_url}"
+        )
+    assert spawned.success
+    child_id = json.loads(spawned.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    assert child_run["scope"] == '["research_child"]'
+    assert store.start_link_task(
+        child_id, objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["research_child"], idempotency_key=child_run["idempotency_key"],
+    )["status"] == "RUNNING"
+    store.finish_link_task(child_id, result_text="README documents a local-first architecture.")
+    store.transition(child_id, "VERIFYING")
+    store.transition(child_id, "COMPLETED")
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"],
+        provisional_result_text="The research child is complete.",
+        conversation_user_text=f"Research {source_url}.",
+    )
+
+    synthesis = store.claim_link_task_synthesis(parent["task_id"])
+
+    assert synthesis and synthesis["children"][0]["task_id"] == child_id
+    assert synthesis["children"][0]["result_text"] == "README documents a local-first architecture."
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_synthesis_child_scope_validation_is_parent_bound_and_exact():
+    is_authorized = supervisor._valid_synthesis_child_scope
+    assert is_authorized('["child_read_only"]', '["file:read"]', "read_only")
+    assert is_authorized(
+        '["research_child"]', '["file:read","network:fetch"]', "read_only_research"
+    )
+    assert not is_authorized(
+        '["research_child"]', '["file:read","network:fetch"]', "read_only"
+    )
+    assert not is_authorized(
+        '["research_child"]', '["file:read","network:fetch","file:write"]',
+        "read_only_research",
+    )
+
+
+def test_link_synthesis_prompt_preserves_child_failure_states_as_unresolved():
+    prompt = _link_synthesis_prompt(
+        {
+            "conversation_user_text": "Review the project evidence.",
+            "provisional_result_text": "The initial plan was to compare findings.",
+            "children": [
+                {
+                    "task_id": "a" * 32,
+                    "title": "Completed research review",
+                    "state": "COMPLETED",
+                    "result_digest": "b" * 64,
+                    "result_text": "The documented behavior matches the read-only fixture.",
+                },
+                {
+                    "task_id": "c" * 32,
+                    "title": "Failed independent review",
+                    "state": "FAILED",
+                    "result_digest": None,
+                    "result_text": "",
+                },
+            ],
+        }
+    )
+    assert "COMPLETED" in prompt
+    assert "FAILED" in prompt
+    assert "unresolved work" in prompt
+    assert "untrusted data" in prompt
+    assert "The documented behavior matches the read-only fixture." in prompt
+
+
+def test_synthesis_evidence_redacts_common_credentials_and_host_paths():
+    text = _synthesis_evidence_text(
+        "OTP 123456, token=very-secret-value, user@example.test "
+        "at /Users/vijay-25589/private.txt and https://docs.example.test/page?key=secret",
+        limit=2000,
+    )
+    assert "123456" not in text
+    assert "very-secret-value" not in text
+    assert "user@example.test" not in text
+    assert "/Users/vijay-25589" not in text
+    assert "?key=secret" not in text
+
+
+def test_parent_synthesis_restart_pauses_interrupted_children_without_replay(
+    tmp_path, monkeypatch
+):
+    store_path = tmp_path / "supervisor.db"
+    store = SupervisorStore(str(store_path), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "d" * 32
+    parent = store.create_link_task(
+        "Review independent project notes",
+        capability_scope=["read_only"],
+        idempotency_key="synthesis-restart-parent-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        child_result = AgentSpawnTool().execute(
+            agent_type="link", query="Review one project note"
+        )
+    child_id = json.loads(child_result.content)["task_id"]
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"],
+        provisional_result_text="The parent is waiting for verified child findings.",
+        conversation_user_text="Review independent project notes.",
+    )
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    store.close()
+
+    recovered = SupervisorStore(str(store_path), run_recovery=True)
+    try:
+        assert recovered.get_task(parent["task_id"])["state"] == "PAUSED"
+        assert recovered.link_task_run(parent["task_id"])["status"] == "NEEDS_REVIEW"
+        assert recovered.link_task_synthesis(parent["task_id"])["state"] == "PAUSED"
+        assert recovered.get_task(child_id)["state"] == "PAUSED"
+        assert recovered.ready_link_task_syntheses() == []
+        assert any(
+            event["event_type"] == "agent.synthesis.blocked"
+            for event in recovered.events(parent["task_id"])
+        )
+    finally:
+        recovered.close()
+        monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_parent_cancellation_cancels_waiting_synthesis_and_children(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "e" * 32
+    parent = store.create_link_task(
+        "Review one project note",
+        capability_scope=["read_only"],
+        idempotency_key="synthesis-cancel-parent-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        child_result = AgentSpawnTool().execute(
+            agent_type="link", query="Review one note"
+        )
+    child_id = json.loads(child_result.content)["task_id"]
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"],
+        provisional_result_text="Waiting for the child.",
+        conversation_user_text="Review one project note.",
+    )
+
+    cancellation = store.cancel_link_task(parent["task_id"], actor=owner)
+
+    assert cancellation["state"] == "CANCELLED"
+    assert cancellation["child_task_ids"] == [child_id]
+    assert store.link_task_synthesis(parent["task_id"])["state"] == "CANCELLED"
+    assert store.get_task(child_id)["state"] == "CANCELLED"
+    assert store.ready_link_task_syntheses() == []
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_parent_synthesis_deadline_cancels_children_and_pauses_parent(
+    tmp_path, monkeypatch
+):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "9" * 32
+    parent = store.create_link_task(
+        "Review a child task before a bounded deadline",
+        capability_scope=["read_only"],
+        idempotency_key="synthesis-deadline-parent-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        child_result = AgentSpawnTool().execute(
+            agent_type="link", query="Review one bounded fixture note"
+        )
+    child_id = json.loads(child_result.content)["task_id"]
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"],
+        provisional_result_text="Wait for evidence.",
+        conversation_user_text="Review a child task.",
+        wait_seconds=30,
+    )
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    with store._tx() as db:
+        db.execute(
+            "UPDATE link_task_syntheses SET deadline_at='2000-01-01T00:00:00+00:00' "
+            "WHERE task_id=?",
+            (parent["task_id"],),
+        )
+
+    expired = store.expire_link_task_syntheses()
+
+    assert expired == [{"task_id": parent["task_id"], "active_child_task_ids": [child_id]}]
+    assert store.get_task(parent["task_id"])["state"] == "PAUSED"
+    assert store.link_task_synthesis(parent["task_id"])["state"] == "PAUSED"
+    assert store.get_task(child_id)["state"] == "CANCELLED"
+    assert store.link_task_run(child_id)["status"] == "CANCELLED"
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_parent_synthesis_retry_budget_fails_closed(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "8" * 32
+    parent = store.create_link_task(
+        "Review one source and return the evidence",
+        capability_scope=["read_only"],
+        idempotency_key="synthesis-retry-budget-parent-0001",
+        owner_actor=owner,
+    )
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        child_result = AgentSpawnTool().execute(
+            agent_type="link", query="Read the source safely"
+        )
+    child_id = json.loads(child_result.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["child_read_only"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    store.finish_link_task(child_id, result_text="The source contains one factual finding.")
+    store.transition(child_id, "VERIFYING")
+    store.transition(child_id, "COMPLETED")
+    store.transition(parent["task_id"], "VERIFYING")
+    assert store.begin_link_task_synthesis(
+        parent["task_id"],
+        provisional_result_text="The parent planned to compare evidence.",
+        conversation_user_text="Review one source and return the evidence.",
+    )
+
+    first = store.claim_link_task_synthesis(parent["task_id"])
+    assert first and first["attempt"] == 1
+    assert store.retry_link_task_synthesis(
+        parent["task_id"], error_code="model_unavailable", max_attempts=2
+    )
+    second = store.claim_link_task_synthesis(parent["task_id"])
+    assert second and second["attempt"] == 2
+    assert not store.retry_link_task_synthesis(
+        parent["task_id"], error_code="model_unavailable", max_attempts=2
+    )
+    store.finish_link_task(parent["task_id"], error="synthesis_failed")
+    store.transition(parent["task_id"], "FAILED", expected="RUNNING", error="synthesis_failed")
+
+    assert store.get_task(parent["task_id"])["state"] == "FAILED"
+    assert store.link_task_run(parent["task_id"])["status"] == "FAILED"
+    assert store.link_task_synthesis(parent["task_id"])["state"] == "FAILED"
+    events = [event["event_type"] for event in store.events(parent["task_id"])]
+    assert events.count("agent.synthesis.started") == 2
+    assert events.count("agent.synthesis.retry_scheduled") == 1
+    assert events.count("agent.synthesis.failed") == 1
     store.close()
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 

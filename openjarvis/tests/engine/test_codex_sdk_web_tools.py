@@ -42,10 +42,12 @@ def test_supervisor_delegation_is_dynamic_and_discloses_current_child_limits():
     instructions = codex_sdk._INSTRUCTIONS
     assert "decide dynamically whether an owner-authorized task benefits from delegation" in instructions
     assert "Keep simple or self-contained work direct" in instructions
-    assert "up to three `link` children" in instructions
+    assert "queue at most three `link` children" in instructions
     assert "do not wait for child completion" not in instructions
-    assert "does not wait for child completion or synthesize their results" in instructions
-    assert "external research, file edits, test execution, or computer control" in instructions
+    assert "waits for terminal child states" in instructions
+    assert "tool-disabled synthesis pass" in instructions
+    assert "For repository research, queue `research` children only if the owner task has an explicit GitHub source scope" in instructions
+    assert "Coding, verification, and computer child roles are not yet implemented" in instructions
 
 
 def test_cancel_active_codex_task_stops_its_app_server_and_dev_mcp_children(monkeypatch):
@@ -767,9 +769,16 @@ def test_link_capability_sets_keep_mac_diagnostics_separate_from_read_only():
     from openjarvis.tasks.supervisor import LINK_SCOPE_CAPABILITIES, is_link_scope
 
     assert is_link_scope(["read_only"])
+    assert is_link_scope(["read_only_research"])
     assert is_link_scope(["mac_read"])
     assert LINK_SCOPE_CAPABILITIES["read_only"] == frozenset({"file:read", "agent:spawn"})
+    assert LINK_SCOPE_CAPABILITIES["read_only_research"] == frozenset(
+        {"file:read", "agent:spawn", "network:fetch"}
+    )
     assert LINK_SCOPE_CAPABILITIES["child_read_only"] == frozenset({"file:read"})
+    assert LINK_SCOPE_CAPABILITIES["research_child"] == frozenset(
+        {"file:read", "network:fetch"}
+    )
     assert LINK_SCOPE_CAPABILITIES["mac_read"] == frozenset(
         {"file:read", "tool:read"}
     )
@@ -790,6 +799,32 @@ def test_child_read_only_scope_disables_all_codex_tool_servers():
     assert "mcp_servers.jarvis_dev.enabled=false" in overrides
     assert "features.shell_tool=false" in overrides
     assert "features.unified_exec=false" in overrides
+
+
+def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monkeypatch):
+    from openjarvis.engine.codex_sdk import _config_overrides
+    from openjarvis.tasks import supervisor
+
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    with supervisor.bind_task(
+        "f" * 32,
+        source="jarvis_link",
+        scope="research_child",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["research_child"],
+    ):
+        overrides = set(_config_overrides("research"))
+    assert 'mcp_servers.jarvis_mac.enabled=true' in overrides
+    assert 'mcp_servers.jarvis_dev.enabled=false' in overrides
+    assert 'mcp_servers.jarvis_supervisor.enabled=false' in overrides
+    assert 'mcp_servers.jarvis_mac.env.JARVIS_DESKTOP_MODE="research"' in overrides
+    assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_TASK_SCOPE="research_child"' in overrides
+    assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_AUTO_AUTHORIZED="1"' in overrides
+    assert "features.shell_tool=false" in overrides
+    assert "features.unified_exec=false" in overrides
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
 def test_codex_supervisor_mcp_is_exposed_only_to_read_only_parent(tmp_path, monkeypatch):

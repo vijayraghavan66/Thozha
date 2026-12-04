@@ -37,6 +37,7 @@ class TestCapability:
             "tool:invoke",
             "schedule:create",
             "system:admin",
+            "agent:spawn",
         }
         actual = {c.value for c in Capability}
         assert expected == actual
@@ -279,3 +280,56 @@ class TestCapabilityPolicy:
 
         assert canonical_tool_capabilities(CalculatorTool()) == []
         assert canonical_tool_capabilities(ThinkTool()) == []
+
+
+def test_research_parent_cannot_use_generic_network_tools(tmp_path, monkeypatch):
+    from openjarvis.tasks import supervisor
+
+    class GenericNetworkTool(BaseTool):
+        calls = 0
+
+        @property
+        def spec(self):
+            return ToolSpec(
+                name="generic_network_fetch",
+                description="Unrestricted generic network operation",
+                parameters={"type": "object", "properties": {}},
+                required_capabilities=["network:fetch"],
+            )
+
+        def execute(self, **_params):
+            self.calls += 1
+            return ToolResult(tool_name="generic_network_fetch", content="fetched")
+
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "a" * 32
+    task = store.create_link_task(
+        "Research https://github.com/example/project for its README architecture.",
+        capability_scope=["read_only"],
+        idempotency_key="generic-network-research-parent-001",
+        owner_actor=owner,
+    )
+    assert task["scope"] == "read_only_research"
+    store.start_link_task(
+        task["task_id"],
+        objective_digest=task["objective_digest"],
+        objective_text_digest=task["objective_digest"],
+        capability_scope=[task["scope"]],
+        idempotency_key=task["idempotency_key"],
+    )
+    tool = GenericNetworkTool()
+    with supervisor.bind_task(
+        task["task_id"],
+        source="jarvis_link",
+        scope=task["scope"],
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES[task["scope"]],
+    ):
+        result = ToolExecutor([tool], supervisor_store=store).execute(
+            ToolCall(id="generic-fetch", name="generic_network_fetch", arguments="{}")
+        )
+    assert not result.success
+    assert "fixed owner-scoped public repository MCP reader" in result.content
+    assert tool.calls == 0
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)

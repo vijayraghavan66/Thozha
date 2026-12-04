@@ -22,14 +22,14 @@ TOOLS = [
     {
         "name": "agent_spawn",
         "description": (
-            "Queue a bounded read-only child Link task under the current owner task. "
-            "The durable Link runner starts it after the parent turn releases its worker slot."
+            "Queue a bounded link or public-GitHub research child under the current owner task. "
+            "The durable runner starts it after the parent turn releases its worker slot."
         ),
         "inputSchema": {
             "type": "object",
             "required": ["agent_type", "query"],
             "properties": {
-                "agent_type": {"type": "string", "enum": ["link"]},
+                "agent_type": {"type": "string", "enum": ["link", "research"]},
                 "query": {"type": "string", "minLength": 1, "maxLength": 4000},
             },
             "additionalProperties": False,
@@ -60,7 +60,7 @@ def _task_context():
     if (
         not _TASK_ID_OK.fullmatch(task_id)
         or source != "jarvis_link"
-        or scope != "read_only"
+        or scope not in {"read_only", "read_only_research"}
     ):
         raise PermissionError("MCP task context is not an owner-bound read-only Link task")
     store = _store()
@@ -73,7 +73,7 @@ def _task_context():
         metadata.get("source") != source
         or metadata.get("scope") != scope
         or not metadata.get("owner_actor")
-        or capabilities != LINK_SCOPE_CAPABILITIES["read_only"]
+        or capabilities != LINK_SCOPE_CAPABILITIES[scope]
     ):
         raise PermissionError("MCP Supervisor scope does not match the persisted task")
     return store, task_id, source, scope, capabilities
@@ -91,14 +91,14 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
     if name == "agent_spawn" and (
         not isinstance(arguments, dict)
         or set(arguments) != {"agent_type", "query"}
-        or arguments.get("agent_type") != "link"
+        or arguments.get("agent_type") not in {"link", "research"}
         or not isinstance(arguments.get("query"), str)
     ):
         return _text(
-            "agent_spawn accepts exactly agent_type='link' and a query string "
-            "(1–4000 characters). This is the only available child role and it "
-            "is read-only: it cannot edit files or use external tools. Do not "
-            "add role, workspace, or capability fields.",
+            "agent_spawn accepts agent_type='link' or 'research' and a query string "
+            "(1–4000 characters). link performs read-only file analysis. research "
+            "is restricted to GitHub URLs already named by the owner. Do not add "
+            "workspace, or capability fields.",
             True,
         )
     try:

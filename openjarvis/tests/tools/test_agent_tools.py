@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+import openjarvis.tasks.supervisor as supervisor
 from openjarvis.tasks.supervisor import SupervisorStore, bind_task
 from openjarvis.tools import agent_tools
 from openjarvis.tools.agent_tools import AgentListTool, AgentSpawnTool
@@ -112,6 +113,76 @@ def test_read_only_parent_can_list_only_its_durable_children(tmp_path, monkeypat
     assert [child["task_id"] for child in children] == [child_id]
     assert children[0]["task_state"] == "CREATED"
     assert "objective_text" not in children[0]
+
+
+def test_research_child_is_limited_to_owner_named_public_github_sources(tmp_path, monkeypatch):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    source_url = "https://github.com/example/project"
+    parent = store.create_link_task(
+        f"Research this public project {source_url} and explain its architecture.",
+        capability_scope=["read_only"],
+        idempotency_key="read-only-research-parent-0001",
+        owner_actor=OWNER,
+    )
+    assert parent["scope"] == "read_only_research"
+    store.start_link_task(
+        parent["task_id"],
+        objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=[parent["scope"]],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"],
+        source="jarvis_link",
+        scope="read_only_research",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only_research"],
+    ):
+        queued = AgentSpawnTool().execute(
+            agent_type="research",
+            query=f"Review the README for {source_url}",
+        )
+        denied = AgentSpawnTool().execute(
+            agent_type="research",
+            query="Also inspect https://github.com/unrelated/private-project",
+        )
+
+    assert queued.success
+    assert not denied.success
+    child_id = json.loads(queued.content)["task_id"]
+    child = store.get_task(child_id)
+    child_run = store.link_task_run(child_id)
+    child_metadata = json.loads(child["recovery_json"])
+    assert child_run["scope"] == '["research_child"]'
+    assert child_run["owner_actor"] == OWNER
+    assert json.loads(child["capabilities_json"]) == ["file:read", "network:fetch"]
+    assert child_metadata["authorization_scope"]["repository_research"]["projects"] == [
+        source_url
+    ]
+    assert child_metadata["authorization_scope"]["repository_research"]["write_report"] is False
+    claimed = store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["research_child"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    assert claimed["status"] == "RUNNING"
+    listed = store.child_link_tasks(parent["task_id"], owner_actor=OWNER)
+    assert listed[0]["agent_identity"] == "Codex Research · public GitHub"
+    ordinary_parent_id = _active_parent(store)
+    with bind_task(
+        ordinary_parent_id,
+        source="jarvis_link",
+        scope="read_only",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only"],
+    ):
+        denied_from_unscoped_parent = AgentSpawnTool().execute(
+            agent_type="research", query=f"Read {source_url}"
+        )
+    assert not denied_from_unscoped_parent.success
+    store.close()
 
 
 def test_terminal_child_state_emits_sanitized_persisted_parent_event(
@@ -258,8 +329,9 @@ def test_codex_supervisor_mcp_tools_list_call_and_list_use_persisted_parent(tmp_
     })
     assert unsupported["result"]["isError"] is True
     refusal = unsupported["result"]["content"][0]["text"]
-    assert "only available child role" in refusal
-    assert "cannot edit files" in refusal
+    assert "agent_type='link' or 'research'" in refusal
+    assert "Do not add workspace" in refusal
+    assert "capability fields" in refusal
     spawned = mcp.handle({
         "jsonrpc": "2.0",
         "id": 3,

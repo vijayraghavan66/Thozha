@@ -35,7 +35,11 @@ LINK_SCOPE_CAPABILITIES = {
     # The Link owner may delegate only bounded read-only child work. The child
     # itself receives the strict subset in ``child_read_only`` below.
     "read_only": frozenset({"file:read", "agent:spawn"}),
+    "read_only_research": frozenset({"file:read", "agent:spawn", "network:fetch"}),
     "child_read_only": frozenset({"file:read"}),
+    # Research children can use one fixed public GitHub reader bound to URLs
+    # inherited as a strict subset of the owner's explicit task scope.
+    "research_child": frozenset({"file:read", "network:fetch"}),
     # Narrow, read-only Mac diagnostics. This remains distinct from assistant
     # control scope so version/uptime probes cannot discover screen or control tools.
     "mac_read": frozenset({"file:read", "tool:read"}),
@@ -45,7 +49,10 @@ LINK_SCOPE_CAPABILITIES = {
     # turns every state-changing call into an exact supervisor approval.
     "assistant": frozenset({"file:read", "tool:invoke"}),
 }
-LINK_TASK_SCOPES = frozenset({"read_only", "child_read_only", "mac_read", "assistant", "development"})
+LINK_TASK_SCOPES = frozenset({
+    "read_only", "read_only_research", "child_read_only", "research_child",
+    "mac_read", "assistant", "development"
+})
 MAX_CHILD_TASK_FANOUT = 3
 MAX_CHILD_TASK_DEPTH = 1
 
@@ -160,8 +167,52 @@ def bounded_result_text(text: str) -> str:
     return kept + RESULT_TEXT_CUT_NOTICE
 
 
+def _synthesis_evidence_text(value: Any, *, limit: int = 8_000) -> str:
+    """Bound and redact child/draft text before passing it to a synthesis turn."""
+    text = str(value or "")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
+    text = re.sub(
+        r"(?i)\b(?:password|passcode|secret|token|api[_ -]?key|access[_ -]?token|"
+        r"authorization|cookie)\s*(?:is|=|:|#)\s*[^\s,;]{4,}",
+        "[credential redacted]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(?:one[- ]time password|otp|upi\s*pin|pin)\s*[:=]?\s*\d{4,8}\b",
+        "[credential redacted]",
+        text,
+    )
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{8,}", "Bearer [redacted]", text)
+    text = re.sub(r"\b(?:sk|ojd|ghp|xox[baprs])-[-A-Za-z0-9_]{8,}\b", "[token redacted]", text)
+    text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email redacted]", text, flags=re.I)
+    text = re.sub(r"(?<!\d)\+?\d[\d .()-]{7,}\d(?!\d)", "[number redacted]", text)
+    text = re.sub(
+        r"(?<![\w])/(?:Users|private|tmp|var|home)/[^\s,;!?]+",
+        "[path redacted]",
+        text,
+    )
+    text = re.sub(r"(?i)(https?://[^\s?#]+)\?[^\s#]+", r"\1?[query redacted]", text)
+    return text[:limit]
+
+
 def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _valid_synthesis_child_scope(scope_json: str, capabilities_json: str, parent_scope: str) -> bool:
+    """Check the exact child role and capability set before including its evidence."""
+    try:
+        scope = json.loads(scope_json)
+        capabilities = json.loads(capabilities_json or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if scope == ["child_read_only"]:
+        expected = LINK_SCOPE_CAPABILITIES["child_read_only"]
+    elif scope == ["research_child"] and parent_scope == "read_only_research":
+        expected = LINK_SCOPE_CAPABILITIES["research_child"]
+    else:
+        return False
+    return capabilities == sorted(expected)
 
 
 def operation_digest(operation: str, target: str, arguments: dict[str, Any]) -> str:
@@ -380,6 +431,17 @@ class SupervisorStore:
               conversation_id TEXT NOT NULL DEFAULT '', owner_actor TEXT NOT NULL DEFAULT '',
               started_at TEXT, completed_at TEXT, last_error TEXT,
               parent_task_id TEXT REFERENCES tasks(id)
+            );
+            CREATE TABLE IF NOT EXISTS link_task_syntheses(
+              task_id TEXT PRIMARY KEY REFERENCES link_task_runs(task_id) ON DELETE CASCADE,
+              state TEXT NOT NULL CHECK(state IN ('WAITING_CHILDREN','RUNNING','COMPLETED','FAILED','CANCELLED','PAUSED')),
+              provisional_result_text TEXT NOT NULL,
+              conversation_user_text TEXT NOT NULL DEFAULT '',
+              attempts INTEGER NOT NULL DEFAULT 0,
+              deadline_at TEXT NOT NULL,
+              last_error TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS link_conversations(
               owner_actor TEXT NOT NULL, conversation_id TEXT NOT NULL,
@@ -609,10 +671,10 @@ class SupervisorStore:
                             metadata = {}
                         if (
                             metadata.get("source") == "jarvis_link"
-                            and metadata.get("scope") == "read_only"
+                            and metadata.get("scope") in {"read_only", "read_only_research"}
                             and metadata.get("owner_actor") == child_owner
                             and parent["owner_actor"] == child_owner
-                            and parent["scope"] == canonical_json(["read_only"])
+                            and parent["scope"] == canonical_json([metadata.get("scope")])
                         ):
                             payload = {
                                 "child_task_id": task_id,
@@ -657,6 +719,32 @@ class SupervisorStore:
         objective = objective.strip()
         if not objective:
             raise ValueError("objective is required")
+        if capability_scope == ["read_only"] and parent_task_id is None and owner_actor:
+            from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+            derived = derive_task_authorization_scope(
+                objective, owner_actor=owner_actor, source="jarvis_link"
+            )
+            rules = derived[0] if derived else {}
+            repository_research = rules.get("repository_research")
+            if (
+                isinstance(repository_research, dict)
+                and isinstance(repository_research.get("projects"), list)
+                and repository_research["projects"]
+            ):
+                capability_scope = ["read_only_research"]
+        if capability_scope == ["read_only_research"]:
+            if parent_task_id is not None or not owner_actor:
+                raise ValueError("read_only_research requires an owner-bound top-level task")
+            from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+            derived = derive_task_authorization_scope(
+                objective, owner_actor=owner_actor, source="jarvis_link"
+            )
+            rules = derived[0] if derived else {}
+            research = rules.get("repository_research")
+            if not isinstance(research, dict) or not research.get("projects"):
+                raise ValueError("read_only_research requires owner-named public GitHub sources")
         if not is_link_scope(capability_scope):
             raise ValueError("Only read_only, supervisor-gated assistant, or allowlisted development Link scope is enabled")
         if not re.fullmatch(r"[A-Za-z0-9._~-]{16,128}", idempotency_key or ""):
@@ -671,14 +759,14 @@ class SupervisorStore:
             raise ValueError("goal_id must be a 32-character lowercase goal ID")
         is_child = parent_task_id is not None
         if is_child:
-            if capability_scope != ["child_read_only"]:
-                raise ValueError("child Link tasks require child_read_only scope")
+            if capability_scope not in (["child_read_only"], ["research_child"]):
+                raise ValueError("child Link task role is unsupported")
             if len(objective) > 4000:
                 raise ValueError("child objective exceeds the 4000 character limit")
             if not isinstance(authorization_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", authorization_digest):
                 raise ValueError("child task authorization digest is invalid")
-        elif capability_scope == ["child_read_only"]:
-            raise ValueError("child_read_only scope requires a parent task")
+        elif capability_scope in (["child_read_only"], ["research_child"]):
+            raise ValueError("child scope requires a parent task")
         scope = capability_scope[0]
         scope_json = canonical_json(capability_scope)
         scope_digest = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
@@ -704,10 +792,10 @@ class SupervisorStore:
                 if (
                     parent["state"] not in ACTIVE_STATES
                     or parent_metadata.get("source") != "jarvis_link"
-                    or parent_scope != "read_only"
-                    or parent_run["scope"] != canonical_json(["read_only"])
+                    or parent_scope not in {"read_only", "read_only_research"}
+                    or parent_run["scope"] != canonical_json([parent_scope])
                     or json.loads(parent["capabilities_json"] or "[]")
-                    != sorted(LINK_SCOPE_CAPABILITIES["read_only"])
+                    != sorted(LINK_SCOPE_CAPABILITIES[parent_scope])
                     or not owner_actor
                     or owner_actor != parent_owner
                     or str(parent_run["owner_actor"] or "") != owner_actor
@@ -799,12 +887,55 @@ class SupervisorStore:
             }
             authorization_scope = None
             if is_child:
-                # The generated child prompt is not an owner-authored scope
-                # grant. It gets only the fixed read-only capability set.
+                # The generated child prompt cannot expand the owner's source
+                # set. Research children receive only the exact repository
+                # subset repeated in their bounded objective.
                 metadata["parent_task_id"] = parent_task_id
                 metadata["owner_actor"] = owner_actor
                 metadata["child_depth"] = int(parent_metadata.get("child_depth", 0)) + 1
                 metadata["authorization_digest"] = authorization_digest
+                if scope == "research_child":
+                    from openjarvis.security.authorization_policy import derive_task_authorization_scope
+
+                    authorization_scope = derive_task_authorization_scope(
+                        objective,
+                        owner_actor=owner_actor,
+                        source="jarvis_link",
+                    )
+                    parent_authorization = parent_metadata.get("authorization_scope")
+                    parent_research = (
+                        parent_authorization.get("repository_research")
+                        if isinstance(parent_authorization, dict)
+                        else None
+                    )
+                    child_research = (
+                        authorization_scope[0].get("repository_research")
+                        if authorization_scope
+                        else None
+                    )
+                    parent_projects = (
+                        set(parent_research.get("projects", []))
+                        if isinstance(parent_research, dict)
+                        else set()
+                    )
+                    child_projects = (
+                        set(child_research.get("projects", []))
+                        if isinstance(child_research, dict)
+                        else set()
+                    )
+                    if (
+                        not parent_projects
+                        or not child_projects
+                        or not child_projects.issubset(parent_projects)
+                        or child_research.get("write_report") is not False
+                    ):
+                        raise PermissionError(
+                            "research child sources must be a subset of owner-authorized repositories"
+                        )
+                    if authorization_scope is not None:
+                        child_rules, child_digest = authorization_scope
+                        metadata["authorization_scope"] = child_rules
+                        metadata["authorization_scope_digest"] = child_digest
             elif owner_actor:
                 metadata["owner_actor"] = owner_actor
                 from openjarvis.security.authorization_policy import derive_task_authorization_scope
@@ -903,7 +1034,7 @@ class SupervisorStore:
                     return {**dict(run), "replay": True}
                 if status != "CREATED":
                     raise RuntimeError("Link task has already been claimed")
-            if scope == "child_read_only":
+            if scope in {"child_read_only", "research_child"}:
                 if not run["parent_task_id"]:
                     raise PermissionError("child task has no durable parent relationship")
                 parent = db.execute(
@@ -913,22 +1044,58 @@ class SupervisorStore:
                 if parent is None:
                     raise PermissionError("child task parent is missing")
                 parent_metadata = json.loads(parent["recovery_json"] or "{}")
+                parent_scope = parent_metadata.get("scope")
                 child_capabilities = set(json.loads(task["capabilities_json"] or "[]"))
                 parent_capabilities = set(json.loads(parent["capabilities_json"] or "[]"))
                 if (
                     parent_metadata.get("source") != "jarvis_link"
-                    or parent_metadata.get("scope") != "read_only"
+                    or parent_scope not in {"read_only", "read_only_research"}
+                    or (scope == "research_child" and parent_scope != "read_only_research")
                     or not parent_metadata.get("owner_actor")
                     or parent_metadata.get("owner_actor") != metadata.get("owner_actor")
                     or parent_metadata.get("owner_actor") != run["owner_actor"]
+                    or parent_capabilities
+                    != set(LINK_SCOPE_CAPABILITIES.get(parent_scope, ()))
                     or not child_capabilities < parent_capabilities
                 ):
                     raise PermissionError("child task is not a strict owner-matched capability subset")
+                if scope == "research_child":
+                    parent_authorization = parent_metadata.get("authorization_scope")
+                    child_authorization = metadata.get("authorization_scope")
+                    parent_research = (
+                        parent_authorization.get("repository_research")
+                        if isinstance(parent_authorization, dict)
+                        else None
+                    )
+                    child_research = (
+                        child_authorization.get("repository_research")
+                        if isinstance(child_authorization, dict)
+                        else None
+                    )
+                    parent_projects = (
+                        set(parent_research.get("projects", []))
+                        if isinstance(parent_research, dict)
+                        else set()
+                    )
+                    child_projects = (
+                        set(child_research.get("projects", []))
+                        if isinstance(child_research, dict)
+                        else set()
+                    )
+                    if (
+                        not parent_projects
+                        or not child_projects
+                        or not child_projects.issubset(parent_projects)
+                        or child_research.get("write_report") is not False
+                    ):
+                        raise PermissionError(
+                            "research child sources must be a strict subset of owner-approved public repositories"
+                        )
             if run["parent_task_id"]:
                 parent = db.execute(
                     "SELECT state FROM tasks WHERE id=?", (run["parent_task_id"],)
                 ).fetchone()
-                if parent is None or parent["state"] == "CANCELLED":
+                if parent is None or parent["state"] not in ACTIVE_STATES:
                     db.execute(
                         "UPDATE tasks SET state='CANCELLED',current_step='parent_cancelled',updated_at=?,last_error='parent_cancelled' WHERE id=? AND state='CREATED'",
                         (now, task_id),
@@ -944,12 +1111,13 @@ class SupervisorStore:
                     return {"task_id": task_id, "status": "CANCELLED", "replay": True}
             if task["state"] != "CREATED":
                 raise RuntimeError("Link task is not in CREATED state")
-            db.execute("UPDATE tasks SET state='RUNNING',updated_at=?,current_step='codex_link' WHERE id=? AND state='CREATED'", (now, task_id))
+            execution_step = "codex_research" if scope == "research_child" else "codex_link"
+            db.execute("UPDATE tasks SET state='RUNNING',updated_at=?,current_step=? WHERE id=? AND state='CREATED'", (now, execution_step, task_id))
             # Clear the queued prompt in the same transaction that claims execution.
             # If the process dies after this point, restart recovery pauses the task
             # and does not replay an operation whose execution may have started.
             db.execute("UPDATE link_task_runs SET status='RUNNING',started_at=?,objective_text=NULL WHERE task_id=? AND status='CREATED'", (now, task_id))
-            self._event(db, task_id, "task.state", {"from": "CREATED", "to": "RUNNING", "step": "codex_link"})
+            self._event(db, task_id, "task.state", {"from": "CREATED", "to": "RUNNING", "step": execution_step})
             self._event(db, task_id, "link_task.started", {"scope": scope, "objective_digest": objective_digest})
         return {"task_id": task_id, "idempotency_key": idempotency_key, "objective_digest": objective_digest, "scope": scope, "capability_scope": capability_scope, "scope_digest": scope_digest, "status": "RUNNING", "replay": False}
 
@@ -1002,6 +1170,7 @@ class SupervisorStore:
         error: str | None = None,
         needs_review_reason: str | None = None,
         conversation_user_text: str | None = None,
+        complete_task: bool = False,
     ) -> None:
         now = utc_now()
         success = error is None
@@ -1010,6 +1179,13 @@ class SupervisorStore:
         summary = (result_text or "")[:1000] if success else ""
         full_text = bounded_result_text(result_text or "") if success else None
         with self._tx() as db:
+            task_row = db.execute(
+                "SELECT state FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if task_row is None:
+                raise KeyError(task_id)
+            if complete_task and (not success or task_row["state"] != "RUNNING"):
+                raise RuntimeError("synthesized Link task is no longer running")
             run = db.execute(
                 "SELECT status,idempotency_key,conversation_id,owner_actor FROM link_task_runs WHERE task_id=?",
                 (task_id,),
@@ -1066,6 +1242,467 @@ class SupervisorStore:
             event_type = "link_task.needs_review" if needs_review else "link_task.completed" if success else "link_task.failed"
             event_error = needs_review_reason if needs_review else error
             self._event(db, task_id, event_type, {"result_digest": digest, "error": (event_error or "")[:200] or None})
+            synthesis = db.execute(
+                "SELECT state FROM link_task_syntheses WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if synthesis is not None and synthesis["state"] == "RUNNING":
+                final_synthesis_state = "COMPLETED" if success and not needs_review else "FAILED"
+                db.execute(
+                    "UPDATE link_task_syntheses SET state=?,provisional_result_text='',"
+                    "conversation_user_text='',updated_at=?,last_error=? "
+                    "WHERE task_id=? AND state='RUNNING'",
+                    (
+                        final_synthesis_state,
+                        now,
+                        None if final_synthesis_state == "COMPLETED" else (event_error or error or "synthesis_failed")[:120],
+                        task_id,
+                    ),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "agent.synthesis.completed" if final_synthesis_state == "COMPLETED" else "agent.synthesis.failed",
+                    {
+                        "state": final_synthesis_state,
+                        "result_digest": digest,
+                        "error_code": None if final_synthesis_state == "COMPLETED" else "synthesis_failed",
+                    },
+                )
+            if complete_task:
+                db.execute(
+                    "UPDATE tasks SET state='COMPLETED',current_step='agent_synthesis_complete',"
+                    "updated_at=?,last_error=NULL WHERE id=? AND state='RUNNING'",
+                    (now, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.state",
+                    {
+                        "from": "RUNNING",
+                        "to": "COMPLETED",
+                        "step": "agent_synthesis_complete",
+                        "verification": {"response_returned": True, "synthesis": True},
+                    },
+                )
+
+    def link_task_synthesis(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT task_id,state,attempts,deadline_at,last_error,created_at,updated_at "
+                "FROM link_task_syntheses WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def begin_link_task_synthesis(
+        self,
+        task_id: str,
+        *,
+        provisional_result_text: str,
+        conversation_user_text: str,
+        wait_seconds: int = 3600,
+    ) -> bool:
+        """Persist a parent checkpoint when its read-only children are still running."""
+        if not 30 <= wait_seconds <= 4 * 3600:
+            raise ValueError("child synthesis wait must be between 30 seconds and 4 hours")
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        deadline = (now + timedelta(seconds=wait_seconds)).isoformat()
+        safe_draft = _synthesis_evidence_text(provisional_result_text, limit=12_000)
+        safe_user_text = _synthesis_evidence_text(
+            conversation_user_text, limit=MAX_LINK_CONVERSATION_MESSAGE_CHARS
+        )
+        with self._tx() as db:
+            task = db.execute(
+                "SELECT state,recovery_json,capabilities_json FROM tasks WHERE id=?",
+                (task_id,),
+            ).fetchone()
+            run = db.execute(
+                "SELECT status,scope,scope_digest,owner_actor FROM link_task_runs WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if task is None or run is None:
+                raise KeyError(task_id)
+            metadata = json.loads(task["recovery_json"] or "{}")
+            owner = str(metadata.get("owner_actor") or "")
+            parent_scope = metadata.get("scope")
+            if (
+                metadata.get("source") != "jarvis_link"
+                or parent_scope not in {"read_only", "read_only_research"}
+                or run["scope"] != canonical_json([parent_scope])
+                or metadata.get("capability_scope") != [parent_scope]
+                or metadata.get("scope_digest") != run["scope_digest"]
+                or json.loads(task["capabilities_json"] or "[]")
+                != sorted(LINK_SCOPE_CAPABILITIES[parent_scope])
+                or not owner
+                or run["owner_actor"] != owner
+            ):
+                raise PermissionError("only an owner-bound read-only parent can synthesize children")
+            if task["state"] != "VERIFYING" or run["status"] != "RUNNING":
+                return False
+            children = db.execute(
+                "SELECT r.owner_actor,r.scope,r.parent_task_id,t.capabilities_json "
+                "FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id "
+                "WHERE r.parent_task_id=?",
+                (task_id,),
+            ).fetchall()
+            if not children:
+                return False
+            if any(
+                row["owner_actor"] != owner
+                or not _valid_synthesis_child_scope(
+                    row["scope"], row["capabilities_json"], parent_scope
+                )
+                or row["parent_task_id"] != task_id
+                for row in children
+            ):
+                raise PermissionError("child task relationship or owner does not match its parent")
+            current = db.execute(
+                "SELECT state FROM link_task_syntheses WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if current is not None:
+                return current["state"] == "WAITING_CHILDREN"
+            db.execute(
+                "INSERT INTO link_task_syntheses(task_id,state,provisional_result_text,"
+                "conversation_user_text,deadline_at,created_at,updated_at) "
+                "VALUES(?,'WAITING_CHILDREN',?,?,?,?,?)",
+                (task_id, safe_draft, safe_user_text, deadline, now_text, now_text),
+            )
+            db.execute(
+                "UPDATE tasks SET current_step='waiting_children',updated_at=? WHERE id=? AND state='VERIFYING'",
+                (now_text, task_id),
+            )
+            self._event(
+                db,
+                task_id,
+                "agent.synthesis.waiting_for_children",
+                {"state": "WAITING_CHILDREN"},
+            )
+        return True
+
+    def ready_link_task_syntheses(self, limit: int = 8) -> list[str]:
+        """List persisted parent aggregations whose children are all terminal."""
+        if not 1 <= limit <= 32:
+            raise ValueError("synthesis queue limit is invalid")
+        terminal = ("COMPLETED", "FAILED", "REJECTED", "CANCELLED")
+        marks = ",".join("?" for _ in terminal)
+        now = utc_now()
+        with self._lock:
+            rows = self._db.execute(
+                f"""SELECT s.task_id FROM link_task_syntheses AS s
+                    JOIN tasks AS p ON p.id=s.task_id
+                    JOIN link_task_runs AS pr ON pr.task_id=s.task_id
+                    WHERE s.state='WAITING_CHILDREN' AND s.deadline_at>?
+                      AND p.state='VERIFYING' AND pr.status='RUNNING'
+                      AND EXISTS(SELECT 1 FROM link_task_runs c WHERE c.parent_task_id=s.task_id)
+                      AND NOT EXISTS(SELECT 1 FROM task_process_cleanup pc WHERE pc.task_id=s.task_id AND pc.state='PENDING')
+                      AND NOT EXISTS(
+                        SELECT 1 FROM link_task_runs AS c JOIN tasks AS ct ON ct.id=c.task_id
+                        WHERE c.parent_task_id=s.task_id
+                          AND (c.status NOT IN ({marks}) OR ct.state NOT IN ({marks}))
+                      )
+                    ORDER BY s.created_at,s.task_id LIMIT ?""",
+                (now, *terminal, *terminal, limit),
+            ).fetchall()
+        return [str(row["task_id"]) for row in rows]
+
+    def claim_link_task_synthesis(self, task_id: str) -> dict[str, Any] | None:
+        """Atomically claim one ready synthesis and return bounded child evidence."""
+        now = utc_now()
+        terminal = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
+        with self._tx() as db:
+            task = db.execute(
+                "SELECT state,recovery_json,capabilities_json FROM tasks WHERE id=?",
+                (task_id,),
+            ).fetchone()
+            run = db.execute(
+                "SELECT status,scope,scope_digest,owner_actor FROM link_task_runs WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            synthesis = db.execute(
+                "SELECT * FROM link_task_syntheses WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if task is None or run is None or synthesis is None:
+                return None
+            if (
+                task["state"] != "VERIFYING"
+                or run["status"] != "RUNNING"
+                or synthesis["state"] != "WAITING_CHILDREN"
+                or synthesis["deadline_at"] <= now
+                or db.execute(
+                    "SELECT 1 FROM task_process_cleanup WHERE task_id=? AND state='PENDING'",
+                    (task_id,),
+                ).fetchone()
+            ):
+                return None
+            metadata = json.loads(task["recovery_json"] or "{}")
+            owner = str(metadata.get("owner_actor") or "")
+            parent_scope = metadata.get("scope")
+            if (
+                metadata.get("source") != "jarvis_link"
+                or parent_scope not in {"read_only", "read_only_research"}
+                or metadata.get("capability_scope") != [parent_scope]
+                or run["scope"] != canonical_json([parent_scope])
+                or metadata.get("scope_digest") != run["scope_digest"]
+                or json.loads(task["capabilities_json"] or "[]")
+                != sorted(LINK_SCOPE_CAPABILITIES[parent_scope])
+                or not owner
+                or run["owner_actor"] != owner
+            ):
+                raise PermissionError("parent synthesis owner or scope binding is invalid")
+            children = db.execute(
+                "SELECT r.task_id,r.owner_actor,r.parent_task_id,r.scope,r.status,r.title,"
+                "r.result_digest,r.result_text,t.state AS task_state,t.capabilities_json "
+                "FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id "
+                "WHERE r.parent_task_id=? ORDER BY r.created_at,r.task_id LIMIT ?",
+                (task_id, MAX_CHILD_TASK_FANOUT),
+            ).fetchall()
+            if not children or any(
+                child["owner_actor"] != owner
+                or child["parent_task_id"] != task_id
+                or not _valid_synthesis_child_scope(
+                    child["scope"], child["capabilities_json"], parent_scope
+                )
+                or child["status"] not in terminal
+                or child["task_state"] not in terminal
+                for child in children
+            ):
+                return None
+            attempts = int(synthesis["attempts"]) + 1
+            db.execute(
+                "UPDATE link_task_syntheses SET state='RUNNING',attempts=?,updated_at=?,last_error=NULL "
+                "WHERE task_id=? AND state='WAITING_CHILDREN'",
+                (attempts, now, task_id),
+            )
+            db.execute(
+                "UPDATE tasks SET state='RUNNING',current_step='agent_synthesis',updated_at=? "
+                "WHERE id=? AND state='VERIFYING'",
+                (now, task_id),
+            )
+            self._event(
+                db,
+                task_id,
+                "task.state",
+                {"from": "VERIFYING", "to": "RUNNING", "step": "agent_synthesis"},
+            )
+            self._event(db, task_id, "agent.synthesis.started", {"state": "RUNNING", "attempt": attempts})
+            return {
+                "task_id": task_id,
+                "owner_actor": owner,
+                "attempt": attempts,
+                "provisional_result_text": synthesis["provisional_result_text"],
+                "conversation_user_text": synthesis["conversation_user_text"],
+                "children": [
+                    {
+                        "task_id": child["task_id"],
+                        "title": _synthesis_evidence_text(child["title"], limit=160),
+                        "state": child["task_state"],
+                        "result_digest": child["result_digest"]
+                        if isinstance(child["result_digest"], str)
+                        and re.fullmatch(r"[0-9a-f]{64}", child["result_digest"])
+                        else None,
+                        "result_text": _synthesis_evidence_text(
+                            child["result_text"], limit=8_000
+                        )
+                        if child["task_state"] == "COMPLETED"
+                        else "",
+                    }
+                    for child in children
+                ],
+            }
+
+    def retry_link_task_synthesis(
+        self, task_id: str, *, error_code: str, max_attempts: int = 2
+    ) -> bool:
+        """Schedule one bounded retry; return False when the retry budget is exhausted."""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", error_code):
+            raise ValueError("invalid synthesis error code")
+        if not 1 <= max_attempts <= 3:
+            raise ValueError("synthesis retry limit is invalid")
+        now = utc_now()
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT state,attempts FROM link_task_syntheses WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            run = db.execute(
+                "SELECT status FROM link_task_runs WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None or task is None or run is None or run["status"] != "RUNNING":
+                return False
+            if task["state"] not in {"VERIFYING", "RUNNING"}:
+                db.execute(
+                    "UPDATE link_task_syntheses SET state='CANCELLED',"
+                    "provisional_result_text='',conversation_user_text='',updated_at=?,"
+                    "last_error='parent_not_active' WHERE task_id=?",
+                    (now, task_id),
+                )
+                return False
+            if row["state"] == "WAITING_CHILDREN":
+                db.execute(
+                    "UPDATE link_task_syntheses SET state='FAILED',"
+                    "provisional_result_text='',conversation_user_text='',"
+                    "updated_at=?,last_error=? WHERE task_id=?",
+                    (now, error_code, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "agent.synthesis.failed",
+                    {"state": "FAILED", "error_code": error_code},
+                )
+                return False
+            if row["state"] != "RUNNING":
+                return False
+            retry = int(row["attempts"]) < max_attempts
+            state = "WAITING_CHILDREN" if retry else "FAILED"
+            db.execute(
+                "UPDATE link_task_syntheses SET state=?,"
+                "provisional_result_text=CASE WHEN ?='FAILED' THEN '' ELSE provisional_result_text END,"
+                "conversation_user_text=CASE WHEN ?='FAILED' THEN '' ELSE conversation_user_text END,"
+                "updated_at=?,last_error=? WHERE task_id=?",
+                (state, state, state, now, error_code, task_id),
+            )
+            if retry and task["state"] == "RUNNING":
+                db.execute(
+                    "UPDATE tasks SET state='VERIFYING',current_step='waiting_children',"
+                    "updated_at=?,last_error=NULL WHERE id=? AND state='RUNNING'",
+                    (now, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.state",
+                    {"from": "RUNNING", "to": "VERIFYING", "step": "waiting_children"},
+                )
+            self._event(
+                db,
+                task_id,
+                "agent.synthesis.retry_scheduled" if retry else "agent.synthesis.failed",
+                {"state": state, "error_code": error_code},
+            )
+            return retry
+
+    def expire_link_task_syntheses(self, limit: int = 8) -> list[dict[str, Any]]:
+        """Pause overdue parent synthesis and cancel its unfinished read-only children."""
+        if not 1 <= limit <= 32:
+            raise ValueError("synthesis expiry limit is invalid")
+        now = utc_now()
+        paused: list[dict[str, Any]] = []
+        with self._tx() as db:
+            rows = db.execute(
+                "SELECT s.task_id FROM link_task_syntheses AS s "
+                "JOIN tasks AS t ON t.id=s.task_id "
+                "JOIN link_task_runs AS r ON r.task_id=s.task_id "
+                "WHERE s.state='WAITING_CHILDREN' AND s.deadline_at<=? "
+                "AND t.state='VERIFYING' AND r.status='RUNNING' "
+                "ORDER BY s.deadline_at,s.task_id LIMIT ?",
+                (now, limit),
+            ).fetchall()
+            for row in rows:
+                task_id = str(row["task_id"])
+                children = db.execute(
+                    "SELECT r.task_id,r.status,t.state FROM link_task_runs AS r "
+                    "JOIN tasks AS t ON t.id=r.task_id WHERE r.parent_task_id=?",
+                    (task_id,),
+                ).fetchall()
+                active_child_ids: list[str] = []
+                for child in children:
+                    child_id = str(child["task_id"])
+                    child_state = str(child["state"])
+                    if child_state in {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}:
+                        continue
+                    if child_state in {"PLANNING", "RUNNING", "VERIFYING"}:
+                        active_child_ids.append(child_id)
+                        db.execute(
+                            "INSERT OR IGNORE INTO task_process_cleanup(task_id,state,updated_at) "
+                            "VALUES(?,'PENDING',?)",
+                            (child_id, now),
+                        )
+                        self._event(
+                            db,
+                            child_id,
+                            "task.model_process_cleanup_pending",
+                            {"reason": "child_wait_timeout"},
+                        )
+                    pending = db.execute(
+                        "SELECT id FROM operation_approvals WHERE task_id=? "
+                        "AND status IN ('PENDING','APPROVED')",
+                        (child_id,),
+                    ).fetchall()
+                    db.execute(
+                        "UPDATE operation_approvals SET status='EXPIRED',last_error='child_wait_timeout' "
+                        "WHERE task_id=? AND status IN ('PENDING','APPROVED')",
+                        (child_id,),
+                    )
+                    db.execute(
+                        "UPDATE tasks SET state='CANCELLED',current_step='child_wait_timeout',"
+                        "updated_at=?,last_error='child_wait_timeout' WHERE id=?",
+                        (now, child_id),
+                    )
+                    db.execute(
+                        "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,"
+                        "completed_at=?,last_error='child_wait_timeout' WHERE task_id=?",
+                        (now, child_id),
+                    )
+                    self._event(
+                        db,
+                        child_id,
+                        "task.cancelled",
+                        {"reason": "parent_child_wait_timeout", "revoked_approval_count": len(pending)},
+                    )
+                    self._event(
+                        db,
+                        child_id,
+                        "task.state",
+                        {"from": child_state, "to": "CANCELLED", "step": "child_wait_timeout"},
+                    )
+                db.execute(
+                    "UPDATE tasks SET state='PAUSED',current_step='child_wait_timeout',"
+                    "updated_at=?,last_error='child_wait_timeout' WHERE id=? AND state='VERIFYING'",
+                    (now, task_id),
+                )
+                db.execute(
+                    "UPDATE link_task_runs SET status='NEEDS_REVIEW',completed_at=?,"
+                    "last_error='child_wait_timeout' WHERE task_id=? AND status='RUNNING'",
+                    (now, task_id),
+                )
+                db.execute(
+                    "UPDATE link_task_syntheses SET state='PAUSED',updated_at=?,"
+                    "provisional_result_text='',conversation_user_text='',"
+                    "last_error='child_wait_timeout' WHERE task_id=? AND state='WAITING_CHILDREN'",
+                    (now, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.state",
+                    {"from": "VERIFYING", "to": "PAUSED", "step": "child_wait_timeout"},
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "agent.synthesis.blocked",
+                    {"state": "PAUSED", "reason": "child_wait_timeout"},
+                )
+                paused.append(
+                    {"task_id": task_id, "active_child_task_ids": active_child_ids}
+                )
+        return paused
+
+    def waiting_link_task_syntheses(self, limit: int = 1) -> list[str]:
+        if not 1 <= limit <= 32:
+            raise ValueError("synthesis wait limit is invalid")
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT task_id FROM link_task_syntheses "
+                "WHERE state IN ('WAITING_CHILDREN','RUNNING') ORDER BY created_at,task_id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [str(row["task_id"]) for row in rows]
 
     def mark_link_task_waiting_approval(self, task_id: str, approval_id: str) -> None:
         now = utc_now()
@@ -1220,7 +1857,11 @@ class SupervisorStore:
                            ORDER BY e.seq DESC LIMIT 1) AS latest_event_at,
                           (SELECT COUNT(*) FROM task_events e WHERE e.task_id=r.task_id
                            AND (e.event_type LIKE 'mcp.%' OR e.event_type LIKE 'mac.desktop.%'
-                                OR e.event_type LIKE 'development.%')) AS tool_activity_count
+                                OR e.event_type LIKE 'development.%'
+                                OR e.event_type LIKE 'agent.research.tool_activity')) AS tool_activity_count,
+                          (SELECT payload_json FROM task_events e WHERE e.task_id=r.task_id
+                           AND e.event_type='agent.research.tool_activity'
+                           ORDER BY e.seq DESC LIMIT 1) AS latest_research_tool_json
                    FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id
                    WHERE r.parent_task_id=? AND r.owner_actor=?
                    ORDER BY r.created_at,r.task_id LIMIT ?""",
@@ -1229,7 +1870,16 @@ class SupervisorStore:
         children: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
-            item["agent_identity"] = "Codex Link · read-only"
+            try:
+                child_scope = json.loads(item.get("scope") or "[]")
+            except (TypeError, json.JSONDecodeError):
+                child_scope = []
+            is_research = child_scope == ["research_child"]
+            item["agent_identity"] = (
+                "Codex Research · public GitHub"
+                if is_research
+                else "Codex Link · read-only"
+            )
             title = item.pop("title", None)
             if isinstance(title, str) and title.strip():
                 from openjarvis.goals.models import sanitize_public_summary
@@ -1247,14 +1897,15 @@ class SupervisorStore:
             step = item.pop("current_step", None)
             terminal_states = {"CREATED", "COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
             step_summary = (
-                {
+                ({
                     "codex_link": "Running the independent Codex task.",
+                    "codex_research": "Reading owner-authorized public GitHub sources.",
                     "approval": "Waiting for owner approval.",
                     "response_verification": "Verifying the child response.",
                     "worker_interrupted": "Paused after the child worker stopped.",
                 }.get(step)
                 if state not in terminal_states
-                else None
+                else None)
             )
             item["progress_summary"] = step_summary or {
                 "CREATED": "Queued for an independent worker.",
@@ -1272,6 +1923,7 @@ class SupervisorStore:
                 "link_task.started": "Child execution started.",
                 "link_task.completed": "Child result completed.",
                 "link_task.failed": "Child execution failed.",
+                "agent.research.tool_activity": "Read an owner-authorized public repository.",
                 "task.state": "Child task state updated.",
                 "task.model_process_cleanup_pending": "Child process cleanup is pending.",
                 "task.model_process_cleanup_confirmed": "Child process cleanup completed.",
@@ -1279,8 +1931,27 @@ class SupervisorStore:
             item.pop("latest_event_type", None)
             item["latest_activity_at"] = item.pop("latest_event_at", None)
             tool_count = item.pop("tool_activity_count", 0)
+            research_tool_json = item.pop("latest_research_tool_json", None)
+            research_tool = None
+            if is_research and isinstance(research_tool_json, str):
+                try:
+                    decoded = json.loads(research_tool_json)
+                    target = decoded.get("target") if isinstance(decoded, dict) else None
+                    if (
+                        isinstance(target, str)
+                        and re.fullmatch(
+                            r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/"
+                            r"[A-Za-z0-9_.-]{1,100}",
+                            target,
+                        )
+                    ):
+                        research_tool = f"Read public source {target.removeprefix('https://')}"
+                except (TypeError, json.JSONDecodeError):
+                    pass
             item["tool_activity_summary"] = (
-                f"{tool_count} supervised tool events recorded."
+                research_tool
+                if research_tool
+                else f"{tool_count} supervised tool events recorded."
                 if tool_count
                 else "No external tools were used; this child is read-only."
             )
@@ -1442,6 +2113,20 @@ class SupervisorStore:
                     "UPDATE link_task_runs SET status='CANCELLED',objective_text=NULL,completed_at=?,last_error='cancelled_by_user' WHERE task_id=? AND status NOT IN ('COMPLETED','FAILED','REJECTED','CANCELLED')",
                     (now, task_id),
                 )
+                synthesis = db.execute(
+                    "UPDATE link_task_syntheses SET state='CANCELLED',"
+                    "provisional_result_text='',conversation_user_text='',updated_at=?,"
+                    "last_error='parent_cancelled' WHERE task_id=? "
+                    "AND state IN ('WAITING_CHILDREN','RUNNING')",
+                    (now, task_id),
+                )
+                if synthesis.rowcount:
+                    self._event(
+                        db,
+                        task_id,
+                        "agent.synthesis.cancelled",
+                        {"state": "CANCELLED", "reason": "parent_cancelled"},
+                    )
                 self._event(db, task_id, "task.cancelled", {
                     "actor": actor,
                     "revoked_approval_count": len(pending),
@@ -1581,12 +2266,16 @@ class SupervisorStore:
             task = db.execute("SELECT state,last_error FROM tasks WHERE id=?", (task_id,)).fetchone()
             if task is None:
                 raise KeyError(task_id)
-            if task["state"] != "CANCELLED" and (
-                (task["state"], task["last_error"])
-                not in {("FAILED", "worker_timeout"), ("PAUSED", "worker_interrupted")}
-                or db.execute(
-                    "SELECT 1 FROM task_process_cleanup WHERE task_id=?", (task_id,),
-                ).fetchone() is None
+            cleanup_row = db.execute(
+                "SELECT state FROM task_process_cleanup WHERE task_id=?", (task_id,)
+            ).fetchone()
+            standard_cleanup = (
+                task["state"] == "CANCELLED"
+                or (task["state"], task["last_error"])
+                in {("FAILED", "worker_timeout"), ("PAUSED", "worker_interrupted")}
+            )
+            if not standard_cleanup and not (
+                cleanup_row is not None and cleanup_row["state"] == "PENDING"
             ):
                 raise RuntimeError("process cleanup requires cancellation or worker interruption")
             db.execute(
@@ -1606,17 +2295,14 @@ class SupervisorStore:
             )
 
     def pending_model_process_cleanup_tasks(self, limit: int = 100) -> list[str]:
-        """Return cancelled or interrupted Link tasks needing host process cleanup."""
+        """Return durable task-bound process cleanup records awaiting a retry."""
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("process cleanup limit must be an integer")
         limit = min(max(limit, 1), 1000)
         with self._lock:
             rows = self._db.execute(
                 "SELECT c.task_id FROM task_process_cleanup c "
-                "JOIN tasks t ON t.id=c.task_id "
-                "WHERE c.state='PENDING' AND (t.state='CANCELLED' "
-                "OR (t.state='FAILED' AND t.last_error='worker_timeout') "
-                "OR (t.state='PAUSED' AND t.last_error='worker_interrupted')) "
+                "WHERE c.state='PENDING' "
                 "ORDER BY c.updated_at,c.task_id LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -2266,14 +2952,60 @@ class SupervisorStore:
         """Pause in-flight work and preserve only durably established approval waits."""
         now = utc_now()
         with self._tx() as db:
+            interrupted_synthesis = db.execute(
+                "SELECT s.task_id FROM link_task_syntheses AS s "
+                "JOIN tasks AS t ON t.id=s.task_id "
+                "JOIN link_task_runs AS r ON r.task_id=s.task_id "
+                "WHERE s.state='RUNNING' AND t.state='RUNNING' AND r.status='RUNNING'"
+            ).fetchall()
+            for synthesis in interrupted_synthesis:
+                task_id = str(synthesis["task_id"])
+                db.execute(
+                    "UPDATE tasks SET state='VERIFYING',current_step='waiting_children',"
+                    "updated_at=?,last_error=NULL WHERE id=? AND state='RUNNING'",
+                    (now, task_id),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO task_process_cleanup(task_id,state,updated_at) "
+                    "VALUES(?,'PENDING',?)",
+                    (task_id, now),
+                )
+                db.execute(
+                    "UPDATE link_task_syntheses SET state='WAITING_CHILDREN',updated_at=?,"
+                    "last_error='synthesis_interrupted; retrying safely' WHERE task_id=?",
+                    (now, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.state",
+                    {"from": "RUNNING", "to": "VERIFYING", "step": "waiting_children"},
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "agent.synthesis.recovered",
+                    {"state": "WAITING_CHILDREN"},
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.model_process_cleanup_pending",
+                    {"reason": "synthesis_interrupted"},
+                )
             rows = db.execute(
-                "SELECT t.id,t.state,r.status AS link_status FROM tasks t "
+                "SELECT t.id,t.state,r.status AS link_status,s.state AS synthesis_state FROM tasks t "
                 "LEFT JOIN link_task_runs r ON r.task_id=t.id "
+                "LEFT JOIN link_task_syntheses s ON s.task_id=t.id "
                 "WHERE t.state IN ('PLANNING','RUNNING','VERIFYING','WAITING_APPROVAL') "
                 "OR (t.state='PAUSED' AND t.last_error='service restart; explicit resume required' "
                 "AND r.status='RUNNING')"
             ).fetchall()
             for row in rows:
+                if row["link_status"] == "RUNNING" and row["synthesis_state"] == "WAITING_CHILDREN":
+                    # The parent has no in-flight process; its checkpoint can resume
+                    # after its child tasks have either completed or been reviewed.
+                    continue
                 if row["link_status"] == "RUNNING":
                     self._interrupt_link_execution(
                         db, row["id"], row["state"], state="PAUSED",
@@ -2282,6 +3014,45 @@ class SupervisorStore:
                     continue
                 db.execute("UPDATE tasks SET state='PAUSED',updated_at=?,last_error='service restart; explicit resume required' WHERE id=?",(now,row["id"]))
                 self._event(db,row["id"],"task.recovered_paused",{"previous_state":row["state"]})
+            interrupted_parents = db.execute(
+                "SELECT DISTINCT p.id FROM tasks AS p "
+                "JOIN link_task_syntheses AS s ON s.task_id=p.id "
+                "JOIN link_task_runs AS pr ON pr.task_id=p.id "
+                "JOIN link_task_runs AS c ON c.parent_task_id=p.id "
+                "JOIN tasks AS ct ON ct.id=c.task_id "
+                "WHERE s.state='WAITING_CHILDREN' AND p.state='VERIFYING' "
+                "AND pr.status='RUNNING' AND (ct.state='PAUSED' OR c.status='NEEDS_REVIEW')"
+            ).fetchall()
+            for parent in interrupted_parents:
+                task_id = str(parent["id"])
+                db.execute(
+                    "UPDATE tasks SET state='PAUSED',current_step='child_interrupted',"
+                    "updated_at=?,last_error='child_interrupted' WHERE id=? AND state='VERIFYING'",
+                    (now, task_id),
+                )
+                db.execute(
+                    "UPDATE link_task_runs SET status='NEEDS_REVIEW',completed_at=?,"
+                    "last_error='child_interrupted' WHERE task_id=? AND status='RUNNING'",
+                    (now, task_id),
+                )
+                db.execute(
+                    "UPDATE link_task_syntheses SET state='PAUSED',updated_at=?,"
+                    "provisional_result_text='',conversation_user_text='',"
+                    "last_error='child_interrupted' WHERE task_id=? AND state='WAITING_CHILDREN'",
+                    (now, task_id),
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "task.state",
+                    {"from": "VERIFYING", "to": "PAUSED", "step": "child_interrupted"},
+                )
+                self._event(
+                    db,
+                    task_id,
+                    "agent.synthesis.blocked",
+                    {"state": "PAUSED", "reason": "child_interrupted"},
+                )
             expired = db.execute(
                 "SELECT id,task_id FROM operation_approvals "
                 "WHERE status='PENDING' AND expires_at<=?", (now,),

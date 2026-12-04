@@ -676,6 +676,17 @@ def test_safari_youtube_search_requires_exact_safari_allowlist_and_query(monkeyp
     assert schema["properties"]["query"]["maxLength"] == 120
 
 
+def test_research_child_exposes_only_fixed_public_github_reader(monkeypatch):
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "research")
+
+    names = {tool["name"] for tool in mac_desktop_mcp.tool_list()}
+
+    assert names == {"background_research_read_repository"}
+    denied = mac_desktop_mcp.call_tool("desktop_action", {})
+    assert denied["isError"] is True
+    assert "fixed owner-scoped GitHub reader" in denied["content"][0]["text"]
+
+
 def test_safari_youtube_scope_expansion_requires_exact_one_use_approval(tmp_path, monkeypatch):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
     store = SupervisorStore(str(tmp_path / "supervisor.db"))
