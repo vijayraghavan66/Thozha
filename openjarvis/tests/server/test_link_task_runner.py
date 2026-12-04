@@ -375,6 +375,129 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 
 
+@pytest.mark.parametrize("record_source_evidence", [True, False])
+def test_research_parent_waits_for_child_evidence_before_finalizing(
+    tmp_path, monkeypatch, record_source_evidence
+):
+    source_url = "https://github.com/example/project"
+
+    class ResearchAgent(FakeAgent):
+        def __init__(self, store, record_source):
+            super().__init__()
+            self.store = store
+            self.record_source = record_source
+
+        def run(self, text, *, context=None, **kwargs):
+            bound = current_task_context()
+            self.contexts.append(bound)
+            if bound and bound.scope == "read_only_research":
+                self.spawn = AgentSpawnTool().execute(
+                    agent_type="research",
+                    query=f"Review the README for {source_url}",
+                )
+                assert self.spawn.success, self.spawn.content
+                return AgentResult(content="The research child is checking the source.")
+            assert bound and bound.scope == "research_child"
+            if self.record_source:
+                self.store.record_event(
+                    bound.task_id,
+                    "research.repository_read",
+                    {"url": source_url, "readme_sha256": "e" * 64},
+                )
+                return AgentResult(content="The README describes a local native overlay.")
+            return AgentResult(content="The repository reader did not return verified source data.")
+
+    class SynthesisEngine:
+        def __init__(self):
+            self.prompt = ""
+
+        def generate(self, messages, *, tools, disable_tools, **kwargs):
+            assert tools == []
+            assert disable_tools is True
+            self.prompt = messages[-1].content
+            if '"research_evidence_complete":false' in self.prompt:
+                return {"content": "Research was incomplete because source evidence was missing."}
+            return {"content": "The repository README describes a native overlay."}
+
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    owner = "device:" + "a" * 32
+    parent = store.create_link_task(
+        f"Research {source_url} for the native overlay implementation.",
+        capability_scope=["read_only"],
+        idempotency_key="research-child-runner-integration-001",
+        owner_actor=owner,
+    )
+    assert parent["scope"] == "read_only_research"
+    agent = ResearchAgent(store, record_source_evidence)
+    engine = SynthesisEngine()
+    app = FastAPI()
+    app.state.agent = agent
+    app.state.engine = engine
+    app.state.model = "fixture-model"
+    app.state.trace_store = None
+    app.state.bus = None
+    runner = LinkTaskExecutionRunner(
+        app=app,
+        store=store,
+        concurrency=1,
+        min_available_memory_mib=0,
+        poll_interval=0.05,
+        execution_timeout=2,
+    )
+
+    async def _run():
+        await runner.start()
+        try:
+            idle = await runner.wait_idle(timeout=4)
+            assert idle, {
+                "parent": store.get_task(parent["task_id"]),
+                "parent_run": store.link_task_run(parent["task_id"]),
+                "synthesis": store.link_task_synthesis(parent["task_id"]),
+                "children": store.child_link_tasks(parent["task_id"], owner_actor=owner),
+                "events": store.events(parent["task_id"]),
+                "queued": store.queued_link_tasks(10),
+                "ready": store.ready_link_task_syntheses(),
+            }
+        finally:
+            await runner.stop()
+
+    asyncio.run(_run())
+
+    assert agent.spawn is not None
+    child_id = json.loads(agent.spawn.content)["task_id"]
+    assert store.get_task(child_id)["state"] == (
+        "COMPLETED" if record_source_evidence else "FAILED"
+    )
+    expected_parent_state = "COMPLETED" if record_source_evidence else "FAILED"
+    assert store.get_task(parent["task_id"])["state"] == expected_parent_state
+    assert store.link_task_synthesis(parent["task_id"])["state"] == expected_parent_state
+    if record_source_evidence:
+        assert store.link_task_run(parent["task_id"])["result_text"] == (
+            "The repository README describes a native overlay."
+        )
+        assert source_url in engine.prompt
+    else:
+        assert store.link_task_run(parent["task_id"])["result_text"] == (
+            "Research was incomplete because source evidence was missing."
+        )
+        assert '"research_evidence_complete":false' in engine.prompt
+    parent_events = store.events(parent["task_id"])
+    forwarded_evidence = any(
+        event["event_type"] == "research.repository_read"
+        and event["payload"].get("child_task_id") == child_id
+        and event["payload"].get("url") == source_url
+        for event in parent_events
+    )
+    assert forwarded_evidence is record_source_evidence
+    assert not any(
+        event["event_type"] == "link_task.workflow_evidence_missing"
+        for event in parent_events
+    )
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
 def test_research_child_results_can_be_claimed_by_the_owner_bound_research_parent(
     tmp_path, monkeypatch
 ):
@@ -411,6 +534,11 @@ def test_research_child_results_can_be_claimed_by_the_owner_bound_research_paren
         capability_scope=["research_child"], idempotency_key=child_run["idempotency_key"],
     )["status"] == "RUNNING"
     store.finish_link_task(child_id, result_text="README documents a local-first architecture.")
+    store.record_event(
+        child_id,
+        "research.repository_read",
+        {"url": source_url, "readme_sha256": "d" * 64},
+    )
     store.transition(child_id, "VERIFYING")
     store.transition(child_id, "COMPLETED")
     store.transition(parent["task_id"], "VERIFYING")
@@ -424,6 +552,16 @@ def test_research_child_results_can_be_claimed_by_the_owner_bound_research_paren
 
     assert synthesis and synthesis["children"][0]["task_id"] == child_id
     assert synthesis["children"][0]["result_text"] == "README documents a local-first architecture."
+    assert synthesis["children"][0]["sources_read"] == [
+        {"url": source_url, "readme_sha256": "d" * 64}
+    ]
+    assert synthesis["research_evidence_complete"] is True
+    assert any(
+        event["event_type"] == "research.repository_read"
+        and event["payload"].get("child_task_id") == child_id
+        and event["payload"].get("url") == source_url
+        for event in store.events(parent["task_id"])
+    )
     store.close()
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 

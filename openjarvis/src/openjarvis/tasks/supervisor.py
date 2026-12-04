@@ -1386,7 +1386,7 @@ class SupervisorStore:
         """List persisted parent aggregations whose children are all terminal."""
         if not 1 <= limit <= 32:
             raise ValueError("synthesis queue limit is invalid")
-        terminal = ("COMPLETED", "FAILED", "REJECTED", "CANCELLED")
+        terminal = ("COMPLETED", "FAILED", "REJECTED", "CANCELLED", "NEEDS_REVIEW")
         marks = ",".join("?" for _ in terminal)
         now = utc_now()
         with self._lock:
@@ -1411,7 +1411,7 @@ class SupervisorStore:
     def claim_link_task_synthesis(self, task_id: str) -> dict[str, Any] | None:
         """Atomically claim one ready synthesis and return bounded child evidence."""
         now = utc_now()
-        terminal = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
+        terminal = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED", "NEEDS_REVIEW"}
         with self._tx() as db:
             task = db.execute(
                 "SELECT state,recovery_json,capabilities_json FROM tasks WHERE id=?",
@@ -1470,6 +1470,94 @@ class SupervisorStore:
                 for child in children
             ):
                 return None
+            parent_authorization = metadata.get("authorization_scope")
+            parent_research = (
+                parent_authorization.get("repository_research")
+                if isinstance(parent_authorization, dict)
+                else None
+            )
+            parent_projects = (
+                set(parent_research.get("projects", []))
+                if isinstance(parent_research, dict)
+                and isinstance(parent_research.get("projects"), list)
+                else set()
+            )
+            if parent_scope == "read_only_research" and not parent_projects:
+                raise PermissionError("research parent has no persisted repository allowlist")
+            evidence_by_child: dict[str, list[dict[str, str]]] = {}
+            read_projects: set[str] = set()
+            existing_parent_evidence: set[tuple[str, str, str]] = set()
+            existing_rows = db.execute(
+                "SELECT payload_json FROM task_events "
+                "WHERE task_id=? AND event_type='research.repository_read'",
+                (task_id,),
+            ).fetchall()
+            for row in existing_rows:
+                payload = json.loads(row["payload_json"] or "{}")
+                if isinstance(payload, dict):
+                    existing_parent_evidence.add(
+                        (
+                            str(payload.get("url") or ""),
+                            str(payload.get("readme_sha256") or ""),
+                            str(payload.get("child_task_id") or ""),
+                        )
+                    )
+            for child in children:
+                if json.loads(child["scope"]) != ["research_child"]:
+                    continue
+                child_task = db.execute(
+                    "SELECT recovery_json FROM tasks WHERE id=?", (child["task_id"],)
+                ).fetchone()
+                child_metadata = json.loads(child_task["recovery_json"] or "{}") if child_task else {}
+                child_authorization = child_metadata.get("authorization_scope")
+                child_research = (
+                    child_authorization.get("repository_research")
+                    if isinstance(child_authorization, dict)
+                    else None
+                )
+                child_projects = (
+                    set(child_research.get("projects", []))
+                    if isinstance(child_research, dict)
+                    and isinstance(child_research.get("projects"), list)
+                    else set()
+                )
+                if (
+                    not child_projects
+                    or not child_projects.issubset(parent_projects)
+                    or child_metadata.get("parent_task_id") != task_id
+                    or child_metadata.get("owner_actor") != owner
+                ):
+                    raise PermissionError("research child source scope no longer matches its parent")
+                sources: list[dict[str, str]] = []
+                event_rows = db.execute(
+                    "SELECT event_type,payload_json FROM task_events WHERE task_id=? "
+                    "AND event_type='research.repository_read' ORDER BY task_seq",
+                    (child["task_id"],),
+                ).fetchall()
+                for event_row in event_rows:
+                    payload = json.loads(event_row["payload_json"] or "{}")
+                    url = payload.get("url") if isinstance(payload, dict) else None
+                    digest = payload.get("readme_sha256") if isinstance(payload, dict) else None
+                    if (
+                        isinstance(url, str)
+                        and url in child_projects
+                        and url in parent_projects
+                        and isinstance(digest, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    ):
+                        source = {"url": url, "readme_sha256": digest}
+                        sources.append(source)
+                        read_projects.add(url)
+                        event_key = (url, digest, str(child["task_id"]))
+                        if event_key not in existing_parent_evidence:
+                            self._event(
+                                db,
+                                task_id,
+                                "research.repository_read",
+                                {**source, "child_task_id": str(child["task_id"])},
+                            )
+                            existing_parent_evidence.add(event_key)
+                evidence_by_child[str(child["task_id"])] = sources
             attempts = int(synthesis["attempts"]) + 1
             db.execute(
                 "UPDATE link_task_syntheses SET state='RUNNING',attempts=?,updated_at=?,last_error=NULL "
@@ -1494,11 +1582,15 @@ class SupervisorStore:
                 "attempt": attempts,
                 "provisional_result_text": synthesis["provisional_result_text"],
                 "conversation_user_text": synthesis["conversation_user_text"],
+                "research_evidence_complete": (
+                    not parent_projects or parent_projects.issubset(read_projects)
+                ),
                 "children": [
                     {
                         "task_id": child["task_id"],
                         "title": _synthesis_evidence_text(child["title"], limit=160),
                         "state": child["task_state"],
+                        "run_status": child["status"],
                         "result_digest": child["result_digest"]
                         if isinstance(child["result_digest"], str)
                         and re.fullmatch(r"[0-9a-f]{64}", child["result_digest"])
@@ -1508,6 +1600,7 @@ class SupervisorStore:
                         )
                         if child["task_state"] == "COMPLETED"
                         else "",
+                        "sources_read": evidence_by_child.get(str(child["task_id"]), []),
                     }
                     for child in children
                 ],

@@ -554,6 +554,12 @@ def _run_supervised_agent(
                     missing_evidence = _missing_supervisor_tool_evidence(
                         store, task_id, task
                     )
+                owner_actor = str(metadata.get("owner_actor") or "")
+                has_children = bool(
+                    scope_name in {"read_only", "read_only_research"}
+                    and owner_actor
+                    and store.child_link_tasks(task_id, owner_actor=owner_actor)
+                )
                 conversation_user_text = next(
                     (
                         str(message.content)
@@ -563,7 +569,15 @@ def _run_supervised_agent(
                     ),
                     "",
                 )
-                if missing_evidence:
+                deferred = bool(
+                    has_children
+                    and store.begin_link_task_synthesis(
+                        task_id,
+                        provisional_result_text=text,
+                        conversation_user_text=conversation_user_text,
+                    )
+                )
+                if not deferred and missing_evidence:
                     reason = "supervisor_tool_evidence_missing"
                     if any(
                         event.get("event_type") == "authorization.decision"
@@ -589,21 +603,12 @@ def _run_supervised_agent(
                             error=reason,
                             evidence={"missing_requirements": missing_evidence[:16]},
                         )
-                else:
-                    deferred = bool(
-                        scope_name in {"read_only", "read_only_research"}
-                        and store.begin_link_task_synthesis(
-                            task_id,
-                            provisional_result_text=text,
-                            conversation_user_text=conversation_user_text,
-                        )
+                elif not deferred:
+                    store.finish_link_task(
+                        task_id,
+                        result_text=text,
+                        conversation_user_text=conversation_user_text,
                     )
-                    if not deferred:
-                        store.finish_link_task(
-                            task_id,
-                            result_text=text,
-                            conversation_user_text=conversation_user_text,
-                        )
                 task = store.get_task(task_id)
         synthesis = store.link_task_synthesis(task_id) if is_link_task else None
         waiting_for_children = bool(

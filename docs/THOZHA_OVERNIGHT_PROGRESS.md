@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 01:51 IST  
+Updated: 2026-12-05 02:37 IST  
 Branch: `feature/native-mac-computer-control`  
 Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`
 
@@ -13,6 +13,7 @@ This ledger records work on the development branch only. Production Thozha was n
 - Kept synthesis tool-disabled, bounded to persisted owner/task evidence, redacted before prompt construction, and atomically persisted with the final Link conversation result.
 - Updated the capability matrix with the research-child capability and remaining role gaps.
 - The browser task-activity panel is exercised by the full Web E2E workflow and displays the final persisted Supervisor result.
+- A real Codex-backed research parent now waits for and synthesizes its research child. The route previously failed the parent for missing source evidence before the child had a chance to run; the Supervisor now defers that evidence check while owner-bound children exist, forwards only validated child source-read events, and fails the parent honestly if required evidence is still missing.
 
 ## Independent reviews
 
@@ -32,6 +33,8 @@ These were code reviews, not Thozha child-agent executions. Real Codex-backed ch
 - Web TypeScript build/typecheck and ESLint: passed.
 - Web production build: passed (Vite emitted only upstream Zod annotation warnings).
 - Native overlay synthetic Swift package tests: **16 passed**. These cover deterministic ghost interpolation, reduced motion, coordinate mapping, event reduction and click-through/input declaration properties. They do not prove the overlay appears above live macOS applications.
+- Latest backend focused regressions after the live research fix: **265 passed, 1 skipped**. Ruff critical syntax/name checks pass on the changed route, runner, Supervisor and tests.
+- Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
 - `git diff --check`: passed.
 - Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
 - Default-safe backend suite: **9,999 passed, 56 failed, 96 skipped, 72 deselected**. The body completed; stock pytest then spent several minutes in its temp-directory dead-symlink cleanup. A second run used a test-harness-only plugin to skip that cleanup and produce the report.
@@ -45,6 +48,7 @@ These were code reviews, not Thozha child-agent executions. Real Codex-backed ch
 - No Android device or emulator was accessed during this session.
 - Production checkout state was only previously inspected read-only: `main` was divergent and dirty. It remains untouched. No staging deployment, reconciliation, backup rotation or restart was attempted.
 - Existing real Codex child tasks were verified in prior acceptance (`2185dab38ef04e30b08c400992fc7b3c`, `7c2cf614c7834e158eeca07b55b8049a`). The work in this session did not repeat that live run.
+- **Real Codex Supervisor task executed:** parent `61c314a9789a49a39ceb17b0cc02caa7` spawned research child `8764e173e9db4cf1bbc42a9bcb2ec6c6`; both used the existing Codex CLI authentication home directly (no credential copying). The child called the fixed public repository reader, and the Supervisor persisted a `research.repository_read` event on the child and validated copy on the parent. The parent then ran a tool-disabled synthesis pass and completed with a candid README-only limitation. Measured inference spans were ~27.2 s parent, ~30.3 s child, and ~13.3 s synthesis. This used a temporary synthetic device owner and direct isolated Supervisor runner; it did not test real Web login/pairing or Web-submitted Codex execution.
 
 ## Remaining high-priority work
 
@@ -65,3 +69,5 @@ These were code reviews, not Thozha child-agent executions. Real Codex-backed ch
 | 01:51 | Default-safe full backend suite executed; pytest's normal temp cleanup delayed its report, so a second run used a test-harness-only cleanup override. |
 | 02:03 | Baseline failure comparison complete; all 56 current default-safe failures reproduce at the starting commit. |
 | 02:06 | Final focused backend regressions passed 263/1 skipped; Ruff critical syntax checks passed. |
+| 02:10 | Real Codex parent spawned and completed a scoped public-GitHub research child; tool evidence was forwarded and the parent synthesized a result. |
+| 02:34 | Fixed the live-discovered evidence ordering and terminal `NEEDS_REVIEW` child handling. Focused backend regressions passed 265/1 skipped; targeted chat-task Playwright acceptance passed 1/1. |
