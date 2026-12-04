@@ -1967,9 +1967,10 @@ class SupervisorStore:
                           (SELECT COUNT(*) FROM task_events e WHERE e.task_id=r.task_id
                            AND (e.event_type LIKE 'mcp.%' OR e.event_type LIKE 'mac.desktop.%'
                                 OR e.event_type LIKE 'development.%'
-                                OR e.event_type LIKE 'agent.research.tool_activity')) AS tool_activity_count,
+                                OR e.event_type LIKE 'agent.research.tool_activity'
+                                OR e.event_type LIKE 'agent.verification.tool_activity')) AS tool_activity_count,
                           (SELECT payload_json FROM task_events e WHERE e.task_id=r.task_id
-                           AND e.event_type='agent.research.tool_activity'
+                           AND e.event_type IN ('agent.research.tool_activity','agent.verification.tool_activity')
                            ORDER BY e.seq DESC LIMIT 1) AS latest_research_tool_json
                    FROM link_task_runs AS r JOIN tasks AS t ON t.id=r.task_id
                    WHERE r.parent_task_id=? AND r.owner_actor=?
@@ -2012,6 +2013,7 @@ class SupervisorStore:
                 ({
                     "codex_link": "Running the independent Codex task.",
                     "codex_research": "Reading owner-authorized public GitHub sources.",
+                    "codex_verification": "Independently verifying owner-authorized public-source claims.",
                     "approval": "Waiting for owner approval.",
                     "response_verification": "Verifying the child response.",
                     "worker_interrupted": "Paused after the child worker stopped.",
@@ -2036,6 +2038,7 @@ class SupervisorStore:
                 "link_task.completed": "Child result completed.",
                 "link_task.failed": "Child execution failed.",
                 "agent.research.tool_activity": "Read an owner-authorized public repository.",
+                "agent.verification.tool_activity": "Re-read an owner-authorized source for verification.",
                 "task.state": "Child task state updated.",
                 "task.model_process_cleanup_pending": "Child process cleanup is pending.",
                 "task.model_process_cleanup_confirmed": "Child process cleanup completed.",
@@ -2404,6 +2407,33 @@ class SupervisorStore:
                 if confirmed
                 else "task.model_process_cleanup_pending",
                 {"error_type": safe_error},
+            )
+
+    def queue_model_process_cleanup(self, task_id: str, *, error_type: str) -> None:
+        """Persist cleanup for a timed-out model call whose cancellation was not confirmed."""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", error_type):
+            raise ValueError("invalid model cleanup error type")
+        now = utc_now()
+        with self._tx() as db:
+            task = db.execute(
+                "SELECT recovery_json FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if task is None:
+                raise KeyError(task_id)
+            metadata = json.loads(task["recovery_json"] or "{}")
+            if metadata.get("source") != "jarvis_link":
+                raise PermissionError("model cleanup requires a persisted Link task")
+            db.execute(
+                "INSERT INTO task_process_cleanup(task_id,state,attempts,last_error,updated_at) "
+                "VALUES(?,'PENDING',0,?,?) ON CONFLICT(task_id) DO UPDATE SET "
+                "state='PENDING',last_error=excluded.last_error,updated_at=excluded.updated_at",
+                (task_id, error_type, now),
+            )
+            self._event(
+                db,
+                task_id,
+                "task.model_process_cleanup_pending",
+                {"reason": error_type},
             )
 
     def pending_model_process_cleanup_tasks(self, limit: int = 100) -> list[str]:

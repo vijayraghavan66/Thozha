@@ -814,12 +814,16 @@ def test_child_read_only_scope_disables_all_codex_tool_servers(tmp_path, monkeyp
 
 
 def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monkeypatch):
-    from openjarvis.engine.codex_sdk import _config_overrides
+    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
     from openjarvis.tasks import supervisor
+    from openjarvis.tasks.task_workspace import TaskWorkspace
 
     store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.apple.Safari")
+    scoped_dir = tmp_path / "research-child-workspace"
+    scoped_dir.mkdir(mode=0o700)
+    monkeypatch.setattr(TaskWorkspace, "ensure_agent_analysis_dir", lambda self: scoped_dir)
     with supervisor.bind_task(
         "f" * 32,
         source="jarvis_link",
@@ -827,6 +831,8 @@ def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monke
         allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["research_child"],
     ):
         overrides = set(_config_overrides("research"))
+        cwd = _working_directory_for_current_task()
+    assert cwd == str(scoped_dir)
     assert 'mcp_servers.jarvis_mac.enabled=true' in overrides
     assert 'mcp_servers.jarvis_dev.enabled=false' in overrides
     assert 'mcp_servers.jarvis_supervisor.enabled=false' in overrides
@@ -840,11 +846,15 @@ def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monke
 
 
 def test_verification_child_codex_profile_is_read_only_and_repository_scoped(tmp_path, monkeypatch):
-    from openjarvis.engine.codex_sdk import _config_overrides
+    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
     from openjarvis.tasks import supervisor
+    from openjarvis.tasks.task_workspace import TaskWorkspace
 
     store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    scoped_dir = tmp_path / "verification-child-workspace"
+    scoped_dir.mkdir(mode=0o700)
+    monkeypatch.setattr(TaskWorkspace, "ensure_agent_analysis_dir", lambda self: scoped_dir)
     with supervisor.bind_task(
         "c" * 32,
         source="jarvis_link",
@@ -852,6 +862,8 @@ def test_verification_child_codex_profile_is_read_only_and_repository_scoped(tmp
         allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["verification_child"],
     ):
         overrides = set(_config_overrides("verification"))
+        cwd = _working_directory_for_current_task()
+    assert cwd == str(scoped_dir)
     assert 'mcp_servers.jarvis_mac.enabled=true' in overrides
     assert 'mcp_servers.jarvis_mac.env.JARVIS_DESKTOP_MODE="verification"' in overrides
     assert 'mcp_servers.jarvis_mac.env.JARVIS_SUPERVISOR_TASK_SCOPE="verification_child"' in overrides
@@ -859,6 +871,77 @@ def test_verification_child_codex_profile_is_read_only_and_repository_scoped(tmp
     assert 'mcp_servers.jarvis_supervisor.enabled=false' in overrides
     assert "features.shell_tool=false" in overrides
     assert "features.unified_exec=false" in overrides
+    store.close()
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
+
+
+def test_verification_child_mcp_dispatch_checks_exact_owner_source(tmp_path, monkeypatch):
+    from openjarvis.tasks import supervisor
+    from openjarvis.tools.agent_tools import AgentSpawnTool
+
+    source_url = "https://github.com/example/project"
+    store = supervisor.SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    monkeypatch.setattr(supervisor, "_STORE_INSTANCE", store)
+    parent = store.create_link_task(
+        f"Research {source_url} for README claims.",
+        capability_scope=["read_only"],
+        idempotency_key="verification-mcp-parent-0001",
+        owner_actor="device:" + "a" * 32,
+    )
+    store.start_link_task(
+        parent["task_id"], objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"],
+        capability_scope=["read_only_research"], idempotency_key=parent["idempotency_key"],
+    )
+    with supervisor.bind_task(
+        parent["task_id"], source="jarvis_link", scope="read_only_research",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["read_only_research"],
+    ):
+        queued = AgentSpawnTool().execute(
+            agent_type="verification", query=f"Verify one claim from {source_url}"
+        )
+    assert queued.success
+    child_id = json.loads(queued.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id, objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["verification_child"], idempotency_key=child_run["idempotency_key"],
+    )
+    monkeypatch.setattr(supervisor, "get_supervisor_store", lambda: store)
+    dispatched = []
+    monkeypatch.setattr(
+        codex_sdk,
+        "_call_local_mcp",
+        lambda tool, arguments, mode, **kwargs: dispatched.append(
+            (tool, arguments, mode, kwargs)
+        ) or {"isError": False, "content": [{"type": "text", "text": "README evidence"}]},
+    )
+    with supervisor.bind_task(
+        child_id, source="jarvis_link", scope="verification_child",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["verification_child"],
+    ):
+        handler = codex_sdk._approval_handler("verification")
+        allowed = handler(
+            "mcpServer/tool/call",
+            {"server": "jarvis_mac", "tool": "background_research_read_repository", "arguments": {"url": source_url}},
+        )
+        denied = handler(
+            "mcpServer/tool/call",
+            {"server": "jarvis_mac", "tool": "background_research_read_repository", "arguments": {"url": "https://github.com/unrelated/other"}},
+        )
+
+    assert allowed["content"][0]["text"] == "README evidence"
+    assert denied["isError"] is True
+    assert len(dispatched) == 1
+    assert dispatched[0][0:3] == (
+        "background_research_read_repository", {"url": source_url}, "verification"
+    )
+    assert dispatched[0][3]["supervisor_task_scope"] == "verification_child"
+    assert any(
+        event["event_type"] == "agent.verification.tool_activity"
+        for event in store.events(child_id)
+    )
     store.close()
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)
 

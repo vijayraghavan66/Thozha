@@ -284,6 +284,7 @@ class TestCapabilityPolicy:
 
 def test_research_parent_cannot_use_generic_network_tools(tmp_path, monkeypatch):
     from openjarvis.tasks import supervisor
+    from openjarvis.tools.agent_tools import AgentSpawnTool
 
     class GenericNetworkTool(BaseTool):
         calls = 0
@@ -330,6 +331,38 @@ def test_research_parent_cannot_use_generic_network_tools(tmp_path, monkeypatch)
         )
     assert not result.success
     assert "fixed owner-scoped public repository MCP reader" in result.content
+    assert tool.calls == 0
+    with supervisor.bind_task(
+        task["task_id"],
+        source="jarvis_link",
+        scope=task["scope"],
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES[task["scope"]],
+    ):
+        queued = AgentSpawnTool().execute(
+            agent_type="verification",
+            query="Independently verify the repository README at https://github.com/example/project",
+        )
+    assert queued.success
+    child_id = json.loads(queued.content)["task_id"]
+    child_run = store.link_task_run(child_id)
+    store.start_link_task(
+        child_id,
+        objective_digest=child_run["objective_digest"],
+        objective_text_digest=child_run["objective_digest"],
+        capability_scope=["verification_child"],
+        idempotency_key=child_run["idempotency_key"],
+    )
+    with supervisor.bind_task(
+        child_id,
+        source="jarvis_link",
+        scope="verification_child",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["verification_child"],
+    ):
+        verifier_result = ToolExecutor([tool], supervisor_store=store).execute(
+            ToolCall(id="verifier-generic-fetch", name="generic_network_fetch", arguments="{}")
+        )
+    assert not verifier_result.success
+    assert "fixed owner-scoped public repository MCP reader" in verifier_result.content
     assert tool.calls == 0
     store.close()
     monkeypatch.setattr(supervisor, "_STORE_INSTANCE", None)

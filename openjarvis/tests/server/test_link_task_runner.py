@@ -963,6 +963,7 @@ def test_unconfirmed_synthesis_cancellation_fails_task_and_retains_worker_slot(
                 await asyncio.sleep(0.01)
             assert store.get_task(parent["task_id"])["state"] == "FAILED"
             assert store.link_task_synthesis(parent["task_id"])["state"] == "FAILED"
+            assert parent["task_id"] in store.pending_model_process_cleanup_tasks()
             assert parent["task_id"] in runner._active
             assert not await runner.wait_idle(timeout=0.1)
             event = next(
@@ -972,6 +973,7 @@ def test_unconfirmed_synthesis_cancellation_fails_task_and_retains_worker_slot(
             assert event["payload"] == {
                 "cancellation_confirmed": False,
                 "cancellation_error_type": None,
+                "cleanup_pending_persisted": True,
                 "worker_slot_retained": True,
             }
             release_model.set()

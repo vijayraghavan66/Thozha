@@ -834,7 +834,11 @@ def _working_directory_for_current_task() -> str:
         if not root.is_dir():
             raise EngineConnectionError("The bounded development workspace is unavailable.")
         return str(root)
-    if context is not None and context.source == "jarvis_link" and context.scope == "child_read_only":
+    if (
+        context is not None
+        and context.source == "jarvis_link"
+        and context.scope in {"child_read_only", "research_child", "verification_child"}
+    ):
         from openjarvis.tasks.task_workspace import TaskWorkspace
 
         return str(TaskWorkspace(context.task_id).ensure_agent_analysis_dir())
@@ -1241,10 +1245,15 @@ def _approval_handler(mode: str):
             if (
                 context is not None
                 and context.source == "jarvis_link"
-                and context.scope == "research_child"
+                and context.scope in {"research_child", "verification_child"}
             ):
                 if tool != "background_research_read_repository":
-                    return refusal("Research child scope allows only its fixed GitHub repository reader.")
+                    return refusal("Public-source child scope allows only its fixed GitHub repository reader.")
+                role_mode = (
+                    "verification"
+                    if context.scope == "verification_child"
+                    else "research"
+                )
                 try:
                     from openjarvis.tasks.supervisor import get_supervisor_store
 
@@ -1262,7 +1271,7 @@ def _approval_handler(mode: str):
                     result = _call_local_mcp(
                         tool,
                         arguments,
-                        "research",
+                        role_mode,
                         supervisor_task_id=context.task_id,
                         supervisor_task_source=context.source,
                         supervisor_task_scope=context.scope,
@@ -1270,7 +1279,9 @@ def _approval_handler(mode: str):
                     )
                     store.record_event(
                         context.task_id,
-                        "agent.research.tool_activity",
+                        "agent.verification.tool_activity"
+                        if role_mode == "verification"
+                        else "agent.research.tool_activity",
                         {
                             "operation": tool,
                             "target": target,
@@ -1476,6 +1487,18 @@ def _approval_handler(mode: str):
         if server == "jarvis_dev":
             context = task_context()
             return {"decision": "accept" if tool in _DEVELOPMENT_MCP_TOOLS and _development_task_context_is_valid(context) else "decline"}
+        if server == "jarvis_mac" and mode in {"research", "verification"}:
+            context = task_context()
+            expected_scope = (
+                "verification_child" if mode == "verification" else "research_child"
+            )
+            allowed = (
+                tool == "background_research_read_repository"
+                and context is not None
+                and context.source == "jarvis_link"
+                and context.scope == expected_scope
+            )
+            return {"decision": "accept" if allowed else "decline"}
         if server == "jarvis_mac" and mode in {"basic", "mac_read", "read", "control"} and tool in read_only_tools | control_tools:
             if mode == "basic" and tool != "get_disk_usage":
                 return {"decision": "decline"}

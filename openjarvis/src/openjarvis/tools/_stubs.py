@@ -300,7 +300,7 @@ class ToolExecutor:
         except Exception:
             return "Link task tool requirements could not be verified."
         if (
-            context.scope in {"read_only_research", "research_child"}
+            context.scope in {"read_only_research", "research_child", "verification_child"}
             and "network:fetch" in required
         ):
             return (

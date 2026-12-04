@@ -553,6 +553,20 @@ class LinkTaskExecutionRunner:
                 stopped, _ = await asyncio.wait({execution}, timeout=5.0)
                 if not stopped:
                     reason = "synthesis_timeout_unconfirmed"
+                    cleanup_pending_persisted = False
+                    try:
+                        await asyncio.to_thread(
+                            self.store.queue_model_process_cleanup,
+                            task_id,
+                            error_type=reason,
+                        )
+                        cleanup_pending_persisted = True
+                    except Exception:
+                        logger.exception(
+                            "Could not persist synthesis process cleanup task=%s",
+                            task_id[:8],
+                        )
+                    self._cleanup_wake.set()
                     current = await asyncio.to_thread(self.store.get_task, task_id)
                     if current and current.get("state") == "RUNNING":
                         try:
@@ -581,6 +595,7 @@ class LinkTaskExecutionRunner:
                         {
                             "cancellation_confirmed": cancellation.get("confirmed") is True,
                             "cancellation_error_type": cancellation_error_type,
+                            "cleanup_pending_persisted": cleanup_pending_persisted,
                             "worker_slot_retained": True,
                         },
                     )
