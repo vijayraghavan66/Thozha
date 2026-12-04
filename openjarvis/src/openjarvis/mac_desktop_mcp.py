@@ -255,6 +255,72 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     return None
 
 
+def _desktop_action_state_preflight_error(
+    args: dict[str, Any], nodes: list[dict[str, Any]]
+) -> str | None:
+    """Reject a click request when its before/after state selectors are misbound.
+
+    This is deliberately a pure check over one fresh Accessibility snapshot so
+    the approval card is not created for a mismatched or already-satisfied
+    postcondition. It never uses model-provided coordinates or text as UI state.
+    """
+    def matches(node: dict[str, Any], selector: dict[str, Any]) -> bool:
+        observed = node.get(selector.get("field"))
+        return isinstance(observed, str) and observed.casefold() == str(
+            selector.get("value", "")
+        ).casefold()
+
+    def accessible_text(node: dict[str, Any]) -> str:
+        return " ".join(
+            value
+            for value in (node.get("value"), node.get("label"), node.get("title"))
+            if isinstance(value, str)
+        ).casefold()
+
+    selector = args.get("selector", {})
+    target_matches = [node for node in nodes if matches(node, selector)]
+    if len(target_matches) != 1:
+        return "The action target is not unique in the fresh Accessibility state; no approval or action was issued."
+
+    precondition = args.get("precondition", {})
+    precondition_selector = precondition.get("selector", {})
+    before_matches = [node for node in nodes if matches(node, precondition_selector)]
+    if precondition.get("exists") is False:
+        if before_matches:
+            return "The required before-state is not satisfied in the fresh Accessibility state; no approval or action was issued."
+    elif len(before_matches) != 1:
+        return "The before-state selector is not unique in the fresh Accessibility state; no approval or action was issued."
+    elif isinstance(precondition.get("valueContains"), str) and precondition["valueContains"].casefold() not in accessible_text(before_matches[0]):
+        return "The required before-state value is not present on its selected Accessibility control; no approval or action was issued."
+
+    expected = args.get("expected", {})
+    expected_selector = expected.get("selector", {})
+    expected_matches = [node for node in nodes if matches(node, expected_selector)]
+    if expected.get("exists") is False and not expected_matches:
+        return "The requested after-state is already satisfied before the action; no approval or action was issued."
+    expected_value = expected.get("valueContains")
+    if isinstance(expected_value, str):
+        expected_value = expected_value.casefold()
+        value_matches = [node for node in nodes if expected_value in accessible_text(node)]
+        selected_value_matches = [
+            node for node in expected_matches if expected_value in accessible_text(node)
+        ]
+        if selected_value_matches:
+            return "The requested after-state is already satisfied before the action; no approval or action was issued."
+        if value_matches and not expected_matches:
+            return "The expected state value is currently exposed by another Accessibility control; update expected.selector to that state indicator before requesting approval."
+        if value_matches and expected_matches and not selected_value_matches:
+            return "The expected state value belongs to a different Accessibility control than expected.selector; correct the state selector before requesting approval. No approval or action was issued."
+        if (
+            args.get("action") == "click"
+            and not isinstance(precondition.get("valueContains"), str)
+            and expected_selector == selector
+            and precondition_selector == selector
+        ):
+            return "A value-changing click needs an explicit before value on the same state control or a separate state-indicator selector; no approval or action was issued."
+    return None
+
+
 def _safari_youtube_search_validation_error(args: dict[str, Any]) -> str | None:
     if set(args) != {"app", "query"}:
         return "Safari YouTube search accepts only the exact Safari app and query."
@@ -309,6 +375,16 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
             return ""
         return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:limit]
 
+    def visible_state_value(value: Any, *, redact: bool = False) -> str:
+        text = visible(value, 120)
+        if redact or re.search(
+            r"password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment|credit card",
+            text,
+            re.I,
+        ):
+            return "[sensitive value omitted]"
+        return repr(text)
+
     action = str(args.get("action") or "")
     app = visible(args.get("app"), 255)
     if action == "launch":
@@ -339,13 +415,19 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
     precondition_selector = precondition.get("selector") if isinstance(precondition.get("selector"), dict) else {}
     precondition_name = f"{visible(precondition_selector.get('field'), 24)} {visible(precondition_selector.get('value'))}"
     if isinstance(precondition.get("valueContains"), str):
-        before = f"Proceed only if {precondition_name} contains {visible(precondition['valueContains'])}"
+        before = (
+            f"Proceed only if {precondition_name} contains "
+            f"{visible_state_value(precondition['valueContains'], redact=action == 'type_text')}"
+        )
     else:
         before = f"Proceed only if {precondition_name} is accessible"
     if expected.get("exists") is False:
         verification = f"Verify {expected_name} is absent afterward"
     elif isinstance(expected.get("valueContains"), str):
-        verification = f"Verify {expected_name} contains the approved expected value"
+        verification = (
+            f"Verify {expected_name} contains "
+            f"{visible_state_value(expected['valueContains'], redact=action == 'type_text')} afterward"
+        )
     else:
         verification = f"Verify {expected_name} is accessible afterward"
     if args.get("interactionMode") == "non_interrupting":
@@ -491,6 +573,59 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
             message = "macOS Screen Recording permission is required for this operation. Grant it in System Settings → Privacy & Security → Screen Recording, then restart the Thozha host."
         raise RuntimeError(f"{code}: {message}")
     return response["result"]
+
+
+def _desktop_action_preflight_error(args: dict[str, Any]) -> str | None:
+    """Revalidate action and state selectors against fresh, scoped AX data."""
+    if args.get("action") not in {"click", "type_text", "press_key"}:
+        return None
+    app = args.get("app")
+    if not isinstance(app, str):
+        return "A native action preflight requires an exact target app."
+    read_args = {"app": app}
+    if isinstance(args.get("pid"), int):
+        read_args["pid"] = args["pid"]
+    if isinstance(args.get("windowTitle"), str):
+        read_args["windowTitle"] = args["windowTitle"]
+    decision = _authorization_decision("desktop_observe", read_args, stage="preflight")
+    if decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
+        # A write/interaction approval must not silently authorize reading an
+        # app that is outside the task's already-granted observation scope.
+        return None
+    if not _SUPERVISOR_AUTO_AUTHORIZED:
+        return "The read-only Accessibility preflight is missing the bound Supervisor task context."
+    try:
+        state = _run_opencomputer("observe", read_args)
+    except Exception as exc:
+        code = str(exc).split(":", 1)[0]
+        _record_desktop_event(
+            "preflight_failed",
+            tool="desktop_action",
+            app=app,
+            success=False,
+            error_code=code,
+            details={"action": args.get("action"), "preflight": "accessibility_observe"},
+        )
+        return f"The exact target window could not be revalidated ({code}); no approval or action was issued."
+    nodes = state.get("nodes") if isinstance(state, dict) else None
+    if not isinstance(nodes, list) or not all(isinstance(node, dict) for node in nodes):
+        return "The exact target window returned no structured Accessibility state; no approval or action was issued."
+    error = _desktop_action_state_preflight_error(args, nodes)
+    _record_desktop_event(
+        "preflight_failed" if error else "preflight_completed",
+        tool="desktop_action",
+        app=app,
+        success=not bool(error),
+        error_code="STATE_SELECTOR_MISMATCH" if error else "",
+        details={
+            "action": args.get("action"),
+            "target_selector_field": (args.get("selector") or {}).get("field", ""),
+            "precondition_selector_field": (args.get("precondition") or {}).get("selector", {}).get("field", ""),
+            "expected_selector_field": (args.get("expected") or {}).get("selector", {}).get("field", ""),
+            "state_node_count": min(len(nodes), 2000),
+        },
+    )
+    return error
 
 
 def _computer_use_observation_file(observation_id: str) -> Path:
@@ -1441,9 +1576,9 @@ def tool_list():
                 "interactionMode": {"type": "string", "enum": ["foreground", "non_interrupting"]},
                 "restartExisting": {"type": "boolean"},
                 "url": {"type": "string", "maxLength": 2048, "description": "Optional HTTPS URL; accepted only for a foreground launch of the explicitly allowlisted Safari app."},
-                "selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
-                "precondition": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
-                "expected": {"type": "object", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
+                "selector": {"type": "object", "description": "The control to operate on (for a counter, this is the Increment button).", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False},
+                "precondition": {"type": "object", "description": "The fresh state that must be true before acting. Bind this to the state indicator, which may differ from selector (for a counter, counter-value contains Counter: 0).", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
+                "expected": {"type": "object", "description": "The state to verify after acting. Use the state indicator and its new value (for a counter, counter-value contains Counter: 1), not the action button's selector.", "properties": {"selector": {"type": "object", "properties": {"field": {"type": "string", "enum": ["role", "label", "identifier"]}, "value": {"type": "string", "maxLength": 200}}, "required": ["field", "value"], "additionalProperties": False}, "exists": {"type": "boolean"}, "valueContains": {"type": "string", "maxLength": 200}}, "required": ["selector"], "additionalProperties": False},
                 "text": {"type": "string", "maxLength": 1000},
                 "key": {"type": "string", "enum": ["Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right", "PageDown", "PageUp", "Home", "End", "F12", "cmd+alt+i", "cmd+l", "cmd+f"]},
                 "context": {"type": "string", "maxLength": 100},
@@ -2418,6 +2553,7 @@ def call_tool(name,args):
         validation_error = _desktop_action_validation_error(args)
         if validation_error:
             return text_result(validation_error, True)
+        approval_required = False
         if _SUPERVISOR_APPROVAL_CONSUMED:
             if not _authorize_consumed_supervisor_operation(name, args):
                 return text_result("The consumed Supervisor approval did not match this exact desktop operation; nothing was dispatched.", True)
@@ -2429,9 +2565,14 @@ def call_tool(name,args):
                 if not _SUPERVISOR_AUTO_AUTHORIZED:
                     return text_result("Automatic desktop action is missing the Supervisor task authorization context.", True)
             elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
-                return _request_supervisor_approval(name, args)
+                approval_required = True
             else:
                 return text_result(f"Desktop action denied by policy: {decision.reason}", True)
+        preflight_error = _desktop_action_preflight_error(args)
+        if preflight_error:
+            return text_result(preflight_error, True)
+        if approval_required:
+            return _request_supervisor_approval(name, args)
         app = args.get("app")
         action = args.get("action")
         interaction_mode = args.get("interactionMode", "foreground")

@@ -75,6 +75,189 @@ def test_desktop_actions_require_exact_target_and_postcondition(monkeypatch):
     assert mac_desktop_mcp._desktop_action_validation_error({**base, "action": "shell"})
 
 
+def test_desktop_action_preflight_binds_expected_values_to_observed_state_controls():
+    nodes = [
+        {
+            "id": 1,
+            "role": "AXButton",
+            "label": "Increment counter",
+            "identifier": "increment",
+            "value": "",
+        },
+        {
+            "id": 2,
+            "role": "AXStaticText",
+            "label": "Counter: 0",
+            "identifier": "counter-value",
+            "value": "Counter: 0",
+        },
+    ]
+    malformed = {
+        "action": "click",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "increment"},
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "increment"},
+            "valueContains": "Counter: 0",
+        },
+    }
+    error = mac_desktop_mcp._desktop_action_state_preflight_error(malformed, nodes)
+    assert error is not None
+    assert "different Accessibility control" in error
+    assert "no approval or action" in error.lower()
+
+    same_control_after_state = {
+        **malformed,
+        "expected": {
+            "selector": {"field": "identifier", "value": "increment"},
+            "valueContains": "Counter: 1",
+        },
+    }
+    transition_error = mac_desktop_mcp._desktop_action_state_preflight_error(
+        same_control_after_state, nodes
+    )
+    assert transition_error is not None
+    assert "explicit before value" in transition_error
+
+    correctly_bound = {
+        **malformed,
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 1",
+        },
+    }
+    assert mac_desktop_mcp._desktop_action_state_preflight_error(
+        correctly_bound, nodes
+    ) is None
+
+
+def test_desktop_action_preflight_refuses_an_already_satisfied_after_state():
+    args = {
+        "action": "click",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 1",
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 1",
+        },
+    }
+    nodes = [
+        {"role": "AXButton", "label": "Increment counter", "identifier": "increment"},
+        {
+            "role": "AXStaticText",
+            "label": "Counter: 1",
+            "identifier": "counter-value",
+            "value": "Counter: 1",
+        },
+    ]
+
+    error = mac_desktop_mcp._desktop_action_state_preflight_error(args, nodes)
+
+    assert error is not None
+    assert "already satisfied before the action" in error
+
+
+def test_desktop_action_approval_reason_renders_exact_safe_state_transition():
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 0",
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "counter-value"},
+            "valueContains": "Counter: 1",
+        },
+    }
+
+    reason = mac_desktop_mcp._desktop_action_approval_reason(args)
+
+    assert "counter-value contains 'Counter: 0'" in reason
+    assert "counter-value contains 'Counter: 1' afterward" in reason
+
+
+def test_desktop_action_preflight_prevents_misbound_approval_request(
+    monkeypatch,
+):
+    from openjarvis.security.authorization_policy import PolicyDecision
+
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_AUTO_AUTHORIZED", True)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    decisions = []
+
+    def decide(name, arguments, *, stage):
+        decisions.append((name, stage))
+        if name == "desktop_action":
+            return PolicyDecision("APPROVAL_REQUIRED", "exact click needs approval")
+        return PolicyDecision("ALLOWED_AUTOMATICALLY", "app is in task scope")
+
+    monkeypatch.setattr(mac_desktop_mcp, "_authorization_decision", decide)
+    monkeypatch.setattr(mac_desktop_mcp, "_record_desktop_event", lambda *a, **k: True)
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: {
+            "nodes": [
+                {
+                    "role": "AXButton",
+                    "label": "Increment counter",
+                    "identifier": "increment",
+                },
+                {
+                    "role": "AXStaticText",
+                    "label": "Counter: 0",
+                    "identifier": "counter-value",
+                    "value": "Counter: 0",
+                },
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_request_supervisor_approval",
+        lambda *_args, **_kwargs: pytest.fail("approval must not be requested"),
+    )
+    malformed = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "Thozha Native Control Fixture",
+        "selector": {"field": "identifier", "value": "increment"},
+        "precondition": {
+            "selector": {"field": "identifier", "value": "increment"},
+        },
+        "expected": {
+            "selector": {"field": "identifier", "value": "increment"},
+            "valueContains": "Counter: 0",
+        },
+    }
+
+    result = mac_desktop_mcp.call_tool("desktop_action", malformed)
+
+    assert result["isError"] is True
+    assert "different Accessibility control" in result["content"][0]["text"]
+    assert decisions == [
+        ("desktop_action", "enforcement"),
+        ("desktop_observe", "preflight"),
+    ]
+
+
 def test_non_interrupting_mode_allows_only_bounded_accessibility_click(monkeypatch, tmp_path):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APPS", "com.thozha.fixture")
@@ -784,7 +967,7 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
     assert approval["operation"] == "mcp:jarvis_mac:desktop_action"
     assert approval["target"] == "com.thozha.fixture"
     assert "Click identifier increment" in approval["reason"]
-    assert "contains Counter: 0" in approval["reason"]
+    assert "contains 'Counter: 0'" in approval["reason"]
     assert "Counter: 1" in approval["reason"]
     assert approval["safe_args"] == args
     assert any(
@@ -819,4 +1002,5 @@ def test_type_text_approval_summary_hides_the_entered_contents(monkeypatch):
     summary = mac_desktop_mcp._desktop_action_approval_reason(args)
     assert f"Type {len('private sample text')} characters" in summary
     assert "private sample text" not in summary
+    assert "[sensitive value omitted]" in summary
     assert "sample-input" in summary
