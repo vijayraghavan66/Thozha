@@ -271,11 +271,8 @@ def _desktop_action_state_preflight_error(
         ).casefold()
 
     def accessible_text(node: dict[str, Any]) -> str:
-        return " ".join(
-            value
-            for value in (node.get("value"), node.get("label"), node.get("title"))
-            if isinstance(value, str)
-        ).casefold()
+        value = node.get("value")
+        return value.casefold() if isinstance(value, str) else ""
 
     selector = args.get("selector", {})
     target_matches = [node for node in nodes if matches(node, selector)]
@@ -301,7 +298,11 @@ def _desktop_action_state_preflight_error(
     expected_value = expected.get("valueContains")
     if isinstance(expected_value, str):
         expected_value = expected_value.casefold()
-        value_matches = [node for node in nodes if expected_value in accessible_text(node)]
+        value_matches = [
+            node
+            for node in nodes
+            if accessible_text(node).strip() == expected_value.strip()
+        ]
         selected_value_matches = [
             node for node in expected_matches if expected_value in accessible_text(node)
         ]
@@ -377,10 +378,18 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
 
     def visible_state_value(value: Any, *, redact: bool = False) -> str:
         text = visible(value, 120)
-        if redact or re.search(
-            r"password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|upi|payment|credit card",
+        sensitive_label = re.search(
+            r"password|passcode|secret|token|one[- ]time|\bOTP\b|api[_ -]?key|"
+            r"upi|payment|credit card|\baccount\b|\bemail\b|\bphone\b|"
+            r"\baddress\b|\bSSN\b|social security|tax id|birth date|\bDOB\b",
             text,
             re.I,
+        )
+        if (
+            redact
+            or sensitive_label
+            or re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text, re.I)
+            or re.search(r"(?<!\d)\d{7,}(?!\d)", text)
         ):
             return "[sensitive value omitted]"
         return repr(text)
@@ -591,7 +600,7 @@ def _desktop_action_preflight_error(args: dict[str, Any]) -> str | None:
     if decision.outcome not in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
         # A write/interaction approval must not silently authorize reading an
         # app that is outside the task's already-granted observation scope.
-        return None
+        return "The task does not authorize read-only observation of this app; add the exact app to the task scope before requesting an action approval. No approval or action was issued."
     if not _SUPERVISOR_AUTO_AUTHORIZED:
         return "The read-only Accessibility preflight is missing the bound Supervisor task context."
     try:

@@ -258,6 +258,52 @@ def test_desktop_action_preflight_prevents_misbound_approval_request(
     ]
 
 
+def test_desktop_action_does_not_use_action_approval_to_expand_observation_scope(
+    monkeypatch,
+):
+    from openjarvis.security.authorization_policy import PolicyDecision
+
+    monkeypatch.setattr(mac_desktop_mcp.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_desktop_mcp, "MODE", "control")
+    monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_TASK_ID", "a" * 32)
+    monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_authorization_decision",
+        lambda *_args, **_kwargs: PolicyDecision(
+            "APPROVAL_REQUIRED", "read-only observation is outside task scope"
+        ),
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_run_opencomputer",
+        lambda *_args, **_kwargs: pytest.fail(
+            "out-of-scope UI must not be observed before owner authorization"
+        ),
+    )
+    monkeypatch.setattr(
+        mac_desktop_mcp,
+        "_request_supervisor_approval",
+        lambda *_args, **_kwargs: pytest.fail(
+            "an action approval must not silently expand observation scope"
+        ),
+    )
+    args = {
+        "app": "com.thozha.fixture",
+        "action": "click",
+        "interactionMode": "foreground",
+        "windowTitle": "Fixture",
+        "selector": {"field": "identifier", "value": "submit"},
+        "precondition": {"selector": {"field": "identifier", "value": "state"}},
+        "expected": {"selector": {"field": "identifier", "value": "state"}},
+    }
+
+    result = mac_desktop_mcp.call_tool("desktop_action", args)
+
+    assert result["isError"] is True
+    assert "does not authorize read-only observation" in result["content"][0]["text"]
+
+
 def test_non_interrupting_mode_allows_only_bounded_accessibility_click(monkeypatch, tmp_path):
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     monkeypatch.setenv("THOZHA_MAC_BACKGROUND_AX_APPS", "com.thozha.fixture")
@@ -829,6 +875,7 @@ def test_desktop_action_requires_persisted_audit_start_before_native_dispatch(
             "native dispatch must not happen without a durable audit start"
         ),
     )
+    monkeypatch.setattr(mac_desktop_mcp, "_desktop_action_preflight_error", lambda _args: None)
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     args = {
         "app": "com.thozha.fixture",
@@ -867,6 +914,7 @@ def test_verified_desktop_action_returns_success_without_reclaiming_approval(mon
         return authorization_calls == 1
 
     monkeypatch.setattr(mac_desktop_mcp, "_authorize_consumed_supervisor_operation", authorize)
+    monkeypatch.setattr(mac_desktop_mcp, "_desktop_action_preflight_error", lambda _args: None)
     monkeypatch.setattr(
         mac_desktop_mcp,
         "_record_desktop_event",
@@ -935,6 +983,7 @@ def test_desktop_action_creates_exact_pending_supervisor_approval_without_dispat
     monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SOURCE", "jarvis_link")
     monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_SCOPE", "assistant")
     monkeypatch.setattr(mac_desktop_mcp, "_SUPERVISOR_APPROVAL_CONSUMED", False)
+    monkeypatch.setattr(mac_desktop_mcp, "_desktop_action_preflight_error", lambda _args: None)
     monkeypatch.setenv("JARVIS_SUPERVISOR_DB", str(db_path))
     monkeypatch.setenv("THOZHA_MAC_CONTROL_ALLOWED_APPS", "com.thozha.fixture")
     monkeypatch.setattr(
