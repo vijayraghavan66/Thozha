@@ -42,7 +42,8 @@ def test_supervisor_delegation_is_dynamic_and_discloses_current_child_limits():
     instructions = codex_sdk._INSTRUCTIONS
     assert "decide dynamically whether an owner-authorized task benefits from delegation" in instructions
     assert "Keep simple or self-contained work direct" in instructions
-    assert "queue at most three `link` children" in instructions
+    assert "Queue at most three `link` children" in instructions
+    assert "no filesystem, browser, app, shell, write" in instructions
     assert "do not wait for child completion" not in instructions
     assert "waits for terminal child states" in instructions
     assert "tool-disabled synthesis pass" in instructions
@@ -775,26 +776,36 @@ def test_link_capability_sets_keep_mac_diagnostics_separate_from_read_only():
     assert LINK_SCOPE_CAPABILITIES["read_only_research"] == frozenset(
         {"file:read", "agent:spawn", "network:fetch"}
     )
-    assert LINK_SCOPE_CAPABILITIES["child_read_only"] == frozenset({"file:read"})
-    assert LINK_SCOPE_CAPABILITIES["research_child"] == frozenset(
-        {"file:read", "network:fetch"}
-    )
+    assert LINK_SCOPE_CAPABILITIES["child_read_only"] == frozenset()
+    assert LINK_SCOPE_CAPABILITIES["research_child"] == frozenset({"network:fetch"})
     assert LINK_SCOPE_CAPABILITIES["mac_read"] == frozenset(
         {"file:read", "tool:read"}
     )
 
 
-def test_child_read_only_scope_disables_all_codex_tool_servers():
-    from openjarvis.engine.codex_sdk import _config_overrides
+def test_child_read_only_scope_disables_all_codex_tool_servers(tmp_path, monkeypatch):
+    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
     from openjarvis.tasks.supervisor import bind_task
+    from openjarvis.tasks.task_workspace import TaskWorkspace
+
+    scoped_dir = tmp_path / "agent-analysis"
+    scoped_dir.mkdir(mode=0o700)
+    monkeypatch.setattr(
+        TaskWorkspace,
+        "ensure_agent_analysis_dir",
+        lambda self: scoped_dir / self.workspace_id,
+    )
+    expected_cwd = scoped_dir / TaskWorkspace("f" * 32).workspace_id
 
     with bind_task(
         "f" * 32,
         source="jarvis_link",
         scope="child_read_only",
-        allowed_capabilities=frozenset({"file:read"}),
+        allowed_capabilities=frozenset(),
     ):
         overrides = _config_overrides("control")
+        cwd = _working_directory_for_current_task()
+    assert cwd == str(expected_cwd)
     assert "mcp_servers.jarvis_mac.enabled=false" in overrides
     assert "mcp_servers.jarvis_dev.enabled=false" in overrides
     assert "features.shell_tool=false" in overrides

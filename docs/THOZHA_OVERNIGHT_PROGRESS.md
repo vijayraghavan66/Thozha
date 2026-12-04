@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 02:43 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest verified checkpoint: `1eecd3eca5f87349898b6153b1370c21753577ae`.
+Updated: 2026-12-05 03:05 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed checkpoint: `6c8867c8`; context-only child and event-feed hardening is under verification.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -13,6 +13,8 @@ This ledger records work on the development branch only. Production Thozha was n
 - Added a production staging/reconciliation/rollback runbook using a fresh read-only checkout/process inspection. It records the 68-commit divergence and dirty production paths and explicitly leaves promotion blocked.
 - The browser task-activity panel is exercised by the full Web E2E workflow and displays the final persisted Supervisor result.
 - A real Codex-backed research parent now waits for and synthesizes its research child. The route previously failed the parent for missing source evidence before the child had a chance to run; the Supervisor now defers that evidence check while owner-bound children exist, forwards only validated child source-read events, and fails the parent honestly if required evidence is still missing.
+- A real Codex canary confirmed that the `link` child has no local file-reading tool, despite earlier documentation calling it a file-analysis role. Its capability set is now empty, its Codex working directory is an empty owner-only task folder, and prompts describe it as context-only analysis. Public repository reads remain in the separate allowlisted research role.
+- Added the forwarded `research.repository_read` event to the owner-facing event allowlist with strict URL, hash, and child-ID projection. Cross-owner access remains denied.
 
 ## Independent reviews
 
@@ -22,17 +24,19 @@ Three real read-only subagent reviews completed:
 2. **Orchestration review:** confirmed the same research aggregation bug and noted that a synchronous, non-cancellable engine call can hold its bounded worker slot past the runner watchdog. This process-safety limitation remains explicit; no detached retry is started while the timed-out inference thread is still active.
 3. **Overlay review:** confirmed the code path uses owner/task-bound local IPC, sanitized persisted events, click-through guidance windows and local Accessibility geometry. The reviewer did not launch the overlay. Native AppKit display behavior remains unverified.
 
-These were code reviews, not Thozha child-agent executions. The old isolated Codex profile at `/tmp/thozha-native-mac-e2e/server-home/codex-home` is absent. For the live research acceptance below, the existing Codex CLI home was used directly; no credential was copied, edited, or reauthenticated.
+These were code reviews, not Thozha child-agent executions. The old isolated Codex profile at `/tmp/thozha-native-mac-e2e/server-home/codex-home` is absent. For live research acceptance, the existing Codex CLI home was used directly; no credential was copied, edited, or reauthenticated.
 
 ## Verification evidence
 
-- Backend focused regressions after the fixes: **263 passed, 1 skipped** across Link task runner, Supervisor routes, overlay IPC, Codex MCP tool scope, agent spawning, background research and capability enforcement.
+- Backend focused regressions after the main route fix: **265 passed, 1 skipped** across Link task runner, Supervisor routes, overlay IPC, Codex MCP tool scope, agent spawning, background research and capability enforcement.
 - Web Vitest: **70 passed** across 19 files.
 - Web Playwright: **48 passed** using an isolated fixture backend and Chromium, rerun after the child-evidence route fix. The first attempt used the host interpreter and stopped because it lacked `tomlkit`; rerunning with `openjarvis/.venv/bin/python` completed successfully.
 - Web TypeScript build/typecheck and ESLint: passed.
 - Web production build: passed (Vite emitted only upstream Zod annotation warnings).
 - Native overlay synthetic Swift package tests: **16 passed**. These cover deterministic ghost interpolation, reduced motion, coordinate mapping, event reduction and click-through/input declaration properties. They do not prove the overlay appears above live macOS applications.
 - Latest backend focused regressions after the live research fix: **265 passed, 1 skipped**. Ruff critical syntax/name checks pass on the changed route, runner, Supervisor and tests.
+- Child-workspace, codex tool-scope, agent, runner and route suite: **200 passed** after the context-only capability correction. Source-event/owner and context-only canary regressions passed separately.
+- Five targeted source-event/workspace/capability regressions passed; critical Ruff syntax/name checks passed for all changed files.
 - Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
 - `git diff --check`: passed.
 - Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
@@ -49,6 +53,9 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - This turn rechecked production read-only: the same checkout remains at `298d8d8393560fc06aea3a82ef5bbacff57681ea`, 68 commits ahead with dirty/untracked paths, and PID 2624 is still serving on loopback port 8000. The staging runbook is in [`THOZHA_STAGING_RECONCILIATION.md`](THOZHA_STAGING_RECONCILIATION.md).
 - Existing real Codex child tasks were verified in prior acceptance (`2185dab38ef04e30b08c400992fc7b3c`, `7c2cf614c7834e158eeca07b55b8049a`). The work in this session did not repeat that live run.
 - **Real Codex Supervisor task executed:** parent `61c314a9789a49a39ceb17b0cc02caa7` spawned research child `8764e173e9db4cf1bbc42a9bcb2ec6c6`; both used the existing Codex CLI authentication home directly (no credential copying). The child called the fixed public repository reader, and the Supervisor persisted a `research.repository_read` event on the child and validated copy on the parent. The parent then ran a tool-disabled synthesis pass and completed with a candid README-only limitation. Measured inference spans were ~27.2 s parent, ~30.3 s child, and ~13.3 s synthesis. This used a temporary synthetic device owner and direct isolated Supervisor runner; it did not test real Web login/pairing or Web-submitted Codex execution.
+- With the child reduced to `network:fetch` only, another real task completed parent `2e76ff3ea23b422695215b3949a79e14`, child `4799607c37234dfc828adeb2520d489d`, and tool-disabled synthesis. A real GitHub reader event carried `readme_sha256=5f3e47f336e2abc12306438b74e6470aa5e0f881f1aa0544749e2dd9df7270d9`. Approximate inference spans: 34.1 s parent, 20.3 s child, 12.5 s synthesis.
+- A separate disposable canary task verified that a `child_read_only` Codex execution could not access a sentinel file in its runtime directory and reported that no local file-reading tool was available. The child role is now documented and scoped as context-only, with an empty task-specific working directory.
+- After removing `file:read` from research children, a new real Codex parent (`2e76ff3ea23b422695215b3949a79e14`) and research child (`4799607c37234dfc828adeb2520d489d`) completed with only `network:fetch`; the result carried a verified README hash and the parent synthesized the result.
 
 ## Remaining high-priority work
 
@@ -73,3 +80,5 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 02:34 | Fixed the live-discovered evidence ordering and terminal `NEEDS_REVIEW` child handling. Focused backend regressions passed 265/1 skipped; targeted chat-task Playwright acceptance passed 1/1. |
 | 02:37 | Added a read-only production reconciliation and rollback runbook; production service and tree remain untouched. |
 | 02:43 | Full Playwright rerun passed 48/48 after the latest Supervisor route changes; staging runbook is ready for owner review. |
+| 02:50 | Added context-only child workspace, removed its unused file-read capability, and exposed only validated repository-read evidence to the owning client feed. Targeted tests: 200 passed in the affected suite; five source/workspace regressions passed. |
+| 03:05 | Confirmed the network-only Codex research role still completes end-to-end; the read-only context child cannot retrieve a disposable canary and now has no filesystem capability. |

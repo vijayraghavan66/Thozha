@@ -332,7 +332,7 @@ def test_task_scoped_spawn_runs_persisted_child_after_parent_slot_releases(tmp_p
     assert child_run["owner_actor"] == owner
     assert child_run["result_text"] == "Child executed: Read the child fixture summary"
     assert [context.scope for context in agent.contexts] == ["read_only", "child_read_only"]
-    assert set(agent.contexts[1].allowed_capabilities) == {"file:read"}
+    assert set(agent.contexts[1].allowed_capabilities) == set()
     assert [context.scope for context in engine.contexts] == ["read_only", "read_only"]
     assert all(
         context.allowed_capabilities == supervisor.LINK_SCOPE_CAPABILITIES["read_only"]
@@ -568,15 +568,15 @@ def test_research_child_results_can_be_claimed_by_the_owner_bound_research_paren
 
 def test_synthesis_child_scope_validation_is_parent_bound_and_exact():
     is_authorized = supervisor._valid_synthesis_child_scope
-    assert is_authorized('["child_read_only"]', '["file:read"]', "read_only")
+    assert is_authorized('["child_read_only"]', '[]', "read_only")
     assert is_authorized(
-        '["research_child"]', '["file:read","network:fetch"]', "read_only_research"
+        '["research_child"]', '["network:fetch"]', "read_only_research"
     )
     assert not is_authorized(
-        '["research_child"]', '["file:read","network:fetch"]', "read_only"
+        '["research_child"]', '["network:fetch"]', "read_only"
     )
     assert not is_authorized(
-        '["research_child"]', '["file:read","network:fetch","file:write"]',
+        '["research_child"]', '["network:fetch","file:write"]',
         "read_only_research",
     )
 
@@ -1041,6 +1041,71 @@ def test_link_event_feed_streams_bounded_execution_evidence_without_host_paths(l
     assert file_event["path"] == "src/calculator.py"
     assert "plan_target" not in file_event
     assert "/Users/private" not in json.dumps(response.json())
+
+
+def test_link_event_feed_exposes_only_validated_research_child_source_evidence(
+    link_client, monkeypatch
+):
+    client, store, _ = link_client
+    owner = "device:" + "f" * 32
+    other_owner = "device:" + "e" * 32
+    source_url = "https://github.com/example/project"
+    run = store.create_link_task(
+        f"Research {source_url} for its README architecture.",
+        capability_scope=["read_only"],
+        idempotency_key="research-source-event-feed-0001",
+        owner_actor=owner,
+    )
+    child_task_id = "a" * 32
+    store.record_event(
+        run["task_id"],
+        "research.repository_read",
+        {
+            "url": source_url,
+            "readme_sha256": "b" * 64,
+            "child_task_id": child_task_id,
+            "host_path": "/Users/private/repo",
+        },
+    )
+    store.record_event(
+        run["task_id"],
+        "research.repository_read",
+        {
+            "url": "https://github.com.example.attacker.invalid/steal",
+            "readme_sha256": "c" * 64,
+            "child_task_id": child_task_id,
+        },
+    )
+
+    from openjarvis.server import supervisor_routes
+
+    monkeypatch.setattr(supervisor_routes, "authorize_supervisor_request", lambda _request: owner)
+    response = client.get(
+        f"/v1/jarvis/link/tasks/{run['idempotency_key']}/events?after_seq=0",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+    )
+
+    assert response.status_code == 200
+    events = [
+        event for event in response.json()["events"]
+        if event["event_type"] == "research.repository_read"
+    ]
+    assert len(events) == 2
+    assert events[0]["payload"] == {
+        "url": source_url,
+        "readme_sha256": "b" * 64,
+        "child_task_id": child_task_id,
+    }
+    assert events[1]["payload"] == {}
+    assert "/Users/private" not in json.dumps(response.json())
+    monkeypatch.setattr(
+        supervisor_routes, "authorize_supervisor_request", lambda _request: other_owner
+    )
+    cross_owner = client.get(
+        f"/v1/jarvis/link/tasks/{run['idempotency_key']}/events?after_seq=0",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+    )
+    assert cross_owner.status_code == 403
 
 
 def test_development_result_summary_uses_supervisor_evidence_and_omits_host_paths():

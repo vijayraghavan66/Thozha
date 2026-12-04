@@ -100,6 +100,13 @@ class TaskWorkspace:
         self._check_private_directory(evidence)
         return evidence
 
+    def ensure_agent_analysis_dir(self, base_dir: Path | None = None) -> Path:
+        """Create an empty private working directory for context-only child analysis."""
+        root = self.ensure_computer_use_dir(base_dir) / "AgentAnalysis"
+        root.mkdir(mode=0o700, exist_ok=True)
+        self._check_private_directory(root)
+        return root
+
     def browser_fixture_dir(self, base_dir: Path | None = None) -> Path:
         """Return the deterministic task-local root for disposable browser fixtures."""
         return self.browser_profile_path(base_dir).parent / "ComputerUse" / "BrowserFixtures"

@@ -63,7 +63,7 @@ def test_spawn_creates_owner_bound_read_only_child_and_exact_audit(tmp_path, mon
     assert run["parent_task_id"] == parent_id
     assert run["owner_actor"] == OWNER
     assert child["state"] == "CREATED"
-    assert json.loads(child["capabilities_json"]) == ["file:read"]
+    assert json.loads(child["capabilities_json"]) == []
     assert set(json.loads(store.get_task(parent_id)["capabilities_json"])) == {
         "agent:spawn",
         "file:read",
@@ -156,7 +156,7 @@ def test_research_child_is_limited_to_owner_named_public_github_sources(tmp_path
     child_metadata = json.loads(child["recovery_json"])
     assert child_run["scope"] == '["research_child"]'
     assert child_run["owner_actor"] == OWNER
-    assert json.loads(child["capabilities_json"]) == ["file:read", "network:fetch"]
+    assert json.loads(child["capabilities_json"]) == ["network:fetch"]
     assert child_metadata["authorization_scope"]["repository_research"]["projects"] == [
         source_url
     ]
@@ -297,7 +297,7 @@ def test_child_scope_cannot_spawn_a_grandchild(tmp_path, monkeypatch):
         child_id,
         source="jarvis_link",
         scope="child_read_only",
-        allowed_capabilities=frozenset({"file:read"}),
+        allowed_capabilities=frozenset(),
     ):
         denied = AgentSpawnTool().execute(agent_type="link", query="Grandchild")
     assert not denied.success

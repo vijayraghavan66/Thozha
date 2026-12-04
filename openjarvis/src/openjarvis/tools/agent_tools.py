@@ -214,8 +214,8 @@ class AgentSpawnTool(BaseTool):
         return ToolSpec(
             name="agent_spawn",
             description=(
-                "Queue a bounded child under the current owner task. Use link for read-only file analysis, "
-                "or research only for owner-named public GitHub sources; the Supervisor waits for terminal child results."
+                "Queue a bounded child under the current owner task. Use link for independent reasoning over query-supplied context (it cannot read files), "
+                "or research only for owner-named public GitHub sources. The Supervisor waits for terminal child results."
             ),
             parameters={
                 "type": "object",
@@ -223,7 +223,7 @@ class AgentSpawnTool(BaseTool):
                     "agent_type": {
                         "type": "string",
                         "enum": ["link", "research"],
-                        "description": "link is read-only file analysis; research is limited to owner-named public GitHub URLs.",
+                        "description": "link is context-only analysis with no file access; research is limited to owner-named public GitHub URLs.",
                     },
                     "query": {
                         "type": "string",

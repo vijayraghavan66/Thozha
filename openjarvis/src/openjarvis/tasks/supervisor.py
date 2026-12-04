@@ -32,14 +32,14 @@ LINK_SCOPE_CAPABILITIES = {
     # Restricted development scope: bounded project files and the fixed test runner only, inside one
     # allowlisted workspace. Granted only to allowlisted companion devices by the Link host.
     "development": frozenset({"file:read", "file:write", "code:execute", "tool:invoke"}),
-    # The Link owner may delegate only bounded read-only child work. The child
-    # itself receives the strict subset in ``child_read_only`` below.
+    # The Link owner may delegate bounded context-only or public-research work.
     "read_only": frozenset({"file:read", "agent:spawn"}),
     "read_only_research": frozenset({"file:read", "agent:spawn", "network:fetch"}),
-    "child_read_only": frozenset({"file:read"}),
+    # Context-only children have no tool or filesystem capability.
+    "child_read_only": frozenset(),
     # Research children can use one fixed public GitHub reader bound to URLs
     # inherited as a strict subset of the owner's explicit task scope.
-    "research_child": frozenset({"file:read", "network:fetch"}),
+    "research_child": frozenset({"network:fetch"}),
     # Narrow, read-only Mac diagnostics. This remains distinct from assistant
     # control scope so version/uptime probes cannot discover screen or control tools.
     "mac_read": frozenset({"file:read", "tool:read"}),

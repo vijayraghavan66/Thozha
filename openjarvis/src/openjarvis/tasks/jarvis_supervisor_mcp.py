@@ -22,8 +22,9 @@ TOOLS = [
     {
         "name": "agent_spawn",
         "description": (
-            "Queue a bounded link or public-GitHub research child under the current owner task. "
-            "The durable runner starts it after the parent turn releases its worker slot."
+            "Queue a bounded context-analysis or public-GitHub research child under the current owner task. "
+            "Context-analysis children have no file or computer access; include all needed excerpts in the query. "
+            "The durable runner starts the child after the parent turn releases its worker slot."
         ),
         "inputSchema": {
             "type": "object",
@@ -96,7 +97,7 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
     ):
         return _text(
             "agent_spawn accepts agent_type='link' or 'research' and a query string "
-            "(1–4000 characters). link performs read-only file analysis. research "
+            "(1–4000 characters). link analyzes only supplied context and cannot read files. research "
             "is restricted to GitHub URLs already named by the owner. Do not add "
             "workspace, or capability fields.",
             True,

@@ -73,3 +73,26 @@ def test_computer_use_observations_are_private_and_separate_per_task(tmp_path):
     assert first.name == "ComputerUse"
     assert stat.S_IMODE(first.stat().st_mode) == 0o700
     assert stat.S_IMODE(first.parent.stat().st_mode) == 0o700
+
+
+def test_context_only_child_workspace_is_empty_private_and_task_scoped(tmp_path):
+    first = TaskWorkspace("child-one").ensure_agent_analysis_dir(tmp_path)
+    second = TaskWorkspace("child-two").ensure_agent_analysis_dir(tmp_path)
+
+    assert first != second
+    assert first.name == "AgentAnalysis"
+    assert list(first.iterdir()) == []
+    assert stat.S_IMODE(first.stat().st_mode) == 0o700
+    assert stat.S_IMODE(first.parent.stat().st_mode) == 0o700
+
+
+def test_context_only_child_workspace_refuses_symlinked_task_root(tmp_path):
+    task = TaskWorkspace("child-one")
+    task_root = task.browser_profile_path(tmp_path).parent
+    task_root.parent.mkdir(parents=True, exist_ok=True)
+    external = tmp_path / "external"
+    external.mkdir(mode=0o700)
+    task_root.symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(PermissionError):
+        task.ensure_agent_analysis_dir(tmp_path)

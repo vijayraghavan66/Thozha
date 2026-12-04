@@ -68,6 +68,7 @@ _TASK_CLIENT_EVENT_TYPES = frozenset({
     "mac.intellij.diagnostic_completed", "mac.intellij.diagnostic_failed",
     "mac.safari.research_started", "mac.safari.research_progress",
     "mac.safari.research_completed", "mac.safari.research_failed",
+    "research.repository_read",
     "finder.summary_written",
 })
 
@@ -286,6 +287,33 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
         name = Path(screenshot).name
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name):
             safe["screenshot_artifact"] = name
+    if kind == "research.repository_read":
+        url = payload.get("url")
+        digest = payload.get("readme_sha256")
+        child_task_id = payload.get("child_task_id")
+        try:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:
+            parsed = None
+        if (
+            parsed is not None
+            and parsed.scheme == "https"
+            and parsed.netloc == "github.com"
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.query == ""
+            and parsed.fragment == ""
+            and re.fullmatch(
+                r"/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}",
+                parsed.path,
+            )
+            and isinstance(digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            safe["url"] = url
+            safe["readme_sha256"] = digest
+            if isinstance(child_task_id, str) and re.fullmatch(r"[0-9a-f]{32}", child_task_id):
+                safe["child_task_id"] = child_task_id
     kind_name = kind if isinstance(kind, str) else "task.event"
     return {
         "seq": int(event.get("seq") or 0),
