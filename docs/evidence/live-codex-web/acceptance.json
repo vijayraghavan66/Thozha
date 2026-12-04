@@ -1,0 +1,32 @@
+{
+  "environment": "isolated local Web backend, headless Chromium, synthetic owner and pairing identity",
+  "task_id": "ede53f2b79e942cb9443ce9ef8dcc550",
+  "child_task_id": "23bfdca11f4b4777b76620c5b9e2178f",
+  "child_role": "verification_child",
+  "task_state": "COMPLETED",
+  "child_state": "COMPLETED",
+  "approval": "none; public-source read stayed within the explicit owner URL scope",
+  "event_types": [
+    "agent.child_task.authorized",
+    "agent.synthesis.waiting_for_children",
+    "agent.child_task.updated",
+    "research.repository_read",
+    "agent.synthesis.started",
+    "agent.synthesis.completed",
+    "task.state"
+  ],
+  "final_result": "The README says its activity-card and ghost-cursor overlays pass clicks through and cannot become the active window. The result explicitly limits this to README claims, not runtime behavior.",
+  "measured_model_seconds": {
+    "parent": 48.2,
+    "child": 26.8,
+    "synthesis": 10.7
+  },
+  "limitations": [
+    "The task used a disposable owner/pairing record rather than a real paired device.",
+    "The task read the public README only; it did not inspect source files or operate a Mac app."
+  ],
+  "screenshot": "task-activity.png",
+  "submission_path": "Authenticated existing Web conversation UI using /task after a normal chat turn in the same isolated app process.",
+  "codex_runtime_authentication": "Verified by the successful normal chat/model turn in the isolated server process; the first task precheck was blocked before submission until the normal chat completed.",
+  "pairing": "Synthetic isolated test identity seeded only in the disposable backend; no physical device was paired."
+}

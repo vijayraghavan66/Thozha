@@ -2,7 +2,7 @@
 
 Status: preparation only; production remains unchanged.  
 Development branch: `feature/native-mac-computer-control`  
-Current development checkpoint: `1eecd3eca5f87349898b6153b1370c21753577ae`
+Current development checkpoint: `a89cc3d0` (latest pushed commit)
 
 ## Production checkout observed read-only
 

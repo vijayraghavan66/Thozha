@@ -1,6 +1,6 @@
 # Thozha 3.0 Overnight Progress
 
-Updated: 2026-12-05 03:32 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `2c3736c7`.
+Updated: 2026-12-05 03:46 IST. Branch: `feature/native-mac-computer-control`. Starting commit: `f6197ed7a266ea304cf4224071661d6f5708a888`. Latest pushed code checkpoint: `a89cc3d0`.
 
 This ledger records work on the development branch only. Production Thozha was not restarted or modified, and no physical Android device or user application was touched.
 
@@ -42,7 +42,8 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - Public-source verification role and parent/child synthesis changes passed their focused tests; a separate six-module suite passed **237 tests** after the verifier was added.
 - The complete Link runner suite passed **89 tests** after the unconfirmed-timeout handling was added.
 - A synthesis-to-owner-event-feed assertion and cross-owner denial test passed separately.
-- Verification-role schema, capabilities, Codex/MCP profile, and synthesis tests are running; final counts will be recorded before commit.
+- Verification-role schema, capabilities, Codex/MCP profile, synthesis, source-evidence and tool-scope tests passed; the focused six-module suite passed **237 tests**.
+- A rerun of Web Vitest after the live acceptance stalled before loading `vite.config.ts`; its Node process was idle with no test worker or open test file and was stopped. The earlier 70/70 Vitest pass and latest 48/48 Playwright pass remain the last successful full Web test results.
 - Targeted Web Playwright task-in-chat flow after the server changes: **1 passed**; it verified persisted Supervisor activity and displayed task state in the existing conversation. Its agent engine was still the test fixture.
 - `git diff --check`: passed.
 - Repository-wide Prettier check reports **14 existing style failures** across the Web tree, including changed `e2e/control.spec.ts`. The targeted changed conversation component and its test pass; no broad formatting rewrite was made.
@@ -64,10 +65,14 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 - After removing `file:read` from research children, a new real Codex parent (`2e76ff3ea23b422695215b3949a79e14`) and research child (`4799607c37234dfc828adeb2520d489d`) completed with only `network:fetch`; the result carried a verified README hash and the parent synthesized the result.
 - Real public-source verification task completed: parent `2aea8f7f2432407183ddd35ab0584541` spawned child `82144796cf784eb8ac49b7fd965b316c` with `verification_child` scope, read the owner-named README, and synthesized “supported by the README.” It explicitly did not claim runtime behavior verification. Approximate spans: 46.2 s parent, 20.3 s child, 11.5 s synthesis.
 
+## Additional live Web evidence
+
+- **Real Web UI Codex acceptance:** signed in to the isolated Web app, sent a normal Codex chat message, then submitted `/task` through the conversation UI. Parent `ede53f2b79e942cb9443ce9ef8dcc550` spawned verification child `23bfdca11f4b4777b76620c5b9e2178f`; both completed, child/source events appeared, and the synthesized answer remained visible in chat. The backend used a disposable synthetic owner and pairing record, not a personal device. No task approval was requested or simulated. Evidence: [`acceptance.json`](evidence/live-codex-web/acceptance.json) and [`task-activity.png`](evidence/live-codex-web/task-activity.png). Approximate spans: 48.2 s parent, 26.8 s child, 10.7 s synthesis.
+
 ## Remaining high-priority work
 
 - Build and run a genuine Web-submitted research → coding → verification workflow through Thozha. Research and public-source verification child roles have real Codex acceptance; coding children and independent code/test verification children are not implemented.
-- Verify task-event/agent activity in a live authenticated engine session rather than fixture-only browser acceptance.
+- Extend live Web acceptance to coding and independent code/test verification children; the current live Web task covered public-source verification only.
 - Test native HeyClicky above a real application, including physical coordinate scaling, clicks, typing, scrolling, app switching, cancellation and multiple displays. This requires a fresh task-scoped owner authorization and live macOS acceptance.
 - Reconcile the dirty production checkout into an isolated staging plan, including data-preservation checks and rollback rehearsal. Do not replace or restart production without owner approval.
 - The generic synchronous inference interface cannot forcibly terminate every engine thread at the runner watchdog deadline. The runner retains capacity until the call returns, avoiding unbounded concurrent retries; engine-specific cancellation or process isolation is needed for a hard universal stop.
@@ -94,3 +99,5 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 03:28 | Added public-source verification child role and completed a real Codex verification → synthesis task; source claim was supported by README only. |
 | 03:30 | Focused verification-role suite passed 237 tests; code/test verification remains a separate unimplemented role. |
 | 03:32 | Added fail-visible synthesis timeout handling that retains the worker slot when engine cancellation is unconfirmed; Link runner suite passed 89/89. |
+| 03:46 | Real Web UI Codex acceptance evidence saved; task completion and verification-child activity were visible in the conversation. Focused backend suite passed 237 tests and 7 targeted regressions passed. |
+| 03:47 | Web Vitest rerun stalled before loading the Vite config; process sampling showed an idle runner. It was interrupted and recorded as a harness limitation, not a test failure. |
