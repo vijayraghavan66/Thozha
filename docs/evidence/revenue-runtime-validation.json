@@ -1,7 +1,7 @@
 {
-  "schema": 1,
-  "snapshot_at_utc": "2026-12-05T15:30:33.229371Z",
-  "classification": "bounded_aggregation_of_existing_tests_and_runtime_observations_no_new_tests",
+  "schema": 2,
+  "snapshot_at_utc": "2026-12-05T18:04:35.598324+00:00",
+  "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
     "original_integration_base": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
@@ -25,7 +25,14 @@
     "wrapped_engine_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
     "provider_proxy_checkpoint": "f8681c93898e75d215d0800ff4766962d3e276b4",
     "staged_client_checkpoint": "65ce05c792a3195ad76093e42322a944e4a82611",
-    "note": "Checkpoints identify existing source, not this evidence file commit. The full backend run predates the later proxy/staged-client checkpoints; their focused runs are separate. Controller transfer has its own earlier checkpoint below."
+    "note": "Original eleven commits and recovered head remain ancestors. Latest backend and genuine probe evidence is pinned to runtime checkpoint 24fc015. Its nineteen-commit count excludes any later documentation checkpoint. Older controller and backend observations remain in history.",
+    "latest_runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+    "latest_runtime_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+    "bounded_startup_checkpoint": "ec29cf49ecda9b3faf771eb2d94d606176f27a39",
+    "latest_runtime_checkpoint_commits_after_integration_base": 19,
+    "runtime_checkpoint_commits_after_original_recovered_head": 8,
+    "provider_ca_checkpoint": "33d0f1853e62826b0d943aacac38f08fee944b3e",
+    "async_codex_safety_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675"
   },
   "milestone": {
     "first_complete_customer_job_established": false,
@@ -37,7 +44,10 @@
     "verified_customer_artifact_established": false,
     "delivery_decisions_or_external_submissions_performed": false,
     "actual_income_or_customer_demand_established": false,
-    "scope": "These are observations through this snapshot. Pending test approvals are records, not decisions. No future controller result or completed commercial service is inferred."
+    "scope": "These are observations through this snapshot. Pending test approvals are records, not decisions. No future controller result or completed commercial service is inferred.",
+    "end_to_end_accepted_service_profiles": [],
+    "current_controller_service_running": false,
+    "controller_server_health_pre_probe_established": true
   },
   "counting": {
     "suites_overlap_do_not_sum": true,
@@ -46,26 +56,39 @@
     "separate_environment_diagnostics_do_not_reclassify_original_exit_codes": true
   },
   "backend": {
-    "classification": "full_host_kernel_guarded_suite",
-    "source_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
-    "passed": 10776,
-    "failed": 17,
-    "skipped": 117,
+    "classification": "actual_broad_host_kernel_guarded_suite_without_prior_CI_marker_exclusion",
+    "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+    "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+    "passed": 10844,
+    "failed": 39,
+    "skipped": 130,
     "errors": 0,
-    "seconds": 137.46,
     "exit_code": 1,
-    "junit": {
-      "tests": 10910,
-      "failures": 17,
-      "errors": 0,
-      "skipped": 117,
-      "successful_junit_cases_including_subtests": 10776,
-      "junit_seconds": 136.817
-    },
+    "console_seconds": 263.42,
+    "junit_seconds": 197.078,
+    "junit_tests": 11013,
     "failure_ids": [
       "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
       "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
       "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+      "tests.connectors.test_new_connectors_live.TestGoogleTasksLive::test_sync_returns_documents",
+      "tests.connectors.test_new_connectors_live.TestOuraLive::test_sync_returns_documents",
+      "tests.connectors.test_new_connectors_live.TestSpotifyLive::test_sync_returns_documents",
+      "tests.connectors.test_new_connectors_live.TestStravaLive::test_sync_returns_documents",
+      "tests.engine.test_gemma_cpp.TestGemmaCppLive::test_prepare_and_close_lifecycle",
+      "tests.engine.test_gemma_cpp.TestGemmaCppLive::test_real_inference_produces_output",
+      "tests.engine.test_gemma_cpp.TestGemmaCppLive::test_stream_yields_content",
+      "tests.engine.test_gemma_cpp.TestGemmaCppLive::test_token_counts_are_positive",
+      "tests.evals.datasets.test_external_agent_datasets::test_external_provider_loads_and_iterates[openjarvis.evals.datasets.adp-ADPDataset]",
+      "tests.evals.datasets.test_external_agent_datasets::test_external_provider_loads_and_iterates[openjarvis.evals.datasets.generalthoughts-GeneralThoughtsDataset]",
+      "tests.evals.datasets.test_external_agent_datasets::test_external_provider_loads_and_iterates[openjarvis.evals.datasets.toolorchestra-ToolOrchestraDataset]",
+      "tests.evals.datasets.test_external_agent_datasets::test_external_provider_respects_split[openjarvis.evals.datasets.generalthoughts-GeneralThoughtsDataset]",
+      "tests.evals.datasets.test_external_agent_datasets::test_external_provider_respects_split[openjarvis.evals.datasets.toolorchestra-ToolOrchestraDataset]",
+      "tests.evals.test_dataset_splits_integration::test_train_and_test_are_disjoint_per_provider[openjarvis.evals.datasets.gaia-GAIADataset]",
+      "tests.evals.test_dataset_splits_integration::test_train_and_test_are_disjoint_per_provider[openjarvis.evals.datasets.livecodebench-LiveCodeBenchDataset]",
+      "tests.evals.test_dataset_splits_integration::test_train_and_test_are_disjoint_per_provider[openjarvis.evals.datasets.liveresearch-LiveResearchBenchDataset]",
+      "tests.evals.test_dataset_splits_integration::test_train_and_test_are_disjoint_per_provider[openjarvis.evals.datasets.liveresearchbench-LiveResearchBenchDataset]",
+      "tests.evals.test_dataset_splits_integration::test_train_and_test_are_disjoint_per_provider[openjarvis.evals.datasets.pinchbench-PinchBenchDataset]",
       "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
       "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
       "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
@@ -77,56 +100,80 @@
       "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
       "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
       "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+      "tests.skills.test_integration_live.TestSkillSystemIntegration::test_agent_ask_with_skills_available",
+      "tests.skills.test_integration_live.TestSkillSystemIntegration::test_skill_catalog_in_system_prompt",
+      "tests.skills.test_integration_live.TestSkillSystemIntegration::test_skill_tool_invocation_returns_content",
+      "tests.skills.test_integration_live.TestSkillSystemIntegration::test_system_builder_discovers_skills",
       "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]",
       "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
       "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress"
     ],
-    "failure_comparison": {
-      "final_failure_count": 17,
-      "matches_baseline_exactly": true,
-      "matches_previous_integration_exactly": true,
-      "added_failure_ids": [],
-      "missing_classified_failure_ids": [],
-      "loopback_diagnostic_covers_exact_classified_nine": true,
-      "guest_ipc_diagnostic_covers_exact_classified_eight": true,
-      "separate_diagnostics_union_matches17": true,
-      "original_broad_run_reclassified_as_success": false
+    "comparison": {
+      "prior_lane_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
+      "shared_cases": 10910,
+      "shared_outcome_changes": 0,
+      "same_prior_failure_ids": [
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+        "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+        "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+        "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+        "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+        "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+        "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+        "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+        "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+        "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+        "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+        "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress"
+      ],
+      "new_async_safety_cases": 32,
+      "new_async_safety_passed": 32,
+      "newly_included_CI_excluded_cases": 71,
+      "newly_included_passed": 36,
+      "newly_included_failed": 22,
+      "newly_included_skipped": 13,
+      "new_failure_groups": [
+        {
+          "name": "cloud_connectors",
+          "failed": 4,
+          "declared_marker": "cloud"
+        },
+        {
+          "name": "gemma_live_model",
+          "failed": 4,
+          "declared_marker": "live"
+        },
+        {
+          "name": "external_datasets",
+          "failed": 10,
+          "declared_marker": "hub"
+        },
+        {
+          "name": "live_skills",
+          "failed": 4,
+          "declared_marker": "live"
+        }
+      ],
+      "focused_47_all_passed_in_full_run": true,
+      "focused_runs_overlap_do_not_sum": true,
+      "prior_marker_exclusion_expression": "not live and not cloud and not hub and not live_channel and not live_external and not docker and not modal and not nvidia and not amd and not apple and not macos15"
     },
-    "baseline_evidence_source_commit": "5b6a8c27e61e1124f93118aaf1dfd82361d16d29",
     "guard_unchanged": true,
+    "full_green": false,
+    "qualification": "39 failures remain the actual broad outcome. The 22 added failures are from newly included declared integration prerequisites; no guarantee that adding prerequisites fixes every case. A derived matching-lane subset is not a separate test run.",
     "guard_scope": "Kernel IPv4/IPv6 denial, including localhost; original host also refuses the eight named Unix-socket fixtures.",
+    "separate_environment_diagnostics": "history.backend_8825632.separate_diagnostics; those original runs are not reruns of every latest file",
     "artifacts": [
-      "backend_full_junit",
-      "backend_full_log",
-      "original_validation_record",
-      "unchanged_offline_guard",
-      "backend_index"
-    ],
-    "separate_diagnostics": {
-      "fixed_loopback_nine": {
-        "passed": 9,
-        "seconds": 2.31,
-        "exit_code": 0,
-        "scope": "Fixed reviewed literal-loopback diagnostic. Python audit enforcement is not a general kernel sandbox.",
-        "artifacts": [
-          "loopback_nine_junit",
-          "loopback_nine_log"
-        ]
-      },
-      "guest_unix_eight": {
-        "passed": 8,
-        "seconds": 32.83,
-        "exit_code": 0,
-        "guard_unchanged": true,
-        "unit_inactive_and_tree_removed": true,
-        "source_limit": "Exact transferred manifest snapshot, not a final-file rerun. Later Web fixture adds an explicit model; the selected IPC test and authorization statements were reviewed unchanged.",
-        "artifacts": [
-          "guest_unix_eight_junit",
-          "guest_unix_eight_log",
-          "guest_unix_evidence"
-        ]
-      }
-    }
+      "backend_24fc_index",
+      "backend_24fc_junit",
+      "backend_24fc_log",
+      "unchanged_offline_guard"
+    ]
   },
   "focused_contracts": {
     "wrapped_engine": {
@@ -200,6 +247,59 @@
         "link_host_junit",
         "link_host_log",
         "backend_index"
+      ]
+    },
+    "async_codex_safety": {
+      "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "passed": 47,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "junit_seconds": 1.089,
+      "new_async_safety_cases": 32,
+      "overlaps_latest_broad_run": true,
+      "actual_model_executor": false,
+      "independent_source_review": "no concrete blocker before checkpoint",
+      "artifacts": [
+        "async_safety_checkpoint",
+        "async_safety_junit"
+      ]
+    },
+    "platform_startup": {
+      "source_checkpoint": "ec29cf49ecda9b3faf771eb2d94d606176f27a39",
+      "focused": {
+        "passed": 16,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "junit_seconds": 0.079
+      },
+      "combined": {
+        "passed": 186,
+        "subtests_passed": 9,
+        "failed": 1,
+        "seconds": 1.14,
+        "exit_code": 1
+      },
+      "inherited_failure_ids": [
+        "scripts.platform.tests.test_launcher::test_port_check_does_not_accept_an_existing_listener"
+      ],
+      "focused_overlaps_combined": true,
+      "original_failure_not_reclassified_by_separate_diagnostic": true,
+      "artifacts": [
+        "startup_contract_index",
+        "startup_focused_junit",
+        "startup_combined_junit"
+      ]
+    },
+    "controller_probe_helpers": {
+      "classification": "offline_fixture_validation_of_bounded_acceptance_and_read_only_observation_helpers",
+      "genuine_dispatcher_tests_passed": 25,
+      "typed_observer_tests_passed": 66,
+      "no_model_acceptance_inferred": true,
+      "artifacts": [
+        "controller_v3_dispatch_tests",
+        "controller_v3_typed_observer_tests"
       ]
     }
   },
@@ -337,7 +437,25 @@
       "customer_or_model_driven_job": false,
       "artifacts": [
         "worker_strict_preflight"
-      ]
+      ],
+      "later_controller_to_worker_preflight": {
+        "classification": "actual_controller_to_isolated_worker_preflight",
+        "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+        "controller_uid": 1001,
+        "host_only_marker_access": "denied",
+        "model_inference_requested": false,
+        "proc_access_denied": true,
+        "profile_fingerprint": "27b646a32721cc75104a98711f9e02cff51472a3a77473922f964103fb8fdbaf",
+        "qualification": "Actual isolated-worker preflight with synthetic input; no model coding/verification child or customer job.",
+        "status": "strict_preflight_passed",
+        "synthetic_inputs_only": true,
+        "synthetic_task_cleanup": "confirmed",
+        "task_namespace_isolated": true,
+        "worker_uid": 2001,
+        "artifacts": [
+          "current_worker_preflight"
+        ]
+      }
     },
     "official_codex_login": {
       "status": "completed",
@@ -429,61 +547,275 @@
       ]
     },
     "controller": {
-      "classification": "actual_credential_free_sandbox_thread_start_imports_and_static_preview_only",
-      "codex_version": "codex-cli 0.169.0",
-      "sandbox_exit_code": 0,
-      "sandbox_checks": {
-        "uid": 1001,
-        "marker_read": true,
-        "write_denied": true,
-        "write_errno": 30,
-        "loopback_denied": true,
-        "network_errno": 1,
-        "network_namespace_changed": true,
-        "seccomp_mode": "2"
+      "classification": "actual_controller_started_healthy_then_failed_real_probe_and_owned_stop",
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+      "source_worktree_clean_after_exact_update": true,
+      "api_and_web_health_observed_before_probe": true,
+      "current_recorded_state": "STOPPED",
+      "current_recorded_unit_state": "inactive",
+      "current_running_claim": false,
+      "configured_startup_timeout_seconds": 120,
+      "startup_default_seconds": 45,
+      "startup_supported_range_seconds": [
+        45,
+        120
+      ],
+      "prepared_runtime_dependencies_changed_by_source_delta": false,
+      "private_runtime_transfer": {
+        "status": "stopped_private_state_copied",
+        "files": 28,
+        "bytes": 1683771,
+        "file_integrity_verified": true,
+        "authorized_Codex_profile_transferred_to_controller": true,
+        "provider_credentials_copied_to_development_worker": false,
+        "credential_contents_in_public_evidence": false,
+        "artifacts": [
+          "ec29_runtime_index"
+        ]
       },
-      "global_user_namespace_restriction_enabled": true,
-      "app_server_initialize": "passed",
-      "ephemeral_readonly_thread_start": "passed",
-      "app_server_process_reaped": true,
-      "runtime_transfer_checkpoint": "f8681c93898e75d215d0800ff4766962d3e276b4",
-      "runtime_validation_status": "runtime_validated_no_auth",
-      "runtime_validation_attempt": 2,
-      "finished_at_utc": "2026-12-05T15:28:19.408868Z",
-      "transferred_files": 27570,
-      "transferred_bytes": 922647031,
-      "all_transferred_file_hashes_reverified": true,
-      "python_import_exit_code": 0,
-      "python_import_timed_out": false,
-      "node_version": "v24.22.3",
-      "static_vite_preview_passed": true,
-      "preview_process_reaped": true,
-      "provider_credentials_transferred": false,
-      "runtime_state_transferred": false,
-      "model_inference_started": false,
-      "authenticated_runtime_and_full_workflow": "still_pending",
-      "qualification": "The transfer/import/preview receipt is pinned to f8681c9, before staged-client checkpoint 65ce05c. These checks do not establish later code transfer, provider authentication, inference or customer execution.",
+      "network": {
+        "only_external_destination": "chatgpt.com:443",
+        "required_route_and_denial_checks_passed": true,
+        "diagnostic_cases_passed": 10,
+        "diagnostic_cases_total": 10,
+        "TLS_validation_preserved": true,
+        "api_key_fallback_permitted": false,
+        "token_refresh_route_permitted": false,
+        "intentionally_denied_routes": [
+          "auth.openai.com",
+          "api.openai.com",
+          "api.github.com"
+        ],
+        "authentication_or_inference_proven_by_route_checks": false,
+        "artifacts": [
+          "current_network_checks",
+          "current_network_guest_checks"
+        ]
+      },
+      "successful_authenticated_model_completion_established": false,
+      "end_to_end_accepted_service_profiles": [],
+      "latest_probe_evidence": "actual_runtime.controller_probe_v3",
       "artifacts": [
-        "controller_sandbox_preflight",
-        "controller_bwrap_package_receipt",
-        "controller_runtime_validation",
-        "controller_runtime_stage_snapshot"
+        "controller_source_24fc",
+        "controller_24fc_start",
+        "controller_24fc_preprobe_health",
+        "current_network_checks",
+        "controller_v3_dispatch"
       ]
+    },
+    "controller_probe_v2": {
+      "classification": "actual_authenticated_controller_followup_probe_after_preserved_host_sandbox_failure",
+      "engine": "codex_sdk",
+      "model": "gpt-6-luna",
+      "status": "failed_or_unconfirmed",
+      "started_at_unix": 1796491408.258938,
+      "finished_at_unix": 1796491443.462577,
+      "request_elapsed_seconds": 31.2766056090004,
+      "first_delta_seconds": null,
+      "delta_count": 0,
+      "incremental_stream_observed": false,
+      "stored_error_code": "generation_failed",
+      "image_probe_executed": false,
+      "authentication_acceptance_established": false,
+      "successful_model_completion_established": false,
+      "artifacts": [
+        "controller_v2_result_metadata",
+        "controller_v2_log_observer"
+      ]
+    },
+    "controller_probe_v3": {
+      "classification": "actual_controller_probe_after_async_approval_binding_and_safe_diagnostics_fix",
+      "engine": "codex_sdk",
+      "model": "gpt-6-luna",
+      "status": "failed_or_unconfirmed",
+      "started_at_unix": 1796493347.6648293,
+      "finished_at_unix": 1796493379.0132854,
+      "request_elapsed_seconds": 27.583994855998753,
+      "first_delta_seconds": null,
+      "delta_count": 0,
+      "incremental_stream_observed": false,
+      "stored_error_code": "generation_failed",
+      "image_probe_executed": false,
+      "authentication_acceptance_established": false,
+      "successful_model_completion_established": false,
+      "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+      "report_window_seconds": 31.348456144332886,
+      "dispatcher_probe_child_seconds": 31.628,
+      "dispatcher_total_including_cleanup_seconds": 43.307,
+      "probe_wall_budget_seconds": 120,
+      "probe_child_timed_out": false,
+      "owned_local_probe_child_reaped": true,
+      "inference_started": null,
+      "inference_started_qualification": "A genuine request was attempted and typed records reached the stream stage. No successful model output proves that inference occurred; do not relabel this as a confirmed pre-inference failure.",
+      "typed_failure": {
+        "event": "codex_stream_failure",
+        "stage": "stream",
+        "exception_class": "EngineConnectionError",
+        "provider_error_events": 10,
+        "last_error_notification_category": "other",
+        "last_error_notification_will_retry": false,
+        "turn_status": "failed",
+        "turn_error_category": "other",
+        "terminal_elapsed_ms": 26988.215,
+        "correlation": "recorded_probe_time_window_and_fixed_stream_id_only",
+        "exact_response_binding": false,
+        "host_guest_clock_alignment_independently_verified": false,
+        "root_cause_established": false,
+        "qualification": "Category other and 10 error notifications do not establish authentication failure, a network/TLS cause, 10 HTTP calls or 10 retries. Stage entry times are not isolated inference/worker timings."
+      },
+      "cleanup": {
+        "state": "STOPPED",
+        "unit_state": "inactive",
+        "launcher_exit_code": 0,
+        "owned_managed_stop_confirmed": true,
+        "automatic_retry": false,
+        "restart_performed": false,
+        "controller_vm": "kept_running",
+        "worker_vm": "kept_running"
+      },
+      "resources": {
+        "classification": "sampled_whole_QEMU_host_processes_during_failed_probe",
+        "interval_seconds": 1,
+        "sample_count": 32,
+        "sample_window_seconds": 31.043786,
+        "sampled_peak_rss_bytes": {
+          "controller_vm_host_process": 2528288768,
+          "worker_vm_host_process": 844730368
+        },
+        "cumulative_cpu_delta_seconds": {
+          "controller_vm_host_process": 22.23,
+          "worker_vm_host_process": 1.11
+        },
+        "qualification": "Whole controller/worker QEMU host processes, including emulation overhead. Not isolated model memory, token throughput or a completed customer-job cost."
+      },
+      "artifacts": [
+        "controller_v3_result_metadata",
+        "controller_v3_dispatch",
+        "controller_v3_typed_observer"
+      ]
+    },
+    "test_proposal_review": {
+      "proposal_id": "ad2da16cafd445a3a68e7307cdb545f9",
+      "revision": 1,
+      "old_approval_id": "e8f27c96652148a194607b51b0b25311",
+      "old_review_expired_at_utc": "2026-12-05T15:30:57.933527+00:00",
+      "old_review_expired_at_ist": "2026-12-05T21:00:57.933527+05:30",
+      "owner_business_decision_performed": false,
+      "fresh_exact_review_required": true,
+      "quoted_minor": 90000,
+      "currency": "INR",
+      "estimated_test_expense_minor": 10000,
+      "maximum_test_expense_minor": 20000,
+      "mode": "test",
+      "no_actual_earnings_established": true,
+      "artifacts": [
+        "staged_test_review_metadata"
+      ]
+    },
+    "startup_failure_and_measurement": {
+      "original_failed_start": {
+        "api_listener_start_marker_count": 0,
+        "api_log_bytes": 0,
+        "checkpoint": "33d0f1853e62826b0d943aacac38f08fee944b3e",
+        "child_process_reaping_directly_observed": false,
+        "classification": "bounded_fixed_startup_observation",
+        "configured_health_deadline_seconds": 45,
+        "launcher_exit_status": 2,
+        "managed_children_to_health_deadline_seconds": 45.460097,
+        "qualification": "The saved first start failed its health deadline; zero API log bytes do not identify the exact unfinished startup stage. Absent markers are not direct process-reaping proof.",
+        "request_id": "ba8d57357350409690eb192b7db2edf9",
+        "run_lock_present": false,
+        "run_record_present": false,
+        "unit_inactive_afterward": true
+      },
+      "separate_import_measurement": {
+        "backend_started": false,
+        "classification": "actual_guarded_import_only_observation",
+        "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+        "cpu_quota_percent": 200,
+        "credential_files_read": false,
+        "inherited_ip_block_self_test_passed": true,
+        "memory_limit_bytes": 1610612736,
+        "model_request_performed": false,
+        "peak_rss_kib": 140944,
+        "phases": [
+          {
+            "cpu_system_seconds": 4.109413,
+            "cpu_user_seconds": 41.602104,
+            "max_rss_kib": 108704,
+            "module": "openjarvis.cli",
+            "wall_seconds": 48.901534
+          },
+          {
+            "cpu_system_seconds": 0.181437,
+            "cpu_user_seconds": 2.212036,
+            "max_rss_kib": 112032,
+            "module": "fastapi",
+            "wall_seconds": 2.414637
+          },
+          {
+            "cpu_system_seconds": 0.031639,
+            "cpu_user_seconds": 0.381229,
+            "max_rss_kib": 112544,
+            "module": "uvicorn",
+            "wall_seconds": 0.424419
+          },
+          {
+            "cpu_system_seconds": 0.313793,
+            "cpu_user_seconds": 9.35589,
+            "max_rss_kib": 138256,
+            "module": "openai_codex",
+            "wall_seconds": 9.68336
+          },
+          {
+            "cpu_system_seconds": 0.094964,
+            "cpu_user_seconds": 2.142912,
+            "max_rss_kib": 140944,
+            "module": "openjarvis.server.app",
+            "wall_seconds": 2.253422
+          }
+        ],
+        "qualification": "Instrumented imports only. The 63.687593-second result exceeds the old 45-second readiness budget, but is not model inference, streaming, assistant or customer-job performance.",
+        "runtime_limit_seconds": 120,
+        "status": "five_import_phases_completed",
+        "total_cpu_seconds": 60.436254,
+        "total_wall_seconds": 63.687593
+      },
+      "artifacts": [
+        "ec29_runtime_index"
+      ],
+      "qualification": "Historical failed startup and guarded imports. Later actual startup health is separately observed; no inference performance inferred."
+    },
+    "network_review_history": {
+      "classification": "automatic_approval_review_rejected_runtime_scope",
+      "evidence": [
+        "ec29_runtime_index"
+      ],
+      "network_recheck_outcome": "unconfirmed",
+      "orderly_shutdown_confirmed_for_rejected_attempt": false,
+      "original_configuration_retried": false,
+      "qualification": "The rejected broad route and its uncertainty remain recorded. Later verified networking used the separately reviewed ChatGPT-only boundary.",
+      "reason": "The broad runtime-resume command would initiate HTTPS access to api.openai.com, a destination not included in the authorized network allowlist and not the explicitly intended ChatGPT-authenticated endpoint; it could transmit private authentication/session data, and the user’s general request for genuine Codex execution does not authorize this alternate API destination.",
+      "recorded_at_utc": "2026-12-05T16:18:50.918931+00:00",
+      "rejected_run_id": "0dd0d47395e24d08a9b72c7feba5673c",
+      "session_id": 38187,
+      "user_informed": true
     }
   },
   "evidence_handling": {
-    "new_tests_or_live_requests_performed_for_this_aggregation": false,
-    "only_explicit_safe_artifacts_hashed": true,
-    "credential_password_token_files_read_or_hashed": false,
-    "private_journals_profiles_raw_databases_or_raw_API_logs_read_or_hashed": false,
-    "source_model_result_hash_from_sanitized_summary_not_republished": true,
+    "assembly_reads_only_explicit_safe_receipts_and_test_evidence": true,
+    "credential_contents_in_public_ledger": false,
+    "private_auth_config_state_or_raw_log_files_published": false,
+    "api_log_observation": "A reviewed read-only guest observer projected only allowlisted typed fields from a bounded API-log tail; no raw log exported.",
+    "native_diagnostic_result_inferred": false,
     "artifact_basenames_only_no_machine_absolute_paths": true,
-    "artifact_uploads_or_duplicate_bundles_created": false,
-    "index_snapshots": {
-      "backend_at_utc": "2026-12-05T15:20:05.307588+00:00",
-      "web_android_at_utc": "2026-12-05T15:16:26.245198+00:00"
-    },
-    "historical_receipts_remain_unmodified": true
+    "historical_receipts_remain_unmodified": true,
+    "prior_snapshot_handling_preserved_in_history": true,
+    "test_and_runtime_counts_not_summed": true,
+    "source_code_or_hashes_do_not_imply_successful_inference": true
   },
   "artifacts": {
     "backend_index": {
@@ -750,6 +1082,313 @@
       "basename": "runtime-stage.json",
       "bytes": 1367,
       "sha256": "234312c0f5994d21a69cfeda66aa03a538e5d850dcb9015a0da917b04ee7fce8"
+    },
+    "backend_24fc_index": {
+      "basename": "backend-24fc015-validation.json",
+      "bytes": 53621,
+      "sha256": "eeb21f10f61a257c85658c9cf82d79a78153374b7e5718fb3f9664435214c897"
+    },
+    "backend_24fc_junit": {
+      "basename": "thozha-runtime-backend-24fc015.xml",
+      "bytes": 1685132,
+      "sha256": "9c4add1a0fcaf1aa09e5544edda2470beee67ad14f5b15a86f3175405965f8cc"
+    },
+    "backend_24fc_log": {
+      "basename": "thozha-runtime-backend-24fc015.log",
+      "bytes": 241748,
+      "sha256": "6da4fe48e5077748a3ad0b0d55055f61047ea70c929e9e21360691e041aa739e"
+    },
+    "async_safety_checkpoint": {
+      "basename": "codex-async-safety-24fc015.json",
+      "bytes": 4501,
+      "sha256": "11887a3051864a4e81dbd02c886bd579699a22f1cb0ac32fb35167d964af49e5"
+    },
+    "async_safety_junit": {
+      "basename": "thozha-codex-async-safety-v2.xml",
+      "bytes": 7922,
+      "sha256": "aa22b8d4ff2b2d56062ed9029fbc9b372a9606b88932cfaf5d2244101bc2b1c4"
+    },
+    "startup_contract_index": {
+      "basename": "startup-timeout-ec29cf49.json",
+      "bytes": 5509,
+      "sha256": "5f08095485fdbeccf347468ca0b6190cb7f2ad9c20bc98ab307f7c180234548b"
+    },
+    "startup_focused_junit": {
+      "basename": "thozha-platform-startup-timeout-focused-v2.xml",
+      "bytes": 2921,
+      "sha256": "6c43df4771ea2792a009dea2b0cbe8df27403e45e50d1110352c98f6404d5a84"
+    },
+    "startup_combined_junit": {
+      "basename": "thozha-platform-startup-timeout-full.xml",
+      "bytes": 31115,
+      "sha256": "bfe6d48a9b221b7e3dc07ba599a343cac8bd79d4fd2aed8545c9ad9bd8844efe"
+    },
+    "ec29_runtime_index": {
+      "basename": "controller-runtime-progress-ec29cf49.json",
+      "bytes": 23164,
+      "sha256": "ccecd5186b03e6ed54b9f4e09984827efce5011689969f6f44a11d97cc947fc6"
+    },
+    "controller_source_24fc": {
+      "basename": "controller-source-async-delta.json",
+      "bytes": 1942,
+      "sha256": "84216ed89bb8f5c22b7e8a1a031be7b1ff30249e60b8b790194a96f7557c5232"
+    },
+    "controller_v2_result_metadata": {
+      "basename": "result.json",
+      "bytes": 18388,
+      "sha256": "4a212aba2127b27e4e4d09ddab14fc6aac23d2ff2bba74f2ca26b99335ce32c1"
+    },
+    "controller_v2_log_observer": {
+      "basename": "model-probe-log-observer-9ead9b95.result.json",
+      "bytes": 2427,
+      "sha256": "f4436184f7669bfe190b3997518e82171e7b5d085d5587c56ad46115fa328474"
+    },
+    "controller_v3_result_metadata": {
+      "basename": "result.json",
+      "bytes": 17160,
+      "sha256": "2898ea3fe60c0c965b22c12760a1091acaae283fe37feb6cc866bd78a23464f1"
+    },
+    "controller_v3_dispatch": {
+      "basename": "controller-genuine-probe-v3-dispatch.result.json",
+      "bytes": 1509,
+      "sha256": "57bd48342f652a53f72a7cf7cd47a9abedd76216bfd26ad03d23a08ac7e31be2"
+    },
+    "controller_v3_typed_observer": {
+      "basename": "model-probe-log-observer-v3.result.json",
+      "bytes": 3907,
+      "sha256": "cab558ef32d93bc061531108086f76a2f1b26cec23e0b5ccb8fddde9e17792ab"
+    },
+    "controller_v3_dispatch_tests": {
+      "basename": "controller-genuine-probe-v3-dispatch-tests.xml",
+      "bytes": 4658,
+      "sha256": "c818f34705aa3055cac3d44043e6d6dda6a3f19ca026e95a2da478d2f011d4da"
+    },
+    "controller_v3_typed_observer_tests": {
+      "basename": "controller-probe-log-observer-v3-tests.xml",
+      "bytes": 11749,
+      "sha256": "49a47401bab2050f81222053872a086d839733bb3f5cf57b8135e208e5c37dc5"
+    },
+    "controller_24fc_start": {
+      "basename": "controller-async-stream-fix-start.result.json",
+      "bytes": 1466,
+      "sha256": "7cda15a9acec546655db2f06bd4402a1d4f63ceb148a5036481ec1f510a9c9cd"
+    },
+    "controller_24fc_preprobe_health": {
+      "basename": "fd0ac843629b487697f65f5610619a79.result.json",
+      "bytes": 677,
+      "sha256": "3583675d5cc5017ebc77745b2420750395ee0840445b409c0930682b6429b21c"
+    },
+    "current_worker_preflight": {
+      "basename": "controller-worker-preflight.json",
+      "bytes": 1071,
+      "sha256": "97f5b71546bc07844e665d866a9a140e2ad2dbb6310cd6edf9376aca45b811ba"
+    },
+    "current_network_checks": {
+      "basename": "network-chatgpt-session.json",
+      "bytes": 4761,
+      "sha256": "e30899f08ab7dc00729692863b16f93f01a52efa5f007ba9407d51383f03e43a"
+    },
+    "continuation_24fc_zip": {
+      "basename": "Thozha-Revenue-24fc015d-Continuation.zip",
+      "bytes": 1620425,
+      "sha256": "d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4"
+    },
+    "continuation_24fc_preservation": {
+      "basename": "continuation-24fc015-preservation.json",
+      "bytes": 861,
+      "sha256": "def7095f1099623338019ad766255d85fc8b7017ba9096048fa902591bba7934"
+    },
+    "historical_network_check": {
+      "basename": "network-check.json",
+      "bytes": 520,
+      "sha256": "74d27c39c2b0088064934982f413ba66f0e8a746c1a7c3e10b28bf482d4688d6"
+    },
+    "current_network_guest_checks": {
+      "basename": "network-chatgpt-only-os-names-8223255e-3805-4324-b24d-be861620f56c.guest.json",
+      "bytes": 4279,
+      "sha256": "ca3cdfe3c9aa1690b277ab0cd4ee51cfc17095b1997cf4b33542217e95b62244"
+    },
+    "staged_test_review_metadata": {
+      "basename": "disposable-proposal-review.json",
+      "bytes": 2708,
+      "sha256": "263df642ee20aeda2cff3a4434dc1b27e6dbbdf07e2f4f4db23d8c7697209d26",
+      "scope": "Only proposal ID/revision and approval ID/status/expiry were copied into this public ledger; full review text not republished."
     }
+  },
+  "history": {
+    "prior_snapshot_at_utc": "2026-12-05T15:30:33.229371Z",
+    "backend_8825632": {
+      "classification": "full_host_kernel_guarded_suite",
+      "source_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
+      "passed": 10776,
+      "failed": 17,
+      "skipped": 117,
+      "errors": 0,
+      "seconds": 137.46,
+      "exit_code": 1,
+      "junit": {
+        "tests": 10910,
+        "failures": 17,
+        "errors": 0,
+        "skipped": 117,
+        "successful_junit_cases_including_subtests": 10776,
+        "junit_seconds": 136.817
+      },
+      "failure_ids": [
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+        "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+        "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+        "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+        "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+        "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+        "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+        "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+        "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+        "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+        "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+        "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress"
+      ],
+      "failure_comparison": {
+        "final_failure_count": 17,
+        "matches_baseline_exactly": true,
+        "matches_previous_integration_exactly": true,
+        "added_failure_ids": [],
+        "missing_classified_failure_ids": [],
+        "loopback_diagnostic_covers_exact_classified_nine": true,
+        "guest_ipc_diagnostic_covers_exact_classified_eight": true,
+        "separate_diagnostics_union_matches17": true,
+        "original_broad_run_reclassified_as_success": false
+      },
+      "baseline_evidence_source_commit": "5b6a8c27e61e1124f93118aaf1dfd82361d16d29",
+      "guard_unchanged": true,
+      "guard_scope": "Kernel IPv4/IPv6 denial, including localhost; original host also refuses the eight named Unix-socket fixtures.",
+      "artifacts": [
+        "backend_full_junit",
+        "backend_full_log",
+        "original_validation_record",
+        "unchanged_offline_guard",
+        "backend_index"
+      ],
+      "separate_diagnostics": {
+        "fixed_loopback_nine": {
+          "passed": 9,
+          "seconds": 2.31,
+          "exit_code": 0,
+          "scope": "Fixed reviewed literal-loopback diagnostic. Python audit enforcement is not a general kernel sandbox.",
+          "artifacts": [
+            "loopback_nine_junit",
+            "loopback_nine_log"
+          ]
+        },
+        "guest_unix_eight": {
+          "passed": 8,
+          "seconds": 32.83,
+          "exit_code": 0,
+          "guard_unchanged": true,
+          "unit_inactive_and_tree_removed": true,
+          "source_limit": "Exact transferred manifest snapshot, not a final-file rerun. Later Web fixture adds an explicit model; the selected IPC test and authorization statements were reviewed unchanged.",
+          "artifacts": [
+            "guest_unix_eight_junit",
+            "guest_unix_eight_log",
+            "guest_unix_evidence"
+          ]
+        }
+      }
+    },
+    "controller_preflight_f8681c9": {
+      "classification": "actual_credential_free_sandbox_thread_start_imports_and_static_preview_only",
+      "codex_version": "codex-cli 0.169.0",
+      "sandbox_exit_code": 0,
+      "sandbox_checks": {
+        "uid": 1001,
+        "marker_read": true,
+        "write_denied": true,
+        "write_errno": 30,
+        "loopback_denied": true,
+        "network_errno": 1,
+        "network_namespace_changed": true,
+        "seccomp_mode": "2"
+      },
+      "global_user_namespace_restriction_enabled": true,
+      "app_server_initialize": "passed",
+      "ephemeral_readonly_thread_start": "passed",
+      "app_server_process_reaped": true,
+      "runtime_transfer_checkpoint": "f8681c93898e75d215d0800ff4766962d3e276b4",
+      "runtime_validation_status": "runtime_validated_no_auth",
+      "runtime_validation_attempt": 2,
+      "finished_at_utc": "2026-12-05T15:28:19.408868Z",
+      "transferred_files": 27570,
+      "transferred_bytes": 922647031,
+      "all_transferred_file_hashes_reverified": true,
+      "python_import_exit_code": 0,
+      "python_import_timed_out": false,
+      "node_version": "v24.22.3",
+      "static_vite_preview_passed": true,
+      "preview_process_reaped": true,
+      "provider_credentials_transferred": false,
+      "runtime_state_transferred": false,
+      "model_inference_started": false,
+      "authenticated_runtime_and_full_workflow": "still_pending",
+      "qualification": "The transfer/import/preview receipt is pinned to f8681c9, before staged-client checkpoint 65ce05c. These checks do not establish later code transfer, provider authentication, inference or customer execution.",
+      "artifacts": [
+        "controller_sandbox_preflight",
+        "controller_bwrap_package_receipt",
+        "controller_runtime_validation",
+        "controller_runtime_stage_snapshot"
+      ]
+    },
+    "aggregation_handling_at_prior_snapshot": {
+      "new_tests_or_live_requests_performed_for_this_aggregation": false,
+      "only_explicit_safe_artifacts_hashed": true,
+      "credential_password_token_files_read_or_hashed": false,
+      "private_journals_profiles_raw_databases_or_raw_API_logs_read_or_hashed": false,
+      "source_model_result_hash_from_sanitized_summary_not_republished": true,
+      "artifact_basenames_only_no_machine_absolute_paths": true,
+      "artifact_uploads_or_duplicate_bundles_created": false,
+      "index_snapshots": {
+        "backend_at_utc": "2026-12-05T15:20:05.307588+00:00",
+        "web_android_at_utc": "2026-12-05T15:16:26.245198+00:00"
+      },
+      "historical_receipts_remain_unmodified": true
+    },
+    "previous_network_check": {
+      "classification": "earlier_failed_route_check_not_current_connectivity_evidence",
+      "host_passed": false,
+      "controller_passed": false,
+      "artifacts": [
+        "historical_network_check"
+      ]
+    }
+  },
+  "snapshot_scope": "After actual v3 text failure, confirmed owned stop and typed API-log observation; no later native diagnostic result or model retry inferred.",
+  "preservation": {
+    "runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+    "commits_above_baseline": 19,
+    "archive_bytes": 1620425,
+    "archive_sha256": "d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4",
+    "durable_save_confirmed": true,
+    "archive_members_verified": true,
+    "git_bundle_verified_against_recovered_repository": true,
+    "fresh_empty_repository_restore_of_this_continuation": false,
+    "supplements_prior_full_source_archive": true,
+    "archive_snapshot_precedes_v3_attempt": true,
+    "artifacts": [
+      "continuation_24fc_zip",
+      "continuation_24fc_preservation"
+    ]
+  },
+  "publication": {
+    "exact_native_git_push_completed": false,
+    "remote_draft_pr_created": false,
+    "draft_pr_text_prepared": true,
+    "blocker": "Authenticated native Git transport unavailable; connected app commit API cannot preserve exact original commit identities.",
+    "last_saved_status_is_not_fresh_GitHub_check": true,
+    "target_pr_base": "codex/production-integration",
+    "merge_or_main_or_Mac_production_modified": false
   }
 }

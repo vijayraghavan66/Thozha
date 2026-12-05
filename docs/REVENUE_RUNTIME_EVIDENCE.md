@@ -14,18 +14,28 @@ adds the staged acceptance/research client. No production checkout or physical
 device was changed. Time-stamped observations are snapshots; a timed review can
 subsequently expire without any owner decision.
 
+The latest tested runtime checkpoint is
+`24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675`, nineteen commits above the integration
+baseline. `33d0f1853e62826b0d943aacac38f08fee944b3e` adds explicit public-CA
+handling, `ec29cf49ecda9b3faf771eb2d94d606176f27a39` adds a bounded startup option,
+and `24fc015` fixes the pinned asynchronous Codex approval callback and adds safe
+failure diagnostics. These are source identities for the recorded runs, not the
+identity of a later documentation-only commit.
+
 The machine-readable snapshot, exact test identities and safe artifact hashes
 are in [revenue-runtime-validation.json](evidence/revenue-runtime-validation.json).
 
 **The first complete customer-job milestone remains unproved.** The real
 backend, Web app, paired disposable client, isolated Linux worker and test intake
-have been established. The user's official Codex CLI login succeeded, but the
-first real model request failed before inference because the current controller
-host blocks a required Bubblewrap operation. A separate isolated controller is
-being prepared and has passed credential-free sandbox/thread-start checks;
-its authenticated runtime is not yet accepted. No business approval, coding child,
-verified customer artifact, delivery decision, external submission or real
-earnings is claimed.
+have been established. The separate controller contains the exact reviewed
+`24fc015` source and the authorized private development profile. Actual backend
+and Web health were observed before its latest genuine Codex request. That text
+request failed after **27.584 seconds**, with **zero deltas**; image interpretation
+did not run and authenticated model completion remains unverified. Owned failure
+cleanup reaped the probe client and stopped the managed application. **The latest
+recorded service state is STOPPED/inactive; both VMs were retained.** No business
+approval, coding child, verified customer artifact, delivery decision, external
+submission or real earnings is claimed.
 
 The preceding checkpoint remains in [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md).
 Its older counts and limitations are historical. The current service boundary is
@@ -50,19 +60,31 @@ The exact cumulative bundle and prepared draft-PR text must be preserved while
 publication is blocked. The intended PR base remains
 `codex/production-integration`.
 
+The nineteen-commit continuation ZIP was saved and rechecked with SHA-256
+`d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4`.
+It contains the cumulative Git bundle, patch and selected safe evidence and
+supplements the earlier full-source archive. Bundle verification used the
+recovered repository; this small continuation was not restored into an empty
+repository. Its snapshot precedes the latest v3 model attempt, whose separate
+receipts are retained below. Publication and a remote draft PR remain unproved.
+
 ## Actual runtime observations
 
 | Gate | Actual observation | Qualification |
 | --- | --- | --- |
-| Backend and Web | Started with the existing managed platform launcher; real health endpoints responded on private loopback | Startup is not model acceptance |
+| Backend and Web | Exact `24fc015` started with the existing managed launcher and an explicit 120-second startup budget; real API/Web health responded | Historical pre-probe health. Latest owned cleanup left the service STOPPED/inactive |
 | Codex login | Official device login completed successfully in the separate private Thozha profile | Credential contents are excluded from source and evidence |
 | Device enrollment | Signed invitation, P-256 completion, owner-authorized enrollment, one-time claim and actual owner mapping completed | Disposable API client setup; no business approval or physical Android claim |
 | Customer intake | Real paired API created a clearly labeled test customer, opportunity and pending proposal | No real customer, contract or payment |
 | Revenue workspace binding | Existing preset bound to the exact paired owner, test customer and two authored fixture files; loaded through the launcher | Source was copied/hashed, not executed on the host |
 | Worker | Actual Ubuntu 24.04.5 QEMU guest passed the unchanged strict remote preflight | Synthetic boundary input; no model-driven customer execution yet |
-| Separate model controller | Credential-free read-only sandbox and actual app-server initialize/thread-start passed under UID 1001 | No model turn or credential transfer in that preflight |
-| Controller runtime transfer | 27,570 fixed files / 922,647,031 bytes hash-verified; Python/Rust and backend CLI imports, Node/Git and actual static Vite preview passed | Source `f8681c9`; private state/auth not included in that validation; cold initial combined import exceeded 60 seconds, preserved separately |
-| Model request | Actual Web SSE request reached Codex thread creation and failed before inference | Zero model deltas; no model completion or image request |
+| Initial controller preflight | Credential-free read-only sandbox and actual app-server initialize/thread-start passed under UID 1001 | Historical preflight; no model turn or credential transfer in that observation |
+| Initial public runtime transfer | 27,570 fixed files / 922,647,031 bytes hash-verified; Python/Rust and backend CLI imports, Node/Git and actual static Vite preview passed | Historical source `f8681c9`; private state/auth were excluded from that initial validation |
+| Private runtime migration | Authorized stopped development state and intended Codex profile copied to the controller: 28 files, 1,683,771 bytes, integrity checked | No credential contents in public evidence; no provider credentials copied to the worker |
+| Current controller source | Reviewed exact source deltas produced clean commit `24fc015` and tree `21c53aa33a9d0e51d187428cf3e0da9811912f47` | Prepared dependencies were retained; source transfer is not inference |
+| First host model request | Web request failed at thread creation because the original host denied a Bubblewrap operation | Historical 7.606-second failure; distinct from the later controller failures |
+| Controller model requests | v2 failed after 31.277 seconds; v3 on `24fc015` failed after 27.584 seconds | Both produced zero deltas and no completed answer; neither proceeded to an image turn |
+| Latest failure cleanup | v3 probe child reaped; original owned stop confirmed STOPPED/inactive, launcher exit 0 on the same controller boot | No automatic retry or restart; both VMs retained |
 | Read-only live browser | Actual login, AI Workspace, Revenue dashboard and exact hash-verified pending proposal review passed | 3.433 seconds; no approval decision, job start or finance mutation |
 
 The worker has two virtual CPUs and 2 GiB RAM, runs through QEMU TCG, has no host
@@ -82,6 +104,10 @@ is INR 900 with a maximum INR 200 expense budget for the two-file, three-test
 standard-library Python fixture. Its pending review is not a decision. An
 expired review must be refreshed and presented for a new exact human decision;
 it must never be silently treated as approved.
+
+The previously staged review expired at **5 December 2026, 21:00:57 IST**. It was
+not approved. A fresh complete review is required after runtime acceptance; the
+earlier device-login confirmation is not commercial authorization.
 
 ### First actual Codex request: preserved failure
 
@@ -118,13 +144,55 @@ There were no provider credentials in that guest and no inference request.
 The managed launcher now has an explicit `--provider-proxy` option, accepting
 only canonical HTTP at literal `127.0.0.1` on an unprivileged port. It affects
 only the API process; ambient proxy/TLS settings remain filtered. The separately
-reviewed host gateway admits only its three exact Codex HTTPS hosts, has fixed
-connection/header/byte/time limits, preserves upstream denials and does not
-intercept TLS. Its 75 guarded in-memory tests and independent source review are
-not live provider-connectivity evidence. No controller egress is implied merely
-by setting the launcher option.
+reviewed initial multi-host gateway and its 75 guarded in-memory tests are
+historical source evidence. Automatic approval review rejected the broader
+runtime-resume command because it included alternate `api.openai.com` access
+outside the authorized route. That attempt's outcome remains unconfirmed and
+was not replayed. The separately reviewed current gateway permits only
+**`chatgpt.com:443`**, with fixed connection/header/byte/time limits and no direct
+fallback. Ten actual route checks passed: the intended CONNECT/TLS/HEAD path and
+nine required denials. OAuth refresh, API-key endpoints and public-repository
+hosts remain denied by that route; normal SDK refresh enforcement is unchanged.
+TLS verification uses the configured public roots and managed CA, without
+disabling verification. These checks establish neither authentication nor
+Responses/WebSocket or inference success.
 
-### Runtime defect found and corrected
+### Current controller startup and failed streaming
+
+The first managed controller start failed its original 45-second readiness
+deadline. A separate credential-free, network-denied import measurement took
+63.687593 seconds for five imports. That is import overhead under QEMU TCG,
+not model performance. The launcher now accepts an explicit integer startup
+budget from 45 to 120 seconds while retaining the 45-second default. Subsequent
+actual API/Web health was observed with 120 seconds; model, job, network and
+expense limits were not increased.
+
+The latest v3 request used `codex_sdk` and the intended `gpt-6-luna` model through
+the real owner-authenticated Web route. SSE reported accepted, started and
+`engine_stream`, then `generation_failed`. It produced no text, no completion
+event and no matching durable completed answer. The 120-second probe deadline
+was not reached. The local client exited with code 1 and was reaped after 31.628
+seconds; the complete dispatch, including owned stop, took 43.307 seconds.
+Those scopes differ from the 27.584-second text request and are not successful
+inference latency or customer-job performance.
+
+A bounded read-only API-log projection recorded input preparation, approval
+binding, SDK initialization, thread creation, turn creation and entry into
+streaming. It then recorded `EngineConnectionError`, terminal turn status
+`failed`, and SDK error category `other`. Ten turn-error notifications were
+counted; the last said `will_retry=false`. They are not proof of ten HTTP
+requests or ten retries. The observation is timestamp/stream-ID correlation,
+not exact response binding or independently checked clock alignment. It exports
+no raw log, provider message, exception text, prompt or credential.
+
+**The underlying controller failure remains unresolved in this snapshot.** The
+probe's own `RuntimeError` is its failed-completion assertion. Neither the
+elapsed time nor category `other` establishes an authentication, network, TLS or
+model-access cause. The original host failure and both controller attempts remain
+separate evidence. Native diagnostic inspection is a subsequent step, not an
+inferred result.
+
+### Runtime defects found and corrected
 
 The actual production composition is an instrumented security-wrapped engine.
 The Web route previously inspected only a direct model router, so those wrappers
@@ -141,6 +209,20 @@ verified readiness; their adapter is explicitly a test fixture. Independent
 review found no execution-wrapper bypass and identified the missing-model case,
 which was corrected before checkpointing.
 
+The later async SDK review found a separate concrete security defect: setting an
+approval handler on the async wrapper did not replace the actual synchronous
+transport's handler. At `24fc015`, the adapter verifies the pinned SDK object
+layout and binds the actual transport handler **before initialization**. An
+unsupported or already-started layout fails closed. Tools remain disabled and
+the read-only sandbox remains in place. Typed failure diagnostics retain only
+allowlisted classes, stages, categories and bounded numeric codes. Forty-seven
+focused tests passed, overlapping the full suite. The v3 stage evidence shows
+this binding and initialization progressed, but does not establish that the
+earlier defect caused v2 or that the correction enabled successful inference.
+Cancellation during SDK initialization remains an unverified lifecycle gap;
+established-turn cancellation tests and the acceptance runner's owned cleanup
+do not prove that separate case fixed.
+
 ## Verification results
 
 Counts overlap where focused suites are listed. They must not be summed as
@@ -148,7 +230,9 @@ unique tests or presented as real model/customer acceptance.
 
 | Gate | Observed result | Meaning and limit |
 | --- | --- | --- |
-| Full guarded backend at `8825632` | 10,776 passed, 17 failed, 117 skipped; 137.46 seconds | Exit 1. Exact failing identities match the recovered baseline; no new failure IDs |
+| Earlier guarded backend lane at `8825632` | 10,776 passed, 17 failed, 117 skipped; 137.46 seconds | Exit 1; CI marker exclusions applied. Original baseline failure identities preserved |
+| Latest broad guarded backend at `24fc015` | **10,844 passed, 39 failed, 130 skipped, 0 errors** | Exit 1. Includes previously excluded integration cases; console 263.42 seconds, JUnit 197.078 seconds |
+| Async Codex safety/image/stream focused group | 47 passed | 32 newly added async-safety cases; all 47 overlap the broad run; no real model executor |
 | Wrapped-engine regression group | 155 passed, 2 skipped, 1 inherited Unix-socket failure; 5.69 seconds | Real wrappers and HTTP contracts, explicit adapter fixtures |
 | Nine loopback failures in fixed diagnostic scope | 9 passed | Reviewed literal-loopback tests only; external network/DNS/subprocess refusal self-checks retained |
 | Eight Unix-socket failures in Ubuntu guest | 8 passed; 32.83 seconds | Exact original tests/assertions, unchanged kernel network guard, bounded guest unit and confirmed cleanup |
@@ -161,8 +245,18 @@ unique tests or presented as real model/customer acceptance.
 | Android app JVM | 92 passed | Fresh actual app task; 57 standalone contracts overlap |
 | Android APK/lint/optional FCM source | Passed | Lint 0 errors, 113 warnings, 5 hints; no phone installation or live FCM claim |
 
-The broad backend kernel guard has not been weakened.
-Its 17 host failures remain visible even though separately scoped diagnostics
+The broad backend kernel guard has not been weakened. All 10,910 cases shared
+with the earlier lane have identical outcomes. The 32 new async-safety cases
+pass. The broader selection additionally includes 71 previously excluded cases:
+36 pass, 22 fail and 13 skip. The 22 additional failures are four cloud
+connectors, four live Gemma cases, ten Hub dataset cases and four live skills
+cases. Their credential, model, dataset or engine prerequisites are unavailable
+or unresolved here; supplying those prerequisites is not proof that every case
+will pass. **The latest broad result remains 39 failures.** A derived matching
+selection is not another test run. The differing console/JUnit durations are
+retained without claiming they measure the same scope.
+
+The original 17 host failures remain visible even though separately scoped diagnostics
 establish suitable-environment results for the nine loopback and eight IPC
 cases. The guest IPC payload snapshot preceded the wrapper metadata follow-up;
 AST comparison confirmed the selected IPC test and authorization statements
@@ -224,22 +318,29 @@ device modification occurred.
 
 ## Remaining acceptance gates
 
-1. Establish the separate compatible controller without weakening isolation;
-   verify real authenticated model completion, incremental streaming and image
-   interpretation with preserved request/result evidence.
-2. Present the current full proposal for Vijay's exact human decision. Then
-   create clearly test-labeled customer acceptance, run authorized research and
-   independent research verification, and preserve the synthesized packet.
-3. Obtain the actual development-plan decision and run the real coding and
-   separate verification children. Preserve original failure, immutable test
-   hashes, sealed candidate, isolation receipts and verified artifact.
-4. Present the exact delivery review and reconcile clearly labeled test finance;
+1. Diagnose the actual controller stream failure and prove authenticated model
+   completion, incremental streaming and image interpretation. The recorded
+   application remains stopped after owned cleanup; provisioning and source
+   transfer alone do not satisfy this gate.
+2. Refresh and present the full proposal for Vijay's exact human decision, then
+   create explicitly test-labeled customer acceptance. Do not reuse the expired
+   review or infer a decision from the Codex login confirmation.
+3. Run real coding and separate verification children within the exact approved
+   scope and bounded task plan. Preserve original failure, immutable test hashes,
+   sealed candidate, isolation receipts, parent synthesis and verified artifact.
+   A plan outside the inherited scope needs its own actual human decision.
+4. Separately verify authorized research delegation, independent research
+   verification, controlled packet sharing and parent synthesis. A reserved
+   research packet must complete before its dependent development. The staged
+   first fixture has no research reservation; its current network route does not
+   permit GitHub research, and text-only reasoning is not a source-read receipt.
+5. Present the exact delivery review and reconcile clearly labeled test finance;
    actual income must remain unchanged. No provider submission is authorized.
-5. Measure real inference/startup/stream/worker performance and exercise actual
+6. Measure real inference/startup/stream/worker performance and exercise actual
    cancellation, restart and expense-budget enforcement.
-6. Verify the installed Android signer and complete the physical phone review
+7. Verify the installed Android signer and complete the physical phone review
    with Vijay through supported secure connectivity.
-7. Publish the exact branch and draft PR when an authenticated Git transport is
+8. Publish the exact branch and draft PR when an authenticated Git transport is
    available. Do not merge or modify Mac production.
 
 Only the bounded standard-library Python profile is an implemented candidate.
