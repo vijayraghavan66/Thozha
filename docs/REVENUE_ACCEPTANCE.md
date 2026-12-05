@@ -4,7 +4,11 @@ This package exercises **real Thozha APIs with explicitly simulated business rec
 
 The fixture files are authored input. Their existence does not prove a test run. The client unit tests use mocked HTTP and do not prove that a model, worker, phone or customer workflow operates. A successful future fixture run through the actual authenticated model and isolated worker is a separate acceptance result. A paid customer pilot is a further, separately authorized step.
 
-**Current live acceptance status: NOT RUN.** Record each observed gate below. Do not replace an unavailable gate with a fake receipt, a host test command, a browser simulation, or a pytest transport double.
+**The complete live job is not yet accepted.** The actual runtime, paired test
+intake, worker preflight and pending browser review now have partial evidence in
+[REVENUE_RUNTIME_EVIDENCE.md](REVENUE_RUNTIME_EVIDENCE.md). Record each observed
+gate separately. Do not replace an unavailable gate with a fake receipt, a host
+test command, a browser simulation or a pytest transport double.
 
 ## Files and execution boundaries
 
@@ -71,6 +75,17 @@ Prepare records a simulated customer at the reserved non-delivery address `accep
 
 Personally inspect the complete proposal in the Web or Android approval screen: customer and recipient, `test` mode, scope, INR minor units, deadline, acceptance criteria, message, attachments, revision and digest. **Only the real owner decides.** The client has no approval-decision route. A pending, rejected or expired review cannot start a new job. A fresh owner-created review of the identical business payload can be used; a changed payload is refused and needs a deliberately reviewed new run.
 
+The explicit `review` stage also reads the full current proposal review through
+the authenticated API and verifies its payload, operation and record binding.
+It returns the actual status and expiry; it never creates or decides an approval:
+
+```bash
+PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
+  scripts/revenue/acceptance.py review \
+  --config /ABS/PRIVATE/api-profile.json \
+  --state /ABS/PRIVATE/revenue-acceptance-journal
+```
+
 Reviews are time limited. Provision worker/authentication before this step; the remaining preset setup should not require fabricating or extending an approval.
 
 ## 4. Bind the exact host workspace and request real execution
@@ -101,9 +116,61 @@ openjarvis/.venv/bin/python scripts/platform/thozha.py \
   --revenue-workspaces /ABS/PRIVATE/revenue-presets.json
 ```
 
-Use the owner's existing supported model configuration and normal authenticated launch flow. This command is an operator example, not a command this cloud session executed. Do not start a second server over an existing instance; use the launcher's normal lifecycle deliberately. `--upwork-profile` is a separate optional integration opt-in and is **not needed** for this direct simulated acceptance case.
+Use the owner's existing supported model configuration and normal authenticated
+launch flow. These are placeholder operator paths; the actual private runtime
+observations are recorded separately in the evidence ledger. Do not start a
+second server over an existing instance; use the launcher's normal lifecycle
+deliberately. `--upwork-profile` is a separate optional integration opt-in and is
+**not needed** for this direct simulated acceptance case.
 
-After real proposal approval, explicitly attest that the next acceptance record is simulated and start the configured preset:
+### Optional authorized research before development
+
+For the research-inclusive run, first record the simulated customer acceptance
+without requesting development. The same current exact human proposal approval
+is required, and the acceptance is explicitly test data:
+
+```bash
+PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
+  scripts/revenue/acceptance.py accept \
+  --config /ABS/PRIVATE/api-profile.json \
+  --state /ABS/PRIVATE/revenue-acceptance-journal \
+  --attest-simulated-acceptance
+```
+
+The `accept` stage validates the returned job's customer, proposal and complete
+simulated acceptance evidence. It creates no development task. Once accepted,
+choose the bounded public-source question and repository explicitly:
+
+```bash
+PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
+  scripts/revenue/acceptance.py request-research \
+  --config /ABS/PRIVATE/api-profile.json \
+  --state /ABS/PRIVATE/revenue-acceptance-journal \
+  --repository https://github.com/python/cpython \
+  --question 'Read only Lib/unittest/__init__.py. Explain the roles of TestCase, main and defaultTestLoader for independent verification of three immutable tests. Cite the exact file and pinned commit; do not infer that any customer tests have run.'
+```
+
+This is a source/question example, not completed research evidence. It gives
+neither child customer files or proposal attachments. The normalized request and
+exact retry binding are saved before dispatch. A fresh request after development
+has started is refused; an already journaled uncertain request can only be
+retried with the same exact inputs. Research remains bounded by the server's
+30 total reads, 12 per task and deadline.
+
+Use `inspect` to observe the real research parent and its children. Before
+development, the client requires a SEALED packet with the matching canonical
+hash, exact job/proposal/source question, pinned source coverage, distinct
+completed research and verification children and the parent synthesis. It checks
+full result hashes when the supplied summary is not truncated; a truncated
+summary is not treated as the full result. The server remains responsible for
+the actual persisted matching source receipts and completed synthesis.
+
+### Request development
+
+After real proposal approval, start the configured preset. Without a prior
+`accept` stage, this command retains the original combined acceptance/start
+behavior. With a prior stage, it reuses only that exact journaled acceptance;
+with requested research, it refuses to start until the exact packet is sealed:
 
 ```bash
 PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
@@ -114,7 +181,14 @@ PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
   --attest-simulated-acceptance
 ```
 
-This records a clearly labeled simulated customer-acceptance document bound to the exact approved proposal; it does not assert a real customer's consent. Then it invokes the real start API. A queued/running response is not proof of a completed model turn, test, patch or delivery. The client compares the returned input revision with the fixture manifest. If the preset was wrong, it refuses to describe the run as fixture acceptance and tells the owner to stop/review the queued task before granting any development plan. It cannot retroactively prevent a request already accepted by the server and does not claim rollback.
+This records or exactly reuses the clearly labeled simulated acceptance; it does
+not assert a real customer's consent. It then invokes the real start API. A
+queued/running response is not proof of a completed model turn, test, patch or
+delivery. The client compares the returned input revision with the fixture
+manifest and, when applicable, the research packet digest. If either differs,
+it tells the owner to inspect the queued task before approving a development
+plan. It cannot retroactively prevent a request already accepted by the server
+and does not claim rollback.
 
 The real development plan still requires its normal exact owner approval. Check the selected source hashes, immutable tests, bounded file/write/test/repair/duration limits and worker isolation. The coding child must reproduce the original failure before writing. The separate verifier must test the exact sealed candidate with read-only source. There is no project-host execution fallback or automatic approval in the client.
 
@@ -127,7 +201,13 @@ PYTHONPATH=jarvis-link/host/src:openjarvis/src openjarvis/.venv/bin/python \
   --state /ABS/PRIVATE/revenue-acceptance-journal
 ```
 
-Inspect reads the actual server's runtime health, exact owned records, parent task and available artifacts. Before a delivery exists, the public business projection does not yet expose the two bound child IDs; inspect says so. Use the Supervisor timeline for ongoing work. After delivery preparation, inspect reads the exact coder/verifier identities from that server-bound delivery and fetches their actual task status. It does not infer children from similar titles or a model's prose.
+Inspect reads actual runtime health, exact owned records, the current full
+proposal review, requested research and parent task, and available artifacts.
+Before a delivery exists, the public business projection does not yet expose
+the two bound development-child IDs; inspect says so. Use the Supervisor
+timeline for ongoing work. After delivery preparation, inspect reads the exact
+coder/verifier identities from that server-bound delivery and fetches their
+actual task status. It does not infer children from titles or model prose.
 
 Only after the server marks the job independently verified:
 

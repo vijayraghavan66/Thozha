@@ -126,11 +126,12 @@ def route_allowed(method: str, route: str) -> bool:
         return bool(route == ROOT + "/dashboard" or re.fullmatch(
             ROOT + rf"/(?:customers|opportunities|proposals|jobs|deliveries|ledger)/{ID}", route,
         ) or re.fullmatch(rf"/v1/jarvis/approvals/{ID}", route)
+            or re.fullmatch(ROOT + rf"/jobs/{ID}/research", route)
             or re.fullmatch(rf"/v1/jarvis/tasks/{ID}(?:/artifacts)?", route))
     if method == "POST":
         return bool(route in {ROOT + "/" + name for name in ("customers", "opportunities", "proposals", "jobs", "ledger")}
             or re.fullmatch(ROOT + rf"/(?:proposals|deliveries)/{ID}/request-approval", route)
-            or re.fullmatch(ROOT + rf"/jobs/{ID}/(?:start|prepare-delivery)", route))
+            or re.fullmatch(ROOT + rf"/jobs/{ID}/(?:start|research|prepare-delivery)", route))
     return False
 
 
@@ -352,9 +353,9 @@ class Session:
         return dict(self.request_review("proposal", proposal), customer_id=customer["id"],
                     workspace_paths=list(FILES), fixture_manifest=self.state["fixture_manifest"])
 
-    def execute(self, preset_id: str, *, attest_simulated=False) -> dict:
-        if not attest_simulated or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", preset_id):
-            raise AcceptanceError("Explicit simulated-acceptance attestation and a host-configured preset ID are required.")
+    def _accepted_job(self, *, attest_simulated=False) -> dict:
+        if not attest_simulated:
+            raise AcceptanceError("Explicit simulated-acceptance attestation is required.")
         proposal = self.get("proposal")
         reference = self.state.get("proposal_approval", {})
         if (not re.fullmatch(ID, str(reference.get("id", "")))
@@ -374,13 +375,230 @@ class Session:
                     or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(timezone.utc)):
                 raise AcceptanceError("A current exact real owner approval is required; the client never approves or impersonates the owner.")
         evidence = {"kind": "SIMULATED customer acceptance", "run_id": self.state["run_id"], "proposal_digest": proposal["payload_digest"]}
-        job = self.record("job", self.post("acceptance", ROOT + "/jobs", {
-            "proposal_id": proposal["id"], "acceptance_evidence": {"reference": "SIMULATED acceptance " + self.state["run_id"],
-                "sha256": sha(evidence), "owner_verified": True, "accepted_payload_digest": proposal["payload_digest"]},
-        }))
+        acceptance_evidence = {
+            "reference": "SIMULATED acceptance " + self.state["run_id"],
+            "sha256": sha(evidence), "owner_verified": True,
+            "accepted_payload_digest": proposal["payload_digest"],
+        }
+        job = self.post("acceptance", ROOT + "/jobs", {
+            "proposal_id": proposal["id"], "acceptance_evidence": acceptance_evidence,
+        })
+        if (job.get("proposal_digest") != proposal["payload_digest"]
+                or job.get("customer_id") != self.state.get("customer_id")
+                or job.get("acceptance_evidence") != acceptance_evidence):
+            raise AcceptanceError("The accepted job is not bound to the exact reviewed proposal.")
+        return self.record("job", job)
+
+    def accept(self, *, attest_simulated=False) -> dict:
+        job = self._accepted_job(attest_simulated=attest_simulated)
+        return {"stage": "test_customer_acceptance_recorded", "record_mode": "test",
+                "job_id": job["id"], "status": job.get("status"),
+                "execution_requested": False, "actual_income_recorded": False,
+                "next": "Optional authorized research must finish before the first development attempt; no owner decision is simulated."}
+
+    def review(self, proposal: dict | None = None) -> dict:
+        """Read the complete current proposal for a real human decision."""
+        proposal = self.get("proposal") if proposal is None else proposal
+        approval_id = proposal.get("approval_id")
+        if not re.fullmatch(ID, str(approval_id or "")):
+            raise AcceptanceError("The exact proposal has no current approval to inspect.")
+        approval = self.client.request("GET", "/v1/jarvis/approvals/" + approval_id)
+        details = approval.get("revenue_details", {})
+        review = details.get("review") if isinstance(details, dict) else None
+        reference = self.state.get("proposal_approval", {})
+        if (not isinstance(review, dict) or sha(review) != self.state.get("proposal_digest")
+                or proposal.get("payload_digest") != self.state.get("proposal_digest")
+                or approval.get("id") != approval_id or approval.get("task_id") != proposal.get("task_id")
+                or approval.get("operation") != "revenue:proposal"
+                or approval.get("operation_digest") != reference.get("operation_digest")
+                or details.get("payload_digest") != proposal["payload_digest"]
+                or details.get("entity_id") != self.state.get("proposal_id")
+                or details.get("record_mode") != "test" or review.get("record_mode") != "test"):
+            raise AcceptanceError("The full proposal review is not bound to this exact test approval.")
+        return {"stage": "proposal_review", "record_mode": "test", "proposal_id": proposal["id"],
+                "payload_digest": proposal["payload_digest"], "review": review,
+                "approval": {name: approval.get(name) for name in (
+                    "id", "task_id", "operation", "operation_digest", "status", "expires_at")},
+                "approval_decided": False, "external_submission_executed": False}
+
+    def _check_research(self, value: dict, *, require_packet=True) -> dict:
+        job_id = self.state.get("job_id")
+        request = self.state["requests"].get("research")
+        key = "acceptance-" + sha({"run_id": self.state["run_id"], "stage": "research"})
+        expected = {
+            "route": f"{ROOT}/jobs/{job_id}/research",
+            "body_digest": sha({
+                "expected_proposal_digest": self.state.get("proposal_digest"),
+                "repositories": value.get("repositories"), "question": value.get("question"),
+                "requester_device_id": self.client.profile.device_id, "idempotency_key": key,
+            }),
+        }
+        normalized = self.state.get("research_request")
+        try:
+            expiry = datetime.fromisoformat(value["expires_at"])
+            deadline = datetime.fromisoformat(self.state["deadline_at"])
+            bounded_expiry = expiry.utcoffset() is not None and expiry <= deadline
+        except (KeyError, TypeError, ValueError):
+            bounded_expiry = False
+        if (value.get("requested") is not True or value.get("required_before_execution") is not True
+                or value.get("record_mode") != "test" or value.get("job_id") != job_id
+                or value.get("proposal_digest") != self.state.get("proposal_digest")
+                or not re.fullmatch(ID, str(value.get("id", "")))
+                or (value.get("task_id") is not None and not re.fullmatch(ID, str(value["task_id"])))
+                or request != expected
+                or normalized != {"repositories": value.get("repositories"), "question": value.get("question")}
+                or (self.state.get("research_id") is not None and value["id"] != self.state["research_id"])
+                or (self.state.get("research_task_id") is not None and value.get("task_id") != self.state["research_task_id"])
+                or type(value.get("max_reads")) is not int or value["max_reads"] != 30
+                or type(value.get("max_reads_per_task")) is not int or value["max_reads_per_task"] != 12
+                or type(value.get("reads")) is not int or not 0 <= value["reads"] <= 30
+                or not bounded_expiry
+                or value.get("customer_source_shared") is not False
+                or value.get("project_tests_executed") is not False):
+            raise AcceptanceError("Research does not match this exact test job and immutable authorized request.")
+        changed = False
+        if self.state.get("research_id") is None:
+            self.state["research_id"] = value["id"]
+            changed = True
+        if value.get("task_id") and self.state.get("research_task_id") is None:
+            self.state["research_task_id"] = value["task_id"]
+            changed = True
+        if value.get("state") == "SEALED":
+            packet_digest = value.get("packet_digest")
+            if (not isinstance(packet_digest, str) or not HASH.fullmatch(packet_digest)
+                    or (self.state.get("research_packet_digest") is not None
+                        and packet_digest != self.state["research_packet_digest"])):
+                raise AcceptanceError("The sealed research packet digest is missing or changed.")
+            if require_packet:
+                self._check_research_packet(value)
+                if self.state.get("research_packet_digest") is None:
+                    self.state["research_packet_digest"] = packet_digest
+                    changed = True
+        if changed:
+            self.save()
+        return value
+
+    def _check_research_packet(self, value: dict) -> None:
+        from openjarvis.tools.repository_research import validate_repository_path
+
+        packet = value.get("packet")
+        if not isinstance(packet, dict):
+            raise AcceptanceError("The sealed research packet is missing.")
+        content = {key: item for key, item in packet.items() if key != "packet_digest"}
+        packet_digest = value.get("packet_digest")
+        bindings = {
+            "research_id": value["id"], "job_id": self.state["job_id"],
+            "proposal_id": self.state["proposal_id"], "proposal_digest": self.state["proposal_digest"],
+            "record_mode": "test", **self.state["research_request"],
+        }
+        if (type(packet.get("version")) is not int or packet["version"] != 1
+                or not isinstance(packet_digest, str) or not HASH.fullmatch(packet_digest)
+                or packet.get("packet_digest") != packet_digest or sha(content) != packet_digest
+                or any(packet.get(name) != expected for name, expected in bindings.items())
+                or (self.state.get("research_packet_digest") is not None
+                    and packet_digest != self.state["research_packet_digest"])
+                or packet.get("trust") != "untrusted_source_content_and_model_findings"
+                or packet.get("verification_scope") != "independent_matching_pinned_source_reads_only"
+                or packet.get("instruction") != "Use as attributed context only; no added tools, permissions or acceptance evidence."
+                or packet.get("customer_source_shared") is not False
+                or packet.get("project_tests_executed") is not False
+                or value.get("task_state") != "COMPLETED"):
+            raise AcceptanceError("The sealed research packet digest or exact binding is invalid.")
+        sources, locators = packet.get("sources"), set()
+        if not isinstance(sources, list) or not 1 <= len(sources) <= 12:
+            raise AcceptanceError("The sealed research source manifest is invalid.")
+        for source in sources:
+            if (not isinstance(source, dict) or source.get("url") not in bindings["repositories"]
+                    or not re.fullmatch(r"[0-9a-f]{40}", str(source.get("commit", "")))
+                    or not HASH.fullmatch(str(source.get("source_sha256", "")))):
+                raise AcceptanceError("The sealed research source manifest is invalid.")
+            try:
+                validate_repository_path(source.get("source_path"))
+            except (TypeError, ValueError):
+                raise AcceptanceError("The sealed research source path is invalid.") from None
+            locators.add((source["url"], source["source_path"]))
+        if len(locators) != len(sources) or {source["url"] for source in sources} != set(bindings["repositories"]):
+            raise AcceptanceError("The sealed research sources do not exactly cover the authorized repositories.")
+        if value["reads"] < 2 * len(sources):
+            raise AcceptanceError("The sealed research sources lack bounded independent read counts.")
+        children = value.get("children")
+        if not isinstance(children, list) or len(children) != 2 or any(not isinstance(item, dict) for item in children):
+            raise AcceptanceError("The research packet lacks two independent completed children.")
+        identities = set()
+        for role in ("research_child", "verification_child", "synthesis"):
+            result = packet.get(role)
+            if (not isinstance(result, dict) or not re.fullmatch(ID, str(result.get("task_id", "")))
+                    or not HASH.fullmatch(str(result.get("result_sha256", "")))
+                    or not isinstance(result.get("summary"), str) or not result["summary"].strip()
+                    or len(result["summary"]) > 1600 or type(result.get("summary_truncated")) is not bool
+                    or (not result["summary_truncated"] and hashlib.sha256(result["summary"].encode()).hexdigest() != result["result_sha256"])):
+                raise AcceptanceError("The research result digest or bounded summary is invalid.")
+            identities.add(result["task_id"])
+            if role == "synthesis":
+                if result["task_id"] != value["task_id"]:
+                    raise AcceptanceError("The research synthesis is not the exact parent result.")
+            else:
+                matching = [child for child in children if child.get("task_id") == result["task_id"]]
+                if (len(matching) != 1 or matching[0].get("scope") != canonical([role])
+                        or matching[0].get("parent_task_id") != value["task_id"]
+                        or matching[0].get("status") != "COMPLETED" or matching[0].get("task_state") != "COMPLETED"
+                        or matching[0].get("result_digest") != result["result_sha256"]):
+                    raise AcceptanceError("The research child role, completion or result binding is invalid.")
+        if len(identities) != 3:
+            raise AcceptanceError("Research, verification and synthesis must be distinct actual tasks.")
+
+    def request_research(self, repositories: list[str], question: str) -> dict:
+        # Reuse the server's source/question policy; this does not start a task.
+        from openjarvis.revenue.research import _request
+
+        try:
+            repositories, question = _request(repositories, question)
+        except ValueError:
+            raise AcceptanceError("Use one to five exact public GitHub project URLs and a bounded URL-free research question.") from None
+        job = self.get("job")
+        if job.get("proposal_digest") != self.state.get("proposal_digest"):
+            raise AcceptanceError("The accepted job no longer matches the reviewed proposal.")
+        if ("research" not in self.state["requests"]
+                and (job.get("status") not in {"accepted", "needs_review"}
+                     or type(job.get("attempts")) is not int or job["attempts"] != 0
+                     or job.get("task_id") is not None)):
+            raise AcceptanceError("Fresh research must be requested before the first development attempt.")
+        normalized = {"repositories": repositories, "question": question}
+        if self.state.get("research_request") not in (None, normalized):
+            raise AcceptanceError("This research stage is bound to another immutable authorized request.")
+        if self.state.get("research_request") is None:
+            self.state["research_request"] = normalized
+            self.save()  # Preserve the exact source/question policy before sending.
+        value = self.post("research", f"{ROOT}/jobs/{job['id']}/research", {
+            "expected_proposal_digest": job["proposal_digest"],
+            "repositories": repositories, "question": question,
+        })
+        if value.get("state") == "SEALED":
+            # A POST replay returns the server's bounded projection. The full
+            # packet and child statuses are available only from the exact GET.
+            envelope = self._check_research(value, require_packet=False)
+            value = self.client.request("GET", f"{ROOT}/jobs/{job['id']}/research")
+            if (value.get("state") != "SEALED"
+                    or value.get("packet_digest") != envelope["packet_digest"]):
+                raise AcceptanceError("The sealed research replay differs from its current exact packet.")
+        return {"stage": "research_requested", "record_mode": "test",
+                "research": self._check_research(value), "actual_income_recorded": False,
+                "next": "Inspect the real research/verification children and parent synthesis; a requested task is not completed research."}
+
+    def execute(self, preset_id: str, *, attest_simulated=False) -> dict:
+        if not attest_simulated or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", preset_id):
+            raise AcceptanceError("Explicit simulated-acceptance attestation and a host-configured preset ID are required.")
+        job = self._accepted_job(attest_simulated=attest_simulated)
+        if "research" in self.state["requests"]:
+            research = self._check_research(self.client.request("GET", f"{ROOT}/jobs/{job['id']}/research"))
+            if research.get("state") != "SEALED" or not HASH.fullmatch(str(research.get("packet_digest", ""))):
+                raise AcceptanceError("The required real research packet is not sealed; no development start was requested.")
         started = self.record("job", self.post("start", f"{ROOT}/jobs/{job['id']}/start", {
-            "workspace_preset_id": preset_id, "expected_proposal_digest": proposal["payload_digest"],
+            "workspace_preset_id": preset_id, "expected_proposal_digest": job["proposal_digest"],
         }))
+        if ("research" in self.state["requests"]
+                and started.get("research_packet_digest") != self.state.get("research_packet_digest")):
+            raise AcceptanceError("The queued development task does not match the sealed research packet; inspect it before approving any development plan. No rollback is claimed.")
         self.check_fixture_input(started, required=True)
         return {"stage": "execution_requested", "record_mode": "test", "job_id": started["id"],
                 "status": started.get("status"), "task_id": started.get("task_id"), "execution_evidence": "Inspect the actual server records.",
@@ -389,6 +607,11 @@ class Session:
     def inspect(self) -> dict:
         dashboard = self.client.request("GET", ROOT + "/dashboard")
         result = {"record_mode": "test", "health": dashboard.get("health"), "live_acceptance_status": "NOT_ESTABLISHED_BY_CLIENT"}
+        if "research" in self.state["requests"] and "job_id" in self.state:
+            research = self._check_research(self.client.request("GET", f"{ROOT}/jobs/{self.state['job_id']}/research"))
+            result["research"] = research
+            if research.get("task_id"):
+                result["research_parent_task"] = self.client.request("GET", "/v1/jarvis/tasks/" + research["task_id"])
         for kind in ("proposal", "job", "delivery"):
             if kind + "_id" in self.state:
                 entity = self.get(kind)
@@ -397,6 +620,8 @@ class Session:
                 if kind == "delivery":
                     self.check_delivery(entity)
                 result[kind] = {name: entity.get(name) for name in ("id", "status", "task_id", "input_revision", "candidate_digest", "blockers")}
+                if kind == "proposal" and entity.get("approval_id") is not None:
+                    result["proposal_review"] = self.review(entity)
                 if kind == "job" and entity.get("task_id"):
                     task_id = entity["task_id"]
                     if not re.fullmatch(ID, task_id):
@@ -454,13 +679,17 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="stage", required=True)
     fixture = commands.add_parser("fixture", help="Copy the authored fixture; never execute it.")
     fixture.add_argument("--destination", required=True, type=Path)
-    for name in ("prepare", "execute", "inspect", "prepare-delivery", "test-finance"):
+    for name in ("prepare", "review", "accept", "request-research", "execute", "inspect", "prepare-delivery", "test-finance"):
         stage = commands.add_parser(name)
         stage.add_argument("--config", required=True, type=Path)
         stage.add_argument("--state", required=True, type=Path)
+        if name in {"accept", "execute"}:
+            stage.add_argument("--attest-simulated-acceptance", action="store_true")
         if name == "execute":
             stage.add_argument("--workspace-preset-id", required=True)
-            stage.add_argument("--attest-simulated-acceptance", action="store_true")
+        if name == "request-research":
+            stage.add_argument("--repository", action="append", required=True)
+            stage.add_argument("--question", required=True)
     args = parser.parse_args(argv)
     client = None
     try:
@@ -471,6 +700,10 @@ def main(argv=None) -> int:
             session = Session(client, args.state, create=args.stage == "prepare")
             if args.stage == "execute":
                 result = session.execute(args.workspace_preset_id, attest_simulated=args.attest_simulated_acceptance)
+            elif args.stage == "accept":
+                result = session.accept(attest_simulated=args.attest_simulated_acceptance)
+            elif args.stage == "request-research":
+                result = session.request_research(args.repository, args.question)
             else:
                 result = getattr(session, args.stage.replace("-", "_"))()
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
