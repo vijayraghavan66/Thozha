@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import subprocess
@@ -10,6 +11,7 @@ import pytest
 from openjarvis.security.private_files import (
     check_private_directory,
     check_private_file,
+    delete_private_file,
     ensure_private_directory,
     read_private_bytes,
     write_private_bytes,
@@ -146,3 +148,126 @@ def test_task_default_uses_explicit_platform_state_root(tmp_path, monkeypatch):
     analysis = TaskWorkspace("state-test").ensure_agent_analysis_dir()
     check_private_directory(analysis)
     assert analysis.parent.parent.parent == root / "TaskWorkspaces"
+
+
+def test_private_cleanup_requires_exact_bounded_content(tmp_path):
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "cleanup.bin"
+    data = b"delete only these recorded bytes"
+    write_private_bytes(target, data)
+    digest = hashlib.sha256(data).hexdigest()
+    with pytest.raises(PermissionError):
+        delete_private_file(target, expected_sha256="0" * 64, max_bytes=100)
+    with pytest.raises(PermissionError):
+        delete_private_file(target, expected_sha256=digest, max_bytes=3)
+    assert target.read_bytes() == data
+    assert delete_private_file(target, expected_sha256=digest, max_bytes=100)
+    assert not target.exists()
+    assert not delete_private_file(target, expected_sha256=digest, max_bytes=100)
+
+
+def test_private_cleanup_preserves_hardlinks(tmp_path):
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "cleanup.bin"
+    write_private_bytes(target, b"preserve both links")
+    alias = root / "alias.bin"
+    os.link(target, alias)
+    with pytest.raises(PermissionError):
+        delete_private_file(
+            target,
+            expected_sha256=hashlib.sha256(b"preserve both links").hexdigest(),
+            max_bytes=100,
+        )
+    assert target.read_bytes() == alias.read_bytes() == b"preserve both links"
+
+
+def test_failed_private_flush_removes_only_new_partial_file(tmp_path, monkeypatch):
+    from openjarvis.security import private_files
+
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "incomplete.bin"
+    if sys.platform == "win32":
+        api = private_files._Windows()
+        kernel = api.kernel
+
+        class FailedFlush:
+            def __getattr__(self, name):
+                return getattr(kernel, name)
+
+            def FlushFileBuffers(self, handle):
+                raise OSError("injected flush failure")
+
+        api.kernel = FailedFlush()
+        monkeypatch.setattr(private_files, "_Windows", lambda: api)
+    else:
+
+        def failed_flush(fd):
+            raise OSError("injected flush failure")
+
+        monkeypatch.setattr(private_files.os, "fsync", failed_flush)
+    with pytest.raises(OSError, match="injected flush failure"):
+        write_private_bytes(target, b"not durable")
+    assert not target.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptor/name race")
+def test_private_failed_write_preserves_replacement_at_same_name(tmp_path, monkeypatch):
+    from openjarvis.security import private_files
+
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "incomplete.bin"
+    replacement = root / "replacement.bin"
+    write_private_bytes(replacement, b"another file")
+
+    def replace_then_fail(fd):
+        os.replace(replacement, target)
+        raise OSError("injected name replacement")
+
+    monkeypatch.setattr(private_files.os, "fsync", replace_then_fail)
+    with pytest.raises(OSError, match="injected name replacement"):
+        write_private_bytes(target, b"not durable")
+    assert target.read_bytes() == b"another file"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="actual Windows sharing rejection")
+def test_windows_private_cleanup_retries_after_read_handle_is_released(tmp_path):
+    from openjarvis.security.private_files import _Windows
+
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "cleanup.bin"
+    data = b"held by a reader"
+    write_private_bytes(target, data)
+    digest = hashlib.sha256(data).hexdigest()
+    api = _Windows()
+    handle = api.open(target, directory=False)
+    try:
+        with pytest.raises(OSError):
+            delete_private_file(target, expected_sha256=digest, max_bytes=100)
+        assert target.is_file()
+    finally:
+        api.kernel.CloseHandle(handle)
+    assert delete_private_file(target, expected_sha256=digest, max_bytes=100)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="actual NTFS stream inventory")
+def test_windows_private_cleanup_preserves_alternate_streams(tmp_path):
+    root = tmp_path / "private"
+    ensure_private_directory(root)
+    target = root / "cleanup.bin"
+    write_private_bytes(target, b"recorded")
+    with open(str(target) + ":notes", "wb") as stream:
+        stream.write(b"unaccounted data")
+    with pytest.raises(PermissionError, match="alternate data streams"):
+        delete_private_file(
+            target,
+            expected_sha256=hashlib.sha256(b"recorded").hexdigest(),
+            max_bytes=100,
+        )
+    assert target.read_bytes() == b"recorded"
+    with open(str(target) + ":notes", "rb") as stream:
+        assert stream.read() == b"unaccounted data"

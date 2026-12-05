@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
 import os
 import stat
 import sys
@@ -167,6 +168,8 @@ class _Windows:
                 b,
             ),
             (self.kernel, "GetFileInformationByHandle", [p, p], b),
+            (self.kernel, "GetFileInformationByHandleEx", [p, ctypes.c_int, p, u], b),
+            (self.kernel, "SetFileInformationByHandle", [p, ctypes.c_int, p, u], b),
             (self.kernel, "GetFileType", [p], u),
             (self.kernel, "GetFinalPathNameByHandleW", [p, ctypes.c_wchar_p, u, u], u),
             (self.kernel, "ReadFile", [p, p, u, p, p], b),
@@ -415,6 +418,54 @@ class _Windows:
             raise PermissionError("private files must not have additional hard links")
         return info
 
+    def require_default_stream(self, handle) -> None:
+        """Do not erase unaccounted NTFS streams during private-file cleanup."""
+        buffer = ctypes.create_string_buffer(65536)
+        self._require(
+            self.kernel.GetFileInformationByHandleEx(handle, 7, buffer, len(buffer))
+        )
+        raw, offset = buffer.raw, 0
+        while True:
+            if offset + 24 > len(raw):
+                raise PermissionError("private file stream inventory is invalid")
+            following = int.from_bytes(raw[offset : offset + 4], "little")
+            length = int.from_bytes(raw[offset + 4 : offset + 8], "little")
+            if (
+                not length
+                or length % 2
+                or length > 512
+                or offset + 24 + length > len(raw)
+            ):
+                raise PermissionError("private file stream inventory is invalid")
+            try:
+                name = raw[offset + 24 : offset + 24 + length].decode("utf-16-le")
+            except UnicodeDecodeError as exc:
+                raise PermissionError(
+                    "private file stream inventory is invalid"
+                ) from exc
+            if name != "::$DATA":
+                raise PermissionError(
+                    "private cleanup preserves alternate data streams"
+                )
+            if not following:
+                return
+            if (
+                following < 24 + length
+                or following % 8
+                or offset + following >= len(raw)
+            ):
+                raise PermissionError("private file stream inventory exceeds its bound")
+            offset += following
+
+    def mark_deleted(self, handle) -> None:
+        # FILE_DISPOSITION_INFO contains a BOOLEAN, not a four-byte BOOL.
+        disposition = ctypes.c_ubyte(1)
+        self._require(
+            self.kernel.SetFileInformationByHandle(
+                handle, 4, ctypes.byref(disposition), ctypes.sizeof(disposition)
+            )
+        )
+
     def check_acl(self, handle) -> None:
         owner, acl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
         error = self.security.GetSecurityInfo(
@@ -544,7 +595,7 @@ def ensure_private_directory(path: Path, *, parents: bool = False) -> None:
             api.kernel.CloseHandle(handle)
 
 
-def _check(path: Path, *, directory: bool) -> None:
+def _check(path: Path, *, directory: bool, shared_write: bool = False) -> None:
     path = _path(path)
     if not _windows():
         with _posix_parent(path) as parent:
@@ -563,7 +614,9 @@ def _check(path: Path, *, directory: bool) -> None:
         return
     api = _Windows()
     with api.parents(path) as parent:
-        handle = api.open_relative(parent, path.name, directory=directory)
+        handle = api.open_relative(
+            parent, path.name, directory=directory, share=3 if shared_write else 1
+        )
         try:
             api.check_acl(handle)
         finally:
@@ -574,8 +627,13 @@ def check_private_directory(path: Path) -> None:
     _check(path, directory=True)
 
 
-def check_private_file(path: Path) -> None:
-    _check(path, directory=False)
+def check_private_file(path: Path, *, shared_write: bool = False) -> None:
+    """Inspect ownership/type; mutable SQLite files may explicitly share writes.
+
+    This checks metadata only. It does not grant a stable-content read or allow
+    deletion sharing. Immutable evidence readers use ``read_private_bytes``.
+    """
+    _check(path, directory=False, shared_write=shared_write)
 
 
 def read_private_bytes(path: Path, *, max_bytes: int) -> bytes:
@@ -656,10 +714,26 @@ def write_private_bytes(path: Path, data: bytes, *, exclusive: bool = True) -> N
                 0o600,
                 dir_fd=parent,
             )
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+            try:
+                with os.fdopen(fd, "wb", closefd=False) as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(parent)
+            except BaseException:
+                # Remove only the object created by this call. A different
+                # same-user object at the name is preserved for review.
+                try:
+                    current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    held = os.fstat(fd)
+                    if (current.st_dev, current.st_ino) == (held.st_dev, held.st_ino):
+                        _check_posix(held, directory=False)
+                        os.unlink(path.name, dir_fd=parent)
+                except OSError:
+                    pass
+                raise
+            finally:
+                os.close(fd)
         return
     api = _Windows()
     with (
@@ -668,7 +742,12 @@ def write_private_bytes(path: Path, data: bytes, *, exclusive: bool = True) -> N
     ):
         api.check_acl(parent)
         handle = api.open_relative(
-            parent, path.name, directory=False, write=True, attributes=attributes
+            parent,
+            path.name,
+            directory=False,
+            write=True,
+            attributes=attributes,
+            access=0xC0030080,  # READ | WRITE | DELETE | READ_CONTROL | READ_ATTRIBUTES
         )
         try:
             api.check_acl(handle)
@@ -685,5 +764,117 @@ def write_private_bytes(path: Path, data: bytes, *, exclusive: bool = True) -> N
                     raise OSError("private file write made no progress")
                 position += written.value
             api._require(api.kernel.FlushFileBuffers(handle))
+        except BaseException:
+            try:
+                api.info(handle, directory=False)
+                api.require_default_stream(handle)
+                api.mark_deleted(handle)
+            except OSError:
+                pass
+            raise
         finally:
             api.kernel.CloseHandle(handle)
+
+
+def delete_private_file(path: Path, *, expected_sha256: str, max_bytes: int) -> bool:
+    """Delete one private file only while its bounded bytes match the receipt.
+
+    Missing files return False. Unsafe paths, changed content, hard links, and
+    alternate Windows streams are preserved. Windows deletes through the held
+    handle; POSIX checks the name against its pinned descriptor before unlink.
+    """
+    path = _path(path)
+    if (
+        not isinstance(expected_sha256, str)
+        or len(expected_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in expected_sha256)
+        or not isinstance(max_bytes, int)
+        or max_bytes < 0
+    ):
+        raise ValueError("private cleanup requires a digest and a read bound")
+    try:
+        if not _windows():
+            with _posix_parent(path) as parent:
+                _check_posix(os.fstat(parent), directory=True)
+                fd = os.open(
+                    path.name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=parent,
+                )
+                try:
+                    before = os.fstat(fd)
+                    _check_posix(before, directory=False)
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        data = stream.read(max_bytes + 1)
+                    after = os.fstat(fd)
+                    _check_posix(after, directory=False)
+                    named = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    if (
+                        len(data) > max_bytes
+                        or hashlib.sha256(data).hexdigest() != expected_sha256
+                        or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                        or (named.st_dev, named.st_ino) != (after.st_dev, after.st_ino)
+                    ):
+                        raise PermissionError(
+                            "private cleanup content or identity changed"
+                        )
+                    os.unlink(path.name, dir_fd=parent)
+                    os.fsync(parent)
+                finally:
+                    os.close(fd)
+            return True
+        api = _Windows()
+        with api.parents(path) as parent:
+            api.check_acl(parent)
+            handle = api.open_relative(
+                parent, path.name, access=0x80030080, share=0
+            )  # READ | DELETE | READ_CONTROL | READ_ATTRIBUTES; no concurrent writes
+            try:
+                api.check_acl(handle)
+                before = api.info(handle, directory=False)
+                if (before.size_high << 32 | before.size_low) > max_bytes:
+                    raise PermissionError("private cleanup file exceeds its read bound")
+                api.require_default_stream(handle)
+                digest, remaining = hashlib.sha256(), max_bytes + 1
+                while remaining:
+                    size = min(remaining, 65536)
+                    buffer, received = (
+                        ctypes.create_string_buffer(size),
+                        ctypes.c_uint32(),
+                    )
+                    api._require(
+                        api.kernel.ReadFile(
+                            handle, buffer, size, ctypes.byref(received), None
+                        )
+                    )
+                    if not received.value:
+                        break
+                    digest.update(buffer.raw[: received.value])
+                    remaining -= received.value
+                after = api.info(handle, directory=False)
+                if (
+                    not remaining
+                    or digest.hexdigest() != expected_sha256
+                    or any(
+                        getattr(before, key) != getattr(after, key)
+                        for key in (
+                            "volume",
+                            "index_low",
+                            "index_high",
+                            "size_low",
+                            "size_high",
+                            "write_low",
+                            "write_high",
+                            "links",
+                        )
+                    )
+                ):
+                    raise PermissionError("private cleanup content or identity changed")
+                api.require_default_stream(handle)
+                api.mark_deleted(handle)
+            finally:
+                api.kernel.CloseHandle(handle)
+        return True
+    except FileNotFoundError:
+        return False
