@@ -29,8 +29,10 @@ are in [revenue-runtime-validation.json](evidence/revenue-runtime-validation.jso
 backend, Web app, paired disposable client, isolated Linux worker and test intake
 have been established. The separate controller contains the exact reviewed
 `24fc015` source and the authorized private development profile. Actual backend
-and Web health were observed before its latest genuine Codex request. That text
-request failed after **27.584 seconds**, with **zero deltas**; image interpretation
+and Web health were observed before its latest genuine Codex request. The v4
+attempt ended with **ReadTimeout after 120.002 seconds**, without a completed
+text-probe record. Partial stream events were not preserved by the interrupted
+client, so this result does not establish a zero-delta count. Image interpretation
 did not run and authenticated model completion remains unverified. Owned failure
 cleanup reaped the probe client and stopped the managed application. **The latest
 recorded service state is STOPPED/inactive; both VMs were retained.** No business
@@ -109,6 +111,76 @@ The actual restoration already used checked subprocess results and the correct
 explicit index environment; its recorded verification is unaffected. The small
 instruction sanity check is not a second project restore or runtime acceptance.
 
+The subsequent `11fdf9c9a261a2da6627cec351fcf99c6be431fd` continuation preserves
+all 23 commits above that baseline. Its 1,841,679-byte ZIP has SHA-256
+`b6c02bbf7aa0dd956dc41018c4e659f99a35a701027a93988ccc69268ac369c5`
+and was saved with its README, manifest and validation receipt. It requires the
+complete `d7acfd98` recovery companion. Verification advanced the independently
+restored bare repository to the exact new head/tree and all 3,799 reachable
+objects; it was not another empty-repository restore. All 49 ZIP members and
+48 checksum entries verified. Publication remains blocked; the newly inspected
+GitHub capabilities still expose no authenticated native Git or raw commit/pack
+import route that preserves the existing commits unchanged.
+
+### Restricted runtime recovery and the v4 attempt
+
+The earlier v3 failure led to a reviewed correction allowing exactly
+`chatgpt.com:443` and `auth.openai.com:443` in the controller's opaque TLS proxy.
+The first replacement's public host gate failed: OAuth CONNECT returned 408
+after 5.011 seconds. A separate credential-free host observation subsequently
+received upstream CONNECT 200 after 6.302 seconds. The revised proxy allows a
+bounded 12 seconds for that one host's upstream header; the other connection,
+resource and destination restrictions remain in force. Normal certificate and
+hostname verification remains enabled.
+
+The first replacement session was lost without a terminal exit or guest
+shutdown receipt. Read-only image checks found no conflicting writer or reported
+corruption; they did not establish guest filesystem quiescence. The separately
+reviewed recovery retained the overlays and started a new controller boot
+`9b27b372-51dc-49ed-8e57-af650f3f2cdf`, run
+`f29658e05f0249e89af9fd45e08a0ab8`. Fresh checks verified clean exact `24fc015`
+source, the enforced sandbox and all 113 trusted roots. Host and controller
+worker preflights passed with confirmed disposable-task cleanup. Both host and
+guest public network diagnostics passed all ten cases, including eight denied
+destinations and verified TLS to both allowed hosts. The guest auth-host HEAD
+returned 302; the redirect was not followed. These are connectivity and isolation
+proofs, not authenticated inference or customer execution.
+
+One reviewed managed start used the existing platform launcher with its bounded
+120-second startup setting. Ordinary health observations first recorded Web
+ready/API not ready and then both healthy. These polling observations do not
+measure the precise startup completion time. Immediately before v4, the fixed
+dispatcher rechecked the effective timeout, live owned processes, actual running
+source and API/Web health. The preflight took 5.798 seconds.
+
+The sole v4 attempt used the real Web owner session and intended `gpt-6-luna`
+Codex SDK. Login succeeded and readiness returned HTTP 200 with the engine still
+`unknown`/`preflight`; readiness overall was `degraded`. After 120.002 seconds,
+the client recorded `ReadTimeout`, `failed_or_unconfirmed` and an empty completed
+probe list. No image input was created. This does not identify an authentication
+failure, prove that no inference occurred, or establish a partial-stream count.
+No successful text, image, durable-result or runtime-authentication acceptance
+is claimed. The read-only failure diagnosis is tracked separately.
+
+The client exited 1 and was reaped after 120.298 seconds. The dispatcher completed
+after 132.413 seconds and confirmed one owned managed stop to STOPPED/inactive
+on the same boot. Both VMs were retained, with no automatic retry or restart.
+The client receipt is SHA-256
+`1d5e9b3f938ed350a4c9f26242936bd0e526bb0b949bf11559317abb4b31ffa5`;
+the dispatcher receipt is
+`b02519bc4738953b508b7e737aaee9abf704299f68d8e0e8e562bf5ffb36f810`.
+
+There were 120 resource snapshots over 119.166763 seconds between samples.
+Sampled controller QEMU RSS peaked at 2,133,762,048 bytes with a 59.93-second CPU
+counter increase; sampled worker QEMU RSS peaked at 849,952,768 bytes with a 3.60-second increase.
+These include all work within each VM. They are not isolated inference latency,
+provider expense, successful assistant throughput or customer-job performance.
+
+Separate offline checks recorded 31 header-boundary, 35 recovery, 39 fresh-proof,
+24 managed-start, 7 probe-client and 51 final-dispatcher passes. These runs are
+not added into a unique-test total and do not replace genuine runtime acceptance
+or alter the broad backend run's 39 failures.
+
 ## Actual runtime observations
 
 | Gate | Actual observation | Qualification |
@@ -124,9 +196,10 @@ instruction sanity check is not a second project restore or runtime acceptance.
 | Private runtime migration | Authorized stopped development state and intended Codex profile copied to the controller: 28 files, 1,683,771 bytes, integrity checked | No credential contents in public evidence; no provider credentials copied to the worker |
 | Current controller source | Reviewed exact source deltas produced clean commit `24fc015` and tree `21c53aa33a9d0e51d187428cf3e0da9811912f47` | Prepared dependencies were retained; source transfer is not inference |
 | First host model request | Web request failed at thread creation because the original host denied a Bubblewrap operation | Historical 7.606-second failure; distinct from the later controller failures |
-| Controller model requests | v2 failed after 31.277 seconds; v3 on `24fc015` failed after 27.584 seconds | Both produced zero deltas and no completed answer; neither proceeded to an image turn |
-| Latest failure cleanup | v3 probe child reaped; original owned stop confirmed STOPPED/inactive, launcher exit 0 on the same controller boot | No automatic retry or restart; both VMs retained |
-| Native failure-log observation | A read-only snapshot query found 16 WebSocket connection-failure records among 49 WARN/ERROR rows in the v3 time window | Underlying cause remains unresolved; no new model request. Source files stayed stable, temporary copy cleanup passed and the unit remained inactive |
+| Historical controller model requests | v2 failed after 31.277 seconds; v3 on `24fc015` failed after 27.584 seconds | Both recorded zero deltas and no completed answer; neither proceeded to an image turn |
+| Latest controller model request | v4 timed out after 120.002 seconds, with no completed probe record; actual owner login and readiness endpoint responded | Partial SSE events were not preserved; delta count and inference completion remain unknown. No image turn was reached |
+| Latest failure cleanup | v4 probe child exited 1 and was reaped; one owned managed stop confirmed STOPPED/inactive on the same controller boot | No automatic retry or restart; both VMs retained. The status subprocess exit code is not an application-start completion receipt |
+| Historical native failure-log observation | Bounded snapshot queries found WebSocket failures and nine request-send retry displays naming the official OAuth token endpoint in the v3 window | The exact-host route correction now passes public connectivity checks. This historical association does not explain the later v4 timeout; its separate diagnosis remains pending |
 | Read-only live browser | Actual login, AI Workspace, Revenue dashboard and exact hash-verified pending proposal review passed | 3.433 seconds; no approval decision, job start or finance mutation |
 
 The worker has two virtual CPUs and 2 GiB RAM, runs through QEMU TCG, has no host
@@ -190,16 +263,16 @@ reviewed initial multi-host gateway and its 75 guarded in-memory tests are
 historical source evidence. Automatic approval review rejected the broader
 runtime-resume command because it included alternate `api.openai.com` access
 outside the authorized route. That attempt's outcome remains unconfirmed and
-was not replayed. The separately reviewed current gateway permits only
+was not replayed. At the historical v3 checkpoint, the separately reviewed gateway permitted only
 **`chatgpt.com:443`**, with fixed connection/header/byte/time limits and no direct
 fallback. Ten actual route checks passed: the intended CONNECT/TLS/HEAD path and
 nine required denials. OAuth refresh, API-key endpoints and public-repository
-hosts remain denied by that route; normal SDK refresh enforcement is unchanged.
+hosts were denied by that route; normal SDK refresh enforcement was unchanged.
 TLS verification uses the configured public roots and managed CA, without
 disabling verification. These checks establish neither authentication nor
 Responses/WebSocket or inference success.
 
-### Current controller startup and failed streaming
+### Historical controller startup and v3 failed streaming
 
 The first managed controller start failed its original 45-second readiness
 deadline. A separate credential-free, network-denied import measurement took
@@ -280,18 +353,18 @@ the actual query took 53.718 ms with the same stable source files, verified
 schema, confirmed cleanup and stopped unit. Unknown URL variants remain opaque.
 No token, credential, arbitrary URL, header or raw field was exported.
 
-This identifies an actionable configuration mismatch: the current isolated
-gateway permits `chatgpt.com:443` but deliberately denies `auth.openai.com:443`,
-which the intended SDK attempted to use for authentication. A narrowly bounded
-two-host correction is being prepared and independently reviewed; **it has not
-been activated in this snapshot**. The previous broader API-route rejection is
-preserved. The prospective CONNECT rule can restrict hosts and ports, not an
-HTTPS path. API-key endpoints, arbitrary destinations and direct guest egress
-must remain denied. No token expiry, invalidity, successful authentication or
-completed provider request follows from these observations.
+This identified the v3 configuration mismatch: its isolated gateway permitted
+`chatgpt.com:443` but denied `auth.openai.com:443`, which the intended SDK attempted
+to use for authentication. The subsequently reviewed two-host correction and
+actual public checks are recorded above, followed by the separate failed v4
+attempt. The previous broader API-route rejection remains preserved. The current
+CONNECT rule restricts hosts and ports, without claiming an HTTPS path restriction.
+API-key endpoints, arbitrary destinations and direct guest egress remain denied.
+No token expiry, invalidity, successful authentication or completed provider
+request follows from these historical native observations.
 
-**The OAuth routing mismatch is identified; successful repair and the lower-level
-transport outcome remain unverified in this snapshot.** The
+**The v3 diagnostic identified the OAuth routing mismatch; it did not establish
+a successful repair or the lower-level transport outcome.** That
 probe's own `RuntimeError` is its failed-completion assertion. The pinned native
 source logs only a `Tls` or `Unknown` stage on its WebSocket connection-failure
 line, not the underlying error object. The observation therefore narrows the

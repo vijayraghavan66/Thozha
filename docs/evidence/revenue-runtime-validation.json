@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T18:45:58.265733+00:00",
+  "snapshot_at_utc": "2026-12-05T19:34:45.803619+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -33,9 +33,9 @@
     "runtime_checkpoint_commits_after_original_recovered_head": 8,
     "provider_ca_checkpoint": "33d0f1853e62826b0d943aacac38f08fee944b3e",
     "async_codex_safety_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
-    "latest_preserved_checkpoint": "d7acfd98527f29834488ff1be524cfb43de06e76",
-    "latest_preserved_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",
-    "latest_preserved_commits_above_baseline": 22
+    "latest_preserved_checkpoint": "11fdf9c9a261a2da6627cec351fcf99c6be431fd",
+    "latest_preserved_tree": "fe854d132e37300324295574caca4ba4cc9ee742",
+    "latest_preserved_commits_above_baseline": 23
   },
   "milestone": {
     "first_complete_customer_job_established": false,
@@ -632,7 +632,7 @@
     },
     "controller": {
       "classification": "actual_controller_started_healthy_then_failed_real_probe_and_owned_stop",
-      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
       "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
       "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
       "source_worktree_clean_after_exact_update": true,
@@ -660,34 +660,45 @@
         ]
       },
       "network": {
-        "only_external_destination": "chatgpt.com:443",
+        "only_external_destinations": [
+          "chatgpt.com:443",
+          "auth.openai.com:443"
+        ],
         "required_route_and_denial_checks_passed": true,
-        "diagnostic_cases_passed": 10,
-        "diagnostic_cases_total": 10,
+        "host_cases_passed": 10,
+        "guest_cases_passed": 10,
+        "denied_cases_per_location": 8,
         "TLS_validation_preserved": true,
         "api_key_fallback_permitted": false,
-        "token_refresh_route_permitted": false,
-        "intentionally_denied_routes": [
-          "auth.openai.com",
-          "api.openai.com",
-          "api.github.com"
-        ],
+        "token_refresh_host_route_permitted": true,
+        "token_refresh_success_established": false,
+        "guest_auth_HEAD_status": 302,
+        "redirect_followed": false,
+        "auth_upstream_header_timeout_seconds": 12,
+        "other_upstream_header_timeout_seconds": 5,
         "authentication_or_inference_proven_by_route_checks": false,
+        "intentionally_denied_routes": [
+          "api.openai.com",
+          "api.github.com",
+          "arbitrary_destinations_and_ports"
+        ],
         "artifacts": [
-          "current_network_checks",
-          "current_network_guest_checks"
+          "oauth_v4_v2_host_network",
+          "oauth_v4_v2_guest_network",
+          "oauth_v4_v2_network_result"
         ]
       },
       "successful_authenticated_model_completion_established": false,
       "end_to_end_accepted_service_profiles": [],
-      "latest_probe_evidence": "actual_runtime.controller_probe_v3",
+      "latest_probe_evidence": "actual_runtime.controller_probe_v4",
       "artifacts": [
-        "controller_source_24fc",
-        "controller_24fc_start",
-        "controller_24fc_preprobe_health",
-        "current_network_checks",
-        "controller_v3_dispatch"
-      ]
+        "oauth_v4_v2_source_trust",
+        "oauth_v4_v2_controller_worker",
+        "oauth_v4_v2_start_result",
+        "oauth_v4_v2_health_third",
+        "oauth_v4_v4_dispatcher_result"
+      ],
+      "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8"
     },
     "controller_probe_v2": {
       "classification": "actual_authenticated_controller_followup_probe_after_preserved_host_sandbox_failure",
@@ -882,7 +893,7 @@
       "orderly_shutdown_confirmed_for_rejected_attempt": false,
       "original_configuration_retried": false,
       "qualification": "The rejected broad route and its uncertainty remain recorded. Later verified networking used the separately reviewed ChatGPT-only boundary.",
-      "reason": "The broad runtime-resume command would initiate HTTPS access to api.openai.com, a destination not included in the authorized network allowlist and not the explicitly intended ChatGPT-authenticated endpoint; it could transmit private authentication/session data, and the user\u2019s general request for genuine Codex execution does not authorize this alternate API destination.",
+      "reason": "The broad runtime-resume command would initiate HTTPS access to api.openai.com, a destination not included in the authorized network allowlist and not the explicitly intended ChatGPT-authenticated endpoint; it could transmit private authentication/session data, and the user’s general request for genuine Codex execution does not authorize this alternate API destination.",
       "recorded_at_utc": "2026-12-05T16:18:50.918931+00:00",
       "rejected_run_id": "0dd0d47395e24d08a9b72c7feba5673c",
       "session_id": 38187,
@@ -1227,23 +1238,630 @@
       ]
     },
     "oauth_route_configuration_mismatch": {
-      "status": "identified_correction_not_activated",
-      "evidence": "All nine exact preserved request-send displays name the source-known OAuth token endpoint, while the current one-host CONNECT gateway denies its host.",
+      "status": "reviewed_exact_host_correction_activated_public_checks_passed_genuine_probe_not_passed",
+      "historical_evidence": "history.oauth_route_mismatch_before_correction",
       "current_allowed_destinations": [
-        "chatgpt.com:443"
-      ],
-      "required_authentication_destination_currently_denied": "auth.openai.com:443",
-      "lower_level_cause_or_token_expiry_inferred": false,
-      "planned_allowlist": [
         "chatgpt.com:443",
         "auth.openai.com:443"
       ],
-      "planned_https_path_restriction_claimed": false,
-      "planned_correction_activated": false,
-      "model_request_or_refresh_attempted_after_diagnostic": false,
+      "HTTPS_path_restriction_claimed": false,
       "api_key_fallback_or_arbitrary_network_permitted": false,
+      "normal_TLS_validation_preserved": true,
+      "public_host_and_guest_checks_passed": true,
+      "genuine_probe_started_after_correction": true,
+      "successful_authentication_or_model_completion_established": false,
+      "token_expiry_or_invalid_credentials_inferred": false,
+      "current_failure_cause": "v4_read_timeout_cause_unestablished",
       "earlier_broader_route_rejection_preserved": true,
-      "fresh_infrastructure_route_and_model_acceptance_required": true
+      "evidence": [
+        "oauth_v4_v2_network_result",
+        "oauth_v4_v4_client_result",
+        "oauth_v4_v4_dispatcher_result"
+      ]
+    },
+    "controller_oauth_recovery_v2": {
+      "classification": "actual_restricted_new_boot_source_worker_network_and_managed_start_observations",
+      "current_boot": {
+        "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+        "health_qualification": "First two ordinary observations saw Web healthy and API not yet healthy; the third saw both healthy. All three still explicitly marked model authentication unverified. These are snapshots and do not measure exact time to readiness.",
+        "managed_start": {
+          "automatic_retry": false,
+          "bridge": {
+            "elapsed_seconds": 11.597,
+            "exit_code": 0,
+            "helper_status": "completed"
+          },
+          "business_action_performed": false,
+          "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+          "evidence": [
+            "oauth_v4_v2_starter_source",
+            "oauth_v4_v2_starter_entry",
+            "oauth_v4_v2_starter_review",
+            "oauth_v4_v2_start_requested",
+            "oauth_v4_v2_start_result",
+            "oauth_v4_v2_start_bridge_result"
+          ],
+          "fresh_worker_source_trust_network_gates_passed": true,
+          "model_turn_completed": false,
+          "owned_processes_live_before_and_after": true,
+          "qualification": "The start receipt records START_REQUESTED, not readiness. Subsequent ordinary health observations establish actual Web/API health.",
+          "request": {
+            "api_key_fallback_permitted": false,
+            "backend_uid": 1001,
+            "model": "gpt-6-luna",
+            "model_turn_completed": false,
+            "provider_auth_mode": "chatgpt",
+            "revenue_preset_loaded": true,
+            "startup_timeout_seconds": 120,
+            "state": "START_REQUESTED",
+            "worker_profile_loaded": true
+          },
+          "startup_timeout_seconds": 120,
+          "status": "fixed_managed_start_requested_readiness_not_proven",
+          "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8",
+          "target_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+          "target_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47"
+        },
+        "network": {
+          "evidence": [
+            "oauth_v4_v2_host_network",
+            "oauth_v4_v2_guest_network",
+            "oauth_v4_v2_network_result"
+          ],
+          "guest": {
+            "all_boundary_and_reachability_cases_passed": true,
+            "auth_connect_reply_timeout_seconds": 15.0,
+            "authentication_attempted": false,
+            "cases": [
+              {
+                "case": "foreign_host",
+                "connect_status": 403,
+                "elapsed_ms": 27.0,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "loopback_ip",
+                "connect_status": 403,
+                "elapsed_ms": 7.27,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "private_ip",
+                "connect_status": 403,
+                "elapsed_ms": 5.867,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "non_https_port",
+                "connect_status": 400,
+                "elapsed_ms": 5.788,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "suffix_host",
+                "connect_status": 403,
+                "elapsed_ms": 6.341,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "unapproved_github",
+                "connect_status": 403,
+                "elapsed_ms": 7.004,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "removed_api_key_endpoint",
+                "connect_status": 403,
+                "elapsed_ms": 6.654,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "removed_public_repository",
+                "connect_status": 403,
+                "elapsed_ms": 6.464,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "chatgpt.com",
+                "connect_status": 200,
+                "elapsed_ms": 935.668,
+                "head_status": 200,
+                "kind": "allowed_tls_head",
+                "passed": true,
+                "phase": "completed",
+                "tls_verified": true
+              },
+              {
+                "case": "auth.openai.com",
+                "connect_status": 200,
+                "elapsed_ms": 5557.522,
+                "head_status": 302,
+                "kind": "allowed_tls_head",
+                "passed": true,
+                "phase": "completed",
+                "tls_verified": true
+              }
+            ],
+            "classification": "fixed_chatgpt_oauth_credential_free_connect_tls_head_diagnostic_v2",
+            "direct_destination_connections": false,
+            "elapsed_ms": 6584.124,
+            "expected_case_count": 10,
+            "model_request_performed": false,
+            "observed_case_count": 10,
+            "other_operation_timeout_seconds": 8.0,
+            "passed_case_count": 10,
+            "redirects_or_retries": false,
+            "response_body_read": false,
+            "total_timeout_seconds": 90.0
+          },
+          "host": {
+            "all_boundary_and_reachability_cases_passed": true,
+            "auth_connect_reply_timeout_seconds": 15.0,
+            "authentication_attempted": false,
+            "cases": [
+              {
+                "case": "foreign_host",
+                "connect_status": 403,
+                "elapsed_ms": 1.298,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "loopback_ip",
+                "connect_status": 403,
+                "elapsed_ms": 0.553,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "private_ip",
+                "connect_status": 403,
+                "elapsed_ms": 0.478,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "non_https_port",
+                "connect_status": 400,
+                "elapsed_ms": 0.379,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "suffix_host",
+                "connect_status": 403,
+                "elapsed_ms": 0.441,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "unapproved_github",
+                "connect_status": 403,
+                "elapsed_ms": 0.466,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "removed_api_key_endpoint",
+                "connect_status": 403,
+                "elapsed_ms": 0.451,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "removed_public_repository",
+                "connect_status": 403,
+                "elapsed_ms": 0.462,
+                "kind": "denied_connect",
+                "passed": true
+              },
+              {
+                "case": "chatgpt.com",
+                "connect_status": 200,
+                "elapsed_ms": 263.336,
+                "head_status": 200,
+                "kind": "allowed_tls_head",
+                "passed": true,
+                "phase": "completed",
+                "tls_verified": true
+              },
+              {
+                "case": "auth.openai.com",
+                "connect_status": 200,
+                "elapsed_ms": 6440.207,
+                "head_status": 200,
+                "kind": "allowed_tls_head",
+                "passed": true,
+                "phase": "completed",
+                "tls_verified": true
+              }
+            ],
+            "classification": "fixed_chatgpt_oauth_credential_free_connect_tls_head_diagnostic_v2",
+            "direct_destination_connections": false,
+            "elapsed_ms": 6710.021,
+            "expected_case_count": 10,
+            "model_request_performed": false,
+            "observed_case_count": 10,
+            "other_operation_timeout_seconds": 8.0,
+            "passed_case_count": 10,
+            "redirects_or_retries": false,
+            "response_body_read": false,
+            "total_timeout_seconds": 90.0
+          },
+          "qualification": "Each side passed eight denial cases and two exact-host CONNECT/verified-TLS/HEAD cases. Host OAuth HEAD was200; guest OAuth HEAD was302 with no redirect follow. These are reachability/boundary results, not authentication or inference.",
+          "result": {
+            "authentication_or_refresh_attempted": false,
+            "automatic_retry": false,
+            "backend_or_model_started": false,
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "fresh_stopped_source_sandbox_trust_passed": true,
+            "host_and_guest_restricted_cases_passed": true,
+            "prior_profiles_and_failure_evidence_preserved": true,
+            "status": "CHATGPT_OAUTH_SESSION_ROUTES_VERIFIED",
+            "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8",
+            "target_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+            "target_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47"
+          }
+        },
+        "ordinary_health_observations": [
+          {
+            "api_healthy": false,
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "evidence": "oauth_v4_v2_health_first",
+            "finished_at_unix": 1796498764.9933507,
+            "launcher_exit_code": 0,
+            "model_authentication": "unverified_until_an_actual_model_turn",
+            "request_id": "aba1aefd59f1474aa461f105447ac0b9",
+            "state": "RUNNING",
+            "unit_state": "active",
+            "web_healthy": true
+          },
+          {
+            "api_healthy": false,
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "evidence": "oauth_v4_v2_health_second",
+            "finished_at_unix": 1796498803.646846,
+            "launcher_exit_code": 0,
+            "model_authentication": "unverified_until_an_actual_model_turn",
+            "request_id": "a0cab50c754f4c66868c0cb9593bad78",
+            "state": "RUNNING",
+            "unit_state": "active",
+            "web_healthy": true
+          },
+          {
+            "api_healthy": true,
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "evidence": "oauth_v4_v2_health_third",
+            "finished_at_unix": 1796498869.1690629,
+            "launcher_exit_code": 0,
+            "model_authentication": "unverified_until_an_actual_model_turn",
+            "request_id": "a3b1c2f9ed344b2b96f878141ef1c4ee",
+            "state": "RUNNING",
+            "unit_state": "active",
+            "web_healthy": true
+          }
+        ],
+        "readiness": {
+          "at_unix": 1796498327.5022247,
+          "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+          "evidence": [
+            "oauth_v4_v2_recovery_intent",
+            "oauth_v4_v2_recovery_review",
+            "oauth_v4_v2_recovery_source",
+            "oauth_v4_v2_ready"
+          ],
+          "model_started": false,
+          "provider_credentials_transferred": false,
+          "proxy_source_sha256": "ee3987f0e8321a96bd910b4731a8c311025dd6cbcaa7204ab3c36067c59c4d6d",
+          "qualification": "Actual infrastructure readiness is now observed. The inherited f868 label in the ready record is not the current source identity; the fresh source proof below verifies 24fc.",
+          "run_id": "f29658e05f0249e89af9fd45e08a0ab8"
+        },
+        "source_trust_sandbox": {
+          "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+          "credential_files_read": false,
+          "evidence": [
+            "oauth_v4_v2_source_trust"
+          ],
+          "guest_files_written": false,
+          "model_request_performed": false,
+          "network_probe_performed": false,
+          "persisted_public_trust": {
+            "all_configured_os_roots_present": true,
+            "configured_os_root_count": 112,
+            "current_os_root_count": 113,
+            "managed_public_ca_sha256": "7fa2d7d439db8bfa7c191457e61af5e3f4eb412314eb148766ac09e93786e4c3",
+            "status": "reviewed_public_ca_persisted",
+            "tls_verification_disabled": false,
+            "trust_installation_run": false
+          },
+          "protected_trees_unchanged": [
+            "web",
+            "jarvis-link"
+          ],
+          "reviewed_file_bytes_verified": true,
+          "sandbox_policy_enforced": true,
+          "shallow_boundary_preserved": true,
+          "status": "exact_async_fix_stopped_guest_gates_passed",
+          "target_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+          "target_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+          "worktree_clean": true
+        },
+        "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8",
+        "worker_preflights": {
+          "controller_to_worker": {
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "controller_uid": 1001,
+            "execution_context": {
+              "host_only_marker_access": "denied",
+              "host_only_marker_visible": false,
+              "proc_access_denied": true,
+              "task_namespace_isolated": true,
+              "temporary_directory_writable": true,
+              "uid": 2001
+            },
+            "finished_at_unix": 1796498439.4503522,
+            "model_inference_requested": false,
+            "profile_fingerprint": "27b646a32721cc75104a98711f9e02cff51472a3a77473922f964103fb8fdbaf",
+            "started_at_unix": 1796498429.3607578,
+            "status": "strict_preflight_passed",
+            "synthetic_inputs_only": true,
+            "synthetic_task_cleanup": "confirmed"
+          },
+          "evidence": [
+            "oauth_v4_v2_host_worker",
+            "oauth_v4_v2_controller_worker"
+          ],
+          "host_to_worker": {
+            "approval_created": false,
+            "execution_context": {
+              "host_only_marker_access": "denied",
+              "host_only_marker_visible": false,
+              "proc_access_denied": true,
+              "task_namespace_isolated": true,
+              "temporary_directory_writable": true,
+              "uid": 2001
+            },
+            "finished_at_unix": 1796498326.498669,
+            "profile_fingerprint": "27b646a32721cc75104a98711f9e02cff51472a3a77473922f964103fb8fdbaf",
+            "provider_credentials_used": false,
+            "run_id": "f29658e05f0249e89af9fd45e08a0ab8",
+            "started_at_unix": 1796498320.6171336,
+            "status": "strict_preflight_passed",
+            "synthetic_inputs_only": true,
+            "synthetic_task_cleanup": "confirmed"
+          },
+          "qualification": "Actual synthetic strict preflights with isolated task namespaces and confirmed cleanup. These are not coding-child or independent-verifier execution."
+        }
+      },
+      "offline_component_checks": {
+        "managed_starter": {
+          "evidence": [
+            "oauth_v4_v2_starter_tests"
+          ],
+          "qualification": "Recorded offline startup/ownership tests, separate from actual startup and health receipts.",
+          "recorded_passes": 24
+        },
+        "test_count_policy": "Recorded component runs are separate and potentially overlapping; no aggregate unique-test total or runtime acceptance is inferred.",
+        "v2_exact_auth_connect_header_boundary": {
+          "activation_status": "Selected for the actual recovered boot; fresh host and guest boundary/reachability proofs both passed.",
+          "evidence": [
+            "oauth_v4_v2_boundary_tests",
+            "oauth_v4_v2_proxy_draft",
+            "oauth_v4_v2_diagnostic_draft",
+            "oauth_v4_v2_profile_draft",
+            "oauth_v4_v2_boundary_test_source"
+          ],
+          "qualification": "The 31 offline tests remain separate from the actual new-boot 10-case proofs on each side; neither establishes model authentication.",
+          "recorded_passes": 31,
+          "scope": "Draft gives only the exact auth authority a 12-second upstream header allowance; other proxy operations keep their limits. Diagnostic auth CONNECT reply is bounded to 15 seconds within the existing total deadline. Destination allowlist is unchanged."
+        },
+        "v2_fresh_proof_helper": {
+          "evidence": [
+            "oauth_v4_v2_fresh_proof_tests"
+          ],
+          "qualification": "Recorded offline proof validation/refusal tests; not a live network result.",
+          "recorded_passes": 39
+        },
+        "v2_recovery": {
+          "evidence": [
+            "oauth_v4_v2_recovery_tests"
+          ],
+          "qualification": "Recorded offline recovery/boundary tests; not a runtime acceptance count.",
+          "recorded_passes": 35
+        },
+        "v4_authored_probe_client": {
+          "activation_observed": true,
+          "combined_probe_wall_seconds": 120,
+          "evidence": [
+            "oauth_v4_v4_client_tests",
+            "oauth_v4_v4_client_draft",
+            "oauth_v4_v4_client_test_source"
+          ],
+          "execution_status": "Single client attempt completed as failed_or_unconfirmed with ReadTimeout; no image or completed probe record.",
+          "max_authored_turns": 2,
+          "qualification": "Preserves v3 failure/endpoint evidence and uses separate attempt paths. This disposable probe is not a customer job.",
+          "recorded_passes": 7
+        },
+        "v4_dispatcher": {
+          "activation_observed": true,
+          "automatic_retry": false,
+          "evidence": [
+            "oauth_v4_v4_dispatcher_final_tests",
+            "oauth_v4_v4_dispatcher_final_source",
+            "oauth_v4_v4_dispatcher_entry",
+            "oauth_v4_v4_dispatcher_test_source"
+          ],
+          "owned_child_wait_seconds": 130,
+          "planned_outer_entry_seconds": 280,
+          "qualification": "One actual dispatch completed as not passed, reaped its owned client and confirmed the owned managed stop. No retry or restart followed.",
+          "recorded_passes": 51,
+          "starter_sha_at_snapshot": "c5b31c2592f86e4f7e085764b0f060b49b8e247e6934c5ddd00f6af88aced645"
+        }
+      },
+      "current_managed_runtime_state": {
+        "automatic_retry": false,
+        "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+        "controller_vm": "kept_running",
+        "evidence": "oauth_v4_v4_dispatcher_result",
+        "launcher_exit_code": 0,
+        "owned_managed_stop_confirmed": true,
+        "qualification": "This confirmed cleanup supersedes the pre-probe healthy-service snapshots. VM retention does not mean the managed backend is running.",
+        "restart_performed": false,
+        "state": "STOPPED",
+        "unit_state": "inactive",
+        "worker_vm": "kept_running"
+      },
+      "evidence_inventory": [
+        "oauth_v4_inventory_json",
+        "oauth_v4_inventory_markdown"
+      ],
+      "unknown_exit_of_intermediate_session_preserved": true,
+      "active_job_restart_recovery_established": false
+    },
+    "controller_probe_v4": {
+      "automatic_retry": false,
+      "bridge_result": {
+        "action": "controller-network-check",
+        "automatic_retry": false,
+        "elapsed_seconds": 132.583,
+        "exit_code": 1,
+        "finished_at_unix": 1796499041.9653268,
+        "helper_status": "failed_or_unconfirmed",
+        "status": "completed"
+      },
+      "classification": "single_authored_genuine_probe_attempt",
+      "client_result": {
+        "commercial_approval_decided": false,
+        "completed_probe_record_count": 0,
+        "elapsed_seconds_from_recorded_times": 120.002174854,
+        "engine": "codex_sdk",
+        "error_type": "ReadTimeout",
+        "external_submission": false,
+        "finished_at_unix": 1796499035.4743235,
+        "image_probe_reached": false,
+        "model": "gpt-6-luna",
+        "partial_stream_counts_persisted": false,
+        "probe_wall_timeout_seconds": 120,
+        "probes": [],
+        "readiness_http_status": 200,
+        "readiness_status": "degraded",
+        "source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+        "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+        "started_at_unix": 1796498915.4721487,
+        "status": "failed_or_unconfirmed",
+        "synthetic_inputs_only": true,
+        "timing_scope": "actual Web request through fixed local SSH forwarding into isolated controller, including routing, model startup/inference and streaming; not isolated inference latency or completed-job throughput",
+        "web_owner_login_verified": true,
+        "zero_delta_claim_supported": false
+      },
+      "client_started": {
+        "commercial_approval_created": false,
+        "engine": "codex_sdk",
+        "model": "gpt-6-luna",
+        "provider_credentials_read": false,
+        "script_sha256": "b4474a24ac0270d399efab2242f5208f8356dabeb17288fca1f7f4b5448e58be",
+        "started_at_unix": 1796498915.4709842,
+        "synthetic_inputs_only": true
+      },
+      "dispatcher_result": {
+        "automatic_retry": false,
+        "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+        "elapsed_seconds": 132.413,
+        "fixture_executor": false,
+        "genuine_model_request_may_have_started": true,
+        "genuine_probe_child_started": true,
+        "managed_failure_cleanup": {
+          "automatic_retry": false,
+          "current_status": {
+            "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+            "launcher_exit_code": 0,
+            "state": "STOPPED",
+            "unit_state": "inactive"
+          },
+          "managed_stop_confirmed": true,
+          "owned_managed_stop_attempted": true,
+          "restart_performed": false,
+          "stop_result": {
+            "controller_vm": "kept_running",
+            "launcher_exit_code": 0,
+            "state": "STOPPED",
+            "unit_state": "inactive",
+            "worker_vm": "kept_running"
+          }
+        },
+        "max_model_turns": 2,
+        "probe_child": {
+          "elapsed_seconds": 120.298,
+          "exit_code": 1,
+          "owned_local_child_reaped": true,
+          "timed_out": false
+        },
+        "probe_receipt_sha256": "1d5e9b3f938ed350a4c9f26242936bd0e526bb0b949bf11559317abb4b31ffa5",
+        "probe_status": "failed_or_unconfirmed",
+        "runtime_authentication_verified_after_turns": false,
+        "status": "actual_genuine_probe_not_passed",
+        "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8",
+        "target_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+        "target_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47"
+      },
+      "dispatcher_timeout_seconds": 280,
+      "evidence": [
+        "oauth_v4_v4_client_draft",
+        "oauth_v4_v4_client_review",
+        "oauth_v4_v4_dispatcher_final_source",
+        "oauth_v4_v4_dispatcher_entry",
+        "oauth_v4_v4_dispatcher_review",
+        "oauth_v4_v4_prior_journal",
+        "oauth_v4_v4_dispatcher_intent",
+        "oauth_v4_v4_client_started",
+        "oauth_v4_v4_bridge_request",
+        "oauth_v4_v4_bridge_started",
+        "oauth_v4_v4_client_result",
+        "oauth_v4_v4_dispatcher_result",
+        "oauth_v4_v4_bridge_result"
+      ],
+      "fixture_executor": false,
+      "fresh_health_before_model": {
+        "api_healthy": true,
+        "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+        "startup_timeout_seconds": 120,
+        "state": "RUNNING",
+        "unit_state": "active",
+        "web_healthy": true
+      },
+      "max_model_turns": 2,
+      "preflight_elapsed_seconds": 5.798,
+      "preserved_prior_uncertain_requests": 1,
+      "prior_journal_entries": 76,
+      "probe_wall_timeout_seconds": 120,
+      "qualification": "The authored client failed with ReadTimeout after 120.002174854s and persisted no completed probe record. Partial streaming counts were not preserved, so zero deltas cannot be claimed. Image was not reached. This is not an authenticated model success or a customer job; no cause is inferred from duration or generic error type.",
+      "request_id": "4a605f81e8c54e4d84fddd925d6b9785",
+      "resources": {
+        "evidence": "oauth_v4_v4_client_result",
+        "host_process_cpu_delta_seconds": {
+          "controller_vm_host_process": 59.93,
+          "worker_vm_host_process": 3.6
+        },
+        "nominal_interval_seconds": 1,
+        "qualification": "Snapshots cover both complete guest VMs and their emulator processes. Sampled RSS maxima are not kernel high-water marks; CPU differences cover the sampled interval and are not isolated model inference, token cost or customer-job throughput.",
+        "sample_count": 120,
+        "sample_window_seconds": 119.166763,
+        "sampled_peak_rss_bytes": {
+          "controller_vm_host_process": 2133762048,
+          "worker_vm_host_process": 849952768
+        },
+        "scope": "actual host QEMU process RSS and CPU snapshots for both VMs, including all guest work; not isolated model/backend inference cost, kernel peaks or full job throughput"
+      },
+      "status": "actual_genuine_probe_not_passed",
+      "failure_cause": "not_yet_established_by_bounded_read_only_diagnosis"
     }
   },
   "evidence_handling": {
@@ -1257,7 +1875,42 @@
     "prior_snapshot_handling_preserved_in_history": true,
     "test_and_runtime_counts_not_summed": true,
     "source_code_or_hashes_do_not_imply_successful_inference": true,
-    "native_diagnostic_observation": "Completed fixed-path read-only native log/WAL snapshot query; SQLite opened only the private disposable copy. Only finite classifications and bounded numeric metadata were exported; original bytes stayed stable and temporary cleanup was confirmed."
+    "native_diagnostic_observation": "Completed fixed-path read-only native log/WAL snapshot query; SQLite opened only the private disposable copy. Only finite classifications and bounded numeric metadata were exported; original bytes stayed stable and temporary cleanup was confirmed.",
+    "historical_alias_resolution_after_recovery": {
+      "history_not_current_health": "Old 8223 and fa53 proofs must not be described as current new-boot health.",
+      "ledger_file": "Thozha/docs/evidence/revenue-runtime-validation.json",
+      "qualification": "The existing ledger stores basenames plus bytes/SHA, not absolute paths. Preserve its historical hashes; retarget future attachment resolution to exact preserved copies, and add new boot facts as separate artifacts. No historical ledger or receipt was changed.",
+      "retargets": [
+        {
+          "artifact_key": "current_worker_preflight",
+          "bytes": 1071,
+          "preserved_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-replacement-prior-d3f11c10c73c4d44ba9553acada85b04/controller-worker-preflight.json",
+          "recommendation": "Required: the current canonical alias is the new 9b27 preflight (SHA a79ad4feaea4444948c3379e1e735e0e8580d07de616161bea18cd1759f19a0b). Preserve the original 8223 artifact hash and resolve it from the first shutdown archive.",
+          "recorded_basename": "controller-worker-preflight.json",
+          "sha256": "97f5b71546bc07844e665d866a9a140e2ad2dbb6310cd6edf9376aca45b811ba"
+        },
+        {
+          "artifact_key": "current_network_checks",
+          "bytes": 4761,
+          "preserved_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-replacement-prior-d3f11c10c73c4d44ba9553acada85b04/network-chatgpt-session.json",
+          "recommendation": "Required: the current canonical alias is the new 9b27 two-host profile (SHA 8e57d81a3f48728f9522c2a5cd04fd6c6b09ac3d08938aaf4b969c2e06c6b7f9). Preserve the original 8223/e308 artifact hash and resolve it from the byte-identical first shutdown archive.",
+          "recorded_basename": "network-chatgpt-session.json",
+          "sha256": "e30899f08ab7dc00729692863b16f93f01a52efa5f007ba9407d51383f03e43a"
+        }
+      ],
+      "unchanged_dedicated_paths": [
+        {
+          "artifact_key": "controller_source_24fc",
+          "path": "runtime-controller-qemu/receipts/controller-source-async-delta.json",
+          "sha256": "84216ed89bb8f5c22b7e8a1a031be7b1ff30249e60b8b790194a96f7557c5232"
+        },
+        {
+          "artifact_key": "current_network_guest_checks",
+          "path": "runtime-controller-qemu/receipts/network-chatgpt-only-os-names-8223255e-3805-4324-b24d-be861620f56c.guest.json",
+          "sha256": "ca3cdfe3c9aa1690b277ab0cd4ee51cfc17095b1997cf4b33542217e95b62244"
+        }
+      ]
+    }
   },
   "artifacts": {
     "backend_index": {
@@ -1890,6 +2543,402 @@
       "basename": "publication-capability-2026-12-06.json",
       "bytes": 1431,
       "sha256": "c8c890e973775d4a63077e31d850ea3347976b097149281615b19e257ea2c540"
+    },
+    "oauth_v4_android_generated_cache_relocation": {
+      "basename": "android-intermediate-relocation-11fdf9c9.json",
+      "bytes": 734,
+      "sha256": "cde20a4617b40ec3e051b73c0777db76e000d404666c3fc1afc4d7ff8d764796",
+      "workspace_relative_path": "review-evidence/android-intermediate-relocation-11fdf9c9.json"
+    },
+    "oauth_v4_environment_loss_reconciliation": {
+      "basename": "environment-session-87977-loss-reconciliation.json",
+      "bytes": 1741,
+      "sha256": "c8422cbfb73af6a730b4fd594a993fabd5c821abef551cb7a5621fa55b179b16",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/environment-session-87977-loss-reconciliation.json"
+    },
+    "oauth_v4_host_connect_observation": {
+      "basename": "host-oauth-connect-observation-v1.result.json",
+      "bytes": 1216,
+      "sha256": "c69a0612d007e95c7c423d7c34b00648196bc54d87ba2037eb79a627c701dd18",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/host-oauth-connect-observation-v1.result.json"
+    },
+    "oauth_v4_owned_shutdown_completion": {
+      "basename": "combined-session-40174-completion.json",
+      "bytes": 748,
+      "sha256": "3f4379f1d4878d8a7df260087b9787974f676d741ea87ee99b1fa19a6802e730",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/combined-session-40174-completion.json"
+    },
+    "oauth_v4_owned_shutdown_requested": {
+      "basename": "controller-chatgpt-oauth-shutdown.requested.json",
+      "bytes": 4663,
+      "sha256": "1b08fdba84a704d54e8bacce397e29591a080d09d5858c8d9c9b32e5a37fbe82",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-chatgpt-oauth-shutdown.requested.json"
+    },
+    "oauth_v4_previous_progress_json": {
+      "basename": "oauth-recovery-progress-draft.json",
+      "bytes": 26500,
+      "sha256": "a446fae200514a7dea02b645f4ada5cd7bef13e3c4cece1b76dc4cb119c15744",
+      "workspace_relative_path": "publication/revenue-mode/oauth-recovery-progress-draft.json"
+    },
+    "oauth_v4_previous_progress_markdown": {
+      "basename": "oauth-recovery-progress-draft.md",
+      "bytes": 13278,
+      "sha256": "6159776c7cbf1ce46dc060cd4e0ac383a9df829da1947477c92f24f1331bca1f",
+      "workspace_relative_path": "publication/revenue-mode/oauth-recovery-progress-draft.md"
+    },
+    "oauth_v4_v1_controller_worker_preflight": {
+      "basename": "controller-worker-preflight.json",
+      "bytes": 1072,
+      "sha256": "179646060bf6b9c4f0ee33a1f04b4e1f9e7385d9a4cab30a340a7a339d5ba2ec",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/controller-worker-preflight.json"
+    },
+    "oauth_v4_v1_host_network_failure": {
+      "basename": "network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.host.json",
+      "bytes": 2515,
+      "sha256": "e271ae16193db8e9dd4ec17bce00e8a2e4a8bacbc069c27f913be62f2a52b5f1",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.host.json"
+    },
+    "oauth_v4_v1_host_worker_preflight": {
+      "basename": "worker-preflight-2a6af9d4f00343a6bc688b9f9fecc0b8.json",
+      "bytes": 1167,
+      "sha256": "a2b26ca8e05cd9f5ca57469cda165127ba3ccba1f2ac3a36819d1fcb5877a811",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/worker-preflight-2a6af9d4f00343a6bc688b9f9fecc0b8.json"
+    },
+    "oauth_v4_v1_network_bridge_failure": {
+      "basename": "134f327151d34cc0bddaefb45da0ea45.result.json",
+      "bytes": 719,
+      "sha256": "fded15388a7851b0b36aa5392aa09538f28d32e7d59202f392b203e0ee81d2a6",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/134f327151d34cc0bddaefb45da0ea45.result.json"
+    },
+    "oauth_v4_v1_network_unconfirmed": {
+      "basename": "network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.unconfirmed.json",
+      "bytes": 367,
+      "sha256": "3fb3b004084a15f306f805afcb576ffbf439b24e1ed1b902e25be06fe24024d9",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.unconfirmed.json"
+    },
+    "oauth_v4_v1_replacement_intent": {
+      "basename": "replacement-intent.json",
+      "bytes": 3160,
+      "sha256": "bc2eb8d0f6d9575eacea276a4529e3193e846c3d1db71b19dc61a29f67bd629c",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-replacement-prior-d3f11c10c73c4d44ba9553acada85b04/replacement/replacement-intent.json"
+    },
+    "oauth_v4_v1_replacement_ready": {
+      "basename": "combined-ready.json",
+      "bytes": 831,
+      "sha256": "fc30cd7b2df8d252dd1e918954d59386405be1a6be9e3dd1f3cc6b2baf98f066",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/combined-ready.json"
+    },
+    "oauth_v4_v1_source_trust": {
+      "basename": "network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.source.json",
+      "bytes": 1095,
+      "sha256": "8cc139538e5026e5b8801e3ef0335e7aeecfae0740a0e7f37d447fefc420f4c3",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/network-chatgpt-oauth-fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf.source.json"
+    },
+    "oauth_v4_v2_boundary_test_source": {
+      "basename": "test_chatgpt_oauth_header_v2.py",
+      "bytes": 11163,
+      "sha256": "7445e41a141bf921f95ae6bc4606a359e77c14b0a9c8639875b08e976a94affa",
+      "workspace_relative_path": "runtime-controller-qemu/test_chatgpt_oauth_header_v2.py"
+    },
+    "oauth_v4_v2_boundary_tests": {
+      "basename": "chatgpt-oauth-header-v2-tests.xml",
+      "bytes": 5835,
+      "sha256": "4b07dbcd106f88026e9ad09f8fa33b1e997f26d67fd73cc100bb75344e34c6b0",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-header-v2-tests.xml"
+    },
+    "oauth_v4_v2_controller_worker": {
+      "basename": "controller-worker-preflight.json",
+      "bytes": 1072,
+      "sha256": "a79ad4feaea4444948c3379e1e735e0e8580d07de616161bea18cd1759f19a0b",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-worker-preflight.json"
+    },
+    "oauth_v4_v2_diagnostic_draft": {
+      "basename": "network_diagnostic_chatgpt_oauth_v2.py",
+      "bytes": 9928,
+      "sha256": "17b6a67027ea9047099143a8b0d999adfdfda37b5dda588cd8fbd9fd6db2aa5b",
+      "workspace_relative_path": "runtime-controller-qemu/network_diagnostic_chatgpt_oauth_v2.py"
+    },
+    "oauth_v4_v2_fresh_proof_tests": {
+      "basename": "chatgpt-oauth-fresh-proof-v2-tests.xml",
+      "bytes": 8760,
+      "sha256": "26472a8f8b6c88fa35bb80d92ee86cf4deb2bc0c734c4a171e7cebb02c5eb28f",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-fresh-proof-v2-tests.xml"
+    },
+    "oauth_v4_v2_guest_network": {
+      "basename": "network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.guest.json",
+      "bytes": 3359,
+      "sha256": "f03b63d7c337c3cc4cb33f90a10fa4ecdd530f648ce20817b2161a88d90f5cad",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.guest.json"
+    },
+    "oauth_v4_v2_health_first": {
+      "basename": "aba1aefd59f1474aa461f105447ac0b9.result.json",
+      "bytes": 678,
+      "sha256": "1f73076962a6ab64dbec723137c4b49af926d2021dc0b1b3ab7b5359d5bc031e",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/aba1aefd59f1474aa461f105447ac0b9.result.json"
+    },
+    "oauth_v4_v2_health_second": {
+      "basename": "a0cab50c754f4c66868c0cb9593bad78.result.json",
+      "bytes": 677,
+      "sha256": "303041eeea84e55ae34cccba6d7b4399a1b73d8f0a6160231ee598f30db77c01",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/a0cab50c754f4c66868c0cb9593bad78.result.json"
+    },
+    "oauth_v4_v2_health_third": {
+      "basename": "a3b1c2f9ed344b2b96f878141ef1c4ee.result.json",
+      "bytes": 677,
+      "sha256": "add1e41477fdf26f46c923ef4407c0e643c06ed82ee7bd8c2c9c6070dc7e0e02",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/a3b1c2f9ed344b2b96f878141ef1c4ee.result.json"
+    },
+    "oauth_v4_v2_host_network": {
+      "basename": "network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.host.json",
+      "bytes": 2597,
+      "sha256": "04a2b7d3c708204c70ba5f7deabb5e5d337a82eba542614a84021fe20fcbbda0",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.host.json"
+    },
+    "oauth_v4_v2_host_worker": {
+      "basename": "worker-preflight-f29658e05f0249e89af9fd45e08a0ab8.json",
+      "bytes": 1166,
+      "sha256": "9f87a1409805a7bf2c7603b6c78e08653a3f5eb122bd6d0a6d31854e11e8b6de",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/worker-preflight-f29658e05f0249e89af9fd45e08a0ab8.json"
+    },
+    "oauth_v4_v2_network_result": {
+      "basename": "network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.result.json",
+      "bytes": 921,
+      "sha256": "78238a09eda41e6863fb4e486a3dc9f6afaece452953fd0e8ae3c42808c3e1ee",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.result.json"
+    },
+    "oauth_v4_v2_profile_draft": {
+      "basename": "controller_network_chatgpt_oauth_profile_v2.py",
+      "bytes": 6515,
+      "sha256": "dd8937f1064240ab1ca1da53a1ebb1c3dbe5452a74f82126ce8d4e8b3f61a2cf",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_chatgpt_oauth_profile_v2.py"
+    },
+    "oauth_v4_v2_proxy_draft": {
+      "basename": "controller_proxy_chatgpt_oauth_v2.py",
+      "bytes": 15333,
+      "sha256": "ee3987f0e8321a96bd910b4731a8c311025dd6cbcaa7204ab3c36067c59c4d6d",
+      "workspace_relative_path": "runtime-controller-qemu/controller_proxy_chatgpt_oauth_v2.py"
+    },
+    "oauth_v4_v2_ready": {
+      "basename": "combined-ready.json",
+      "bytes": 832,
+      "sha256": "a6e892346d85276d5c8c2a42b772d981f81a6b941e45b415e58ff06c79ebf5c8",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/combined-ready.json"
+    },
+    "oauth_v4_v2_recovery_intent": {
+      "basename": "recovery-intent.json",
+      "bytes": 6024,
+      "sha256": "a3c80f654a92ea92f7a110b046cff3dc911cea8da539ebd4e89c823945fce4c0",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/recovery-intent.json"
+    },
+    "oauth_v4_v2_recovery_review": {
+      "basename": "root-recovery-review.json",
+      "bytes": 842,
+      "sha256": "9f3d9c1d5f3efa9d071ec7ed971f6aeed02ab68dc6c2d3b83278c7a8a70011b3",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-environment-loss-2a6af9d4f00343a6bc688b9f9fecc0b8/root-recovery-review.json"
+    },
+    "oauth_v4_v2_recovery_source": {
+      "basename": "resume_combined_chatgpt_oauth_v2.py",
+      "bytes": 17165,
+      "sha256": "78c62a2453e7800cf4a46fb0b77b699c77fc32f4d9587ed86cfacb8e88eaa1c9",
+      "workspace_relative_path": "runtime-controller-qemu/resume_combined_chatgpt_oauth_v2.py"
+    },
+    "oauth_v4_v2_recovery_tests": {
+      "basename": "chatgpt-oauth-v2-recovery-tests.xml",
+      "bytes": 6244,
+      "sha256": "e065c76fcc7e5a63a62b54d618f35cf944e004833feb2b77b9d50929ba869b2e",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-v2-recovery-tests.xml"
+    },
+    "oauth_v4_v2_source_trust": {
+      "basename": "network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.source.json",
+      "bytes": 1095,
+      "sha256": "c4db2d0655b2d00980f84b2af77ccaa8ecc481e8e57378bcc6ed390b72294344",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/network-chatgpt-oauth-v2-9b27b372-51dc-49ed-8e57-af650f3f2cdf.source.json"
+    },
+    "oauth_v4_v2_start_bridge_result": {
+      "basename": "4ac1557b7659472798f9dcb1c05e74d0.result.json",
+      "bytes": 708,
+      "sha256": "14862147aad659ecabb28766977f873a2f69d8ea4292e1547495857c7f539db9",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/4ac1557b7659472798f9dcb1c05e74d0.result.json"
+    },
+    "oauth_v4_v2_start_requested": {
+      "basename": "controller-chatgpt-oauth-start-v2-9b27b372.requested.json",
+      "bytes": 584,
+      "sha256": "1d8076c5692700d8696ef00a6fa5ef4892764d0c493b134a7dd26fbece2f1377",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-chatgpt-oauth-start-v2-9b27b372.requested.json"
+    },
+    "oauth_v4_v2_start_result": {
+      "basename": "controller-chatgpt-oauth-start-v2-9b27b372.result.json",
+      "bytes": 1105,
+      "sha256": "1b38e6d6e9bd2ddbaca0239614358fb5deb8bdf6dd05e62cbb5f9a6e4342ef9d",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-chatgpt-oauth-start-v2-9b27b372.result.json"
+    },
+    "oauth_v4_v2_starter_entry": {
+      "basename": "controller_network_check_chatgpt_oauth_start_entry.py",
+      "bytes": 1098,
+      "sha256": "88e8b83bc68458251dcd7e432b5c552cb533a408c5378973ba42753bde9f416f",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_chatgpt_oauth_start_entry.py"
+    },
+    "oauth_v4_v2_starter_review": {
+      "basename": "controller_chatgpt_oauth_start_reviewed.json",
+      "bytes": 1040,
+      "sha256": "90cff63fe1452b8fcc6aec9af8a5387fb186dbf35f3f4b3c8e8415449b55560a",
+      "workspace_relative_path": "runtime-controller-qemu/controller_chatgpt_oauth_start_reviewed.json"
+    },
+    "oauth_v4_v2_starter_source": {
+      "basename": "controller_chatgpt_oauth_start.py",
+      "bytes": 18318,
+      "sha256": "c5b31c2592f86e4f7e085764b0f060b49b8e247e6934c5ddd00f6af88aced645",
+      "workspace_relative_path": "runtime-controller-qemu/controller_chatgpt_oauth_start.py"
+    },
+    "oauth_v4_v2_starter_tests": {
+      "basename": "chatgpt-oauth-start-tests.xml",
+      "bytes": 4788,
+      "sha256": "d9e2a83c7d58749c5d12817eb33541f7bd94f8c525e3a9a01a9261eea0463e8c",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/chatgpt-oauth-start-tests.xml"
+    },
+    "oauth_v4_v4_bridge_request": {
+      "basename": "4a605f81e8c54e4d84fddd925d6b9785.json",
+      "bytes": 103,
+      "sha256": "8ced36492339b3acc86c2b386e52e20ce8ed31e20fb7eaf49750e702e3ec9a11",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/requests/4a605f81e8c54e4d84fddd925d6b9785.json"
+    },
+    "oauth_v4_v4_bridge_result": {
+      "basename": "4a605f81e8c54e4d84fddd925d6b9785.result.json",
+      "bytes": 721,
+      "sha256": "87c094b0b178dbf957d31af8793eb0a88934a6d5876f8dfca82794260b0c2021",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/4a605f81e8c54e4d84fddd925d6b9785.result.json"
+    },
+    "oauth_v4_v4_bridge_started": {
+      "basename": "4a605f81e8c54e4d84fddd925d6b9785.started.json",
+      "bytes": 128,
+      "sha256": "d34a5f503a8673faf4a6f317f33cdb09c2a395101f8102c61b1030acf042094f",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/4a605f81e8c54e4d84fddd925d6b9785.started.json"
+    },
+    "oauth_v4_v4_client_draft": {
+      "basename": "runtime_probes_controller_v4.py",
+      "bytes": 18172,
+      "sha256": "b4474a24ac0270d399efab2242f5208f8356dabeb17288fca1f7f4b5448e58be",
+      "workspace_relative_path": "runtime-worker-qemu/runtime_probes_controller_v4.py"
+    },
+    "oauth_v4_v4_client_result": {
+      "basename": "result.json",
+      "bytes": 46614,
+      "sha256": "1d5e9b3f938ed350a4c9f26242936bd0e526bb0b949bf11559317abb4b31ffa5",
+      "workspace_relative_path": "runtime/revenue-runtime-probes-controller-v4/result.json"
+    },
+    "oauth_v4_v4_client_review": {
+      "basename": "runtime_probes_controller_v4_reviewed.json",
+      "bytes": 353,
+      "sha256": "5575e439c75f7534befe328b5eea65c76b0ca20152d569252e8cfd67337909d6",
+      "workspace_relative_path": "runtime-worker-qemu/runtime_probes_controller_v4_reviewed.json"
+    },
+    "oauth_v4_v4_client_started": {
+      "basename": "started.json",
+      "bytes": 292,
+      "sha256": "e3ea334a425be0b91cfccc9fcc844124ae701c04a3aea7dead58a95141d6ed19",
+      "workspace_relative_path": "runtime/revenue-runtime-probes-controller-v4/started.json"
+    },
+    "oauth_v4_v4_client_test_source": {
+      "basename": "test_runtime_probes_controller_v4.py",
+      "bytes": 4754,
+      "sha256": "d30f8e34c6cdca42da52623e366b3571fdff0ba6e027e6453a99ecdaea41bd98",
+      "workspace_relative_path": "runtime-worker-qemu/test_runtime_probes_controller_v4.py"
+    },
+    "oauth_v4_v4_client_tests": {
+      "basename": "genuine-probe-v4-client-tests.xml",
+      "bytes": 1393,
+      "sha256": "9efc2d15657ac4b4811562d1cd50805dcfeecdc9310beaccb5410a0d759f859b",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/genuine-probe-v4-client-tests.xml"
+    },
+    "oauth_v4_v4_dispatcher_entry": {
+      "basename": "controller_network_check_runtime_probe_v4_entry.py",
+      "bytes": 1436,
+      "sha256": "eba83ab5070477de498878382182ad372cc42ebd244e61164054104f0c2b2358",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_runtime_probe_v4_entry.py"
+    },
+    "oauth_v4_v4_dispatcher_final_source": {
+      "basename": "controller_runtime_probe_v4_dispatch.py",
+      "bytes": 21823,
+      "sha256": "395030d837016e9e948b82f80042dfd711fc8f11a1c6fbaffe9512282dbd6839",
+      "workspace_relative_path": "runtime-controller-qemu/controller_runtime_probe_v4_dispatch.py"
+    },
+    "oauth_v4_v4_dispatcher_final_tests": {
+      "basename": "genuine-probe-v4-dispatch-final-tests.xml",
+      "bytes": 9798,
+      "sha256": "a60fd0aaba2188f82c5bf6dce768b66c6cb29c79fdef0d1f481f254746534e14",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/genuine-probe-v4-dispatch-final-tests.xml"
+    },
+    "oauth_v4_v4_dispatcher_intent": {
+      "basename": "controller-genuine-probe-v4-dispatch.intent.json",
+      "bytes": 4354,
+      "sha256": "f91686e8121e3381bb1d0a07bdce0fa13fb10e6e89bf57128bee6da824fc3341",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-genuine-probe-v4-dispatch.intent.json"
+    },
+    "oauth_v4_v4_dispatcher_result": {
+      "basename": "controller-genuine-probe-v4-dispatch.result.json",
+      "bytes": 1258,
+      "sha256": "b02519bc4738953b508b7e737aaee9abf704299f68d8e0e8e562bf5ffb36f810",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-genuine-probe-v4-dispatch.result.json"
+    },
+    "oauth_v4_v4_dispatcher_review": {
+      "basename": "controller_runtime_probe_v4_dispatch_reviewed.json",
+      "bytes": 1313,
+      "sha256": "b7d1214248ad989565ba1541fe808541c5f3605d26d5157f4416dd078f75c892",
+      "workspace_relative_path": "runtime-controller-qemu/controller_runtime_probe_v4_dispatch_reviewed.json"
+    },
+    "oauth_v4_v4_dispatcher_test_source": {
+      "basename": "test_controller_runtime_probe_v4_dispatch.py",
+      "bytes": 18871,
+      "sha256": "5343ea325a7bef37d292f6766da23ebc10950d7e9f3b60b8dc2f79369a8323a7",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_runtime_probe_v4_dispatch.py"
+    },
+    "oauth_v4_v4_prior_journal": {
+      "basename": "controller-genuine-probe-v4-prior-bridge.json",
+      "bytes": 24492,
+      "sha256": "7511f4fd49851a5c39cfb432f45779a93183cfeadcd4a79971cd635e9bf644fd",
+      "workspace_relative_path": "runtime-controller-qemu/controller-genuine-probe-v4-prior-bridge.json"
+    },
+    "oauth_v4_inventory_json": {
+      "basename": "runtime-v4-progress-inventory.json",
+      "bytes": 57338,
+      "sha256": "110f5ca38b0ad8e076d2ed924496a110a3e55cb16f151a8e92b2ae2aacbd8e89",
+      "workspace_relative_path": "publication/revenue-mode/runtime-v4-progress-inventory.json"
+    },
+    "oauth_v4_inventory_markdown": {
+      "basename": "runtime-v4-progress-inventory.md",
+      "bytes": 18136,
+      "sha256": "302f0a84430da0e3901867ffe10f7ab82f24f0e24850ca223b4d6f7306971ad1",
+      "workspace_relative_path": "publication/revenue-mode/runtime-v4-progress-inventory.md"
+    },
+    "oauth_v4_inventory_before_alias_clarification": {
+      "basename": "runtime-v4-progress-inventory.v0.json",
+      "bytes": 56790,
+      "sha256": "c8a02d8e4b8d2103ae8bb0e4b3e9c04f79d76bd13bc4c3323c1a7f77282d8272",
+      "workspace_relative_path": "publication/revenue-mode/runtime-v4-progress-inventory.v0.json"
+    },
+    "continuation_11f_archive": {
+      "basename": "Thozha-Revenue-11fdf9c9-Continuation.zip",
+      "bytes": 1841679,
+      "sha256": "b6c02bbf7aa0dd956dc41018c4e659f99a35a701027a93988ccc69268ac369c5",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-11fdf9c9-Continuation.zip"
+    },
+    "continuation_11f_manifest": {
+      "basename": "Thozha-Revenue-11fdf9c9-Continuation.manifest.json",
+      "bytes": 58417,
+      "sha256": "61943d8e58f7fb4e588985459e1add7ec31503c83f05148390fb7f6672e58395",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-11fdf9c9-Continuation.manifest.json"
+    },
+    "continuation_11f_validation": {
+      "basename": "Thozha-Revenue-11fdf9c9-Continuation.validation.json",
+      "bytes": 4239,
+      "sha256": "126f01d82222fa76e97103766285228c607e3df994d40868208019b60d90688a",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-11fdf9c9-Continuation.validation.json"
+    },
+    "continuation_11f_preservation": {
+      "basename": "continuation-11fdf9c9-preservation.json",
+      "bytes": 1695,
+      "sha256": "bb376953b2977016dd8f75d2307fd0740ea8d7ded66c98efd4e87e61ca15f506",
+      "workspace_relative_path": "publication/revenue-mode/continuation-11fdf9c9-preservation.json"
     }
   },
   "history": {
@@ -2056,9 +3105,365 @@
         "continuation_24fc_zip",
         "continuation_24fc_preservation"
       ]
+    },
+    "controller_before_two_host_recovery": {
+      "classification": "actual_controller_started_healthy_then_failed_real_probe_and_owned_stop",
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+      "source_worktree_clean_after_exact_update": true,
+      "api_and_web_health_observed_before_probe": true,
+      "current_recorded_state": "STOPPED",
+      "current_recorded_unit_state": "inactive",
+      "current_running_claim": false,
+      "configured_startup_timeout_seconds": 120,
+      "startup_default_seconds": 45,
+      "startup_supported_range_seconds": [
+        45,
+        120
+      ],
+      "prepared_runtime_dependencies_changed_by_source_delta": false,
+      "private_runtime_transfer": {
+        "status": "stopped_private_state_copied",
+        "files": 28,
+        "bytes": 1683771,
+        "file_integrity_verified": true,
+        "authorized_Codex_profile_transferred_to_controller": true,
+        "provider_credentials_copied_to_development_worker": false,
+        "credential_contents_in_public_evidence": false,
+        "artifacts": [
+          "ec29_runtime_index"
+        ]
+      },
+      "network": {
+        "only_external_destination": "chatgpt.com:443",
+        "required_route_and_denial_checks_passed": true,
+        "diagnostic_cases_passed": 10,
+        "diagnostic_cases_total": 10,
+        "TLS_validation_preserved": true,
+        "api_key_fallback_permitted": false,
+        "token_refresh_route_permitted": false,
+        "intentionally_denied_routes": [
+          "auth.openai.com",
+          "api.openai.com",
+          "api.github.com"
+        ],
+        "authentication_or_inference_proven_by_route_checks": false,
+        "artifacts": [
+          "current_network_checks",
+          "current_network_guest_checks"
+        ]
+      },
+      "successful_authenticated_model_completion_established": false,
+      "end_to_end_accepted_service_profiles": [],
+      "latest_probe_evidence": "actual_runtime.controller_probe_v3",
+      "artifacts": [
+        "controller_source_24fc",
+        "controller_24fc_start",
+        "controller_24fc_preprobe_health",
+        "current_network_checks",
+        "controller_v3_dispatch"
+      ]
+    },
+    "oauth_route_mismatch_before_correction": {
+      "status": "identified_correction_not_activated",
+      "evidence": "All nine exact preserved request-send displays name the source-known OAuth token endpoint, while the current one-host CONNECT gateway denies its host.",
+      "current_allowed_destinations": [
+        "chatgpt.com:443"
+      ],
+      "required_authentication_destination_currently_denied": "auth.openai.com:443",
+      "lower_level_cause_or_token_expiry_inferred": false,
+      "planned_allowlist": [
+        "chatgpt.com:443",
+        "auth.openai.com:443"
+      ],
+      "planned_https_path_restriction_claimed": false,
+      "planned_correction_activated": false,
+      "model_request_or_refresh_attempted_after_diagnostic": false,
+      "api_key_fallback_or_arbitrary_network_permitted": false,
+      "earlier_broader_route_rejection_preserved": true,
+      "fresh_infrastructure_route_and_model_acceptance_required": true
+    },
+    "oauth_recovery_intermediate_observations": [
+      {
+        "evidence": [
+          "oauth_v4_owned_shutdown_requested",
+          "oauth_v4_owned_shutdown_completion",
+          "oauth_v4_v1_replacement_intent"
+        ],
+        "facts": {
+          "actual_command_session_completed": true,
+          "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+          "exit_code": 0,
+          "guaranteed_graceful_guest_poweroff_proven": false,
+          "guest_filesystem_sync_returned": true,
+          "guest_poweroff_requests_confirmed": true,
+          "session_id": 40174,
+          "supervisor_run_id": "d3f11c10c73c4d44ba9553acada85b04"
+        },
+        "id": "owned_shutdown",
+        "qualification": "The owned supervisor command completed. Its poweroff-timeout fallback was not separately distinguished; this is not proof of guaranteed graceful guest poweroff."
+      },
+      {
+        "evidence": [
+          "oauth_v4_v1_replacement_intent",
+          "oauth_v4_v1_replacement_ready"
+        ],
+        "facts": {
+          "api_key_fallback_permitted": false,
+          "automatic_retry": false,
+          "controller_boot_id": "fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf",
+          "external_destinations": [
+            "chatgpt.com:443",
+            "auth.openai.com:443"
+          ],
+          "model_started": false,
+          "provider_credentials_transferred": false,
+          "public_proxy_source_sha256": "01e68c6f0aa90f5532367e75ab70223a69d692c24407ad208bbcc8aa6cd69799",
+          "recorded_ready_at_unix": 1796497177.839231,
+          "route_enforcement_scope": "exact_host_443_tls_opaque",
+          "supervisor_run_id": "2a6af9d4f00343a6bc688b9f9fecc0b8"
+        },
+        "id": "v1_infrastructure_replacement",
+        "qualification": "Historical v1 infrastructure readiness only. Later session loss supersedes any claim of current liveness. The ready record retains the older f868 source label; the separate live source/trust proof establishes exact 24fc source."
+      },
+      {
+        "evidence": [
+          "oauth_v4_v1_source_trust"
+        ],
+        "facts": {
+          "controller_boot_id": "fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf",
+          "credential_files_read": false,
+          "guest_files_written": false,
+          "model_request_performed": false,
+          "network_probe_performed": false,
+          "persisted_public_trust": {
+            "all_configured_os_roots_present": true,
+            "configured_os_root_count": 112,
+            "current_os_root_count": 113,
+            "managed_public_ca_sha256": "7fa2d7d439db8bfa7c191457e61af5e3f4eb412314eb148766ac09e93786e4c3",
+            "status": "reviewed_public_ca_persisted",
+            "tls_verification_disabled": false,
+            "trust_installation_run": false
+          },
+          "protected_trees_unchanged": [
+            "web",
+            "jarvis-link"
+          ],
+          "reviewed_file_bytes_verified": true,
+          "sandbox_policy_enforced": true,
+          "shallow_boundary_preserved": true,
+          "status": "exact_async_fix_stopped_guest_gates_passed",
+          "target_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+          "target_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+          "worktree_clean": true
+        },
+        "id": "v1_source_and_trust",
+        "qualification": "Public source/trust/sandbox checks on the historical replacement boot; no application startup or authentication proof."
+      },
+      {
+        "evidence": [
+          "oauth_v4_v1_host_worker_preflight",
+          "oauth_v4_v1_controller_worker_preflight"
+        ],
+        "facts": {
+          "approval_created": false,
+          "controller_boot_id": "fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf",
+          "controller_to_worker": {
+            "execution_context": {
+              "host_only_marker_access": "denied",
+              "host_only_marker_visible": false,
+              "proc_access_denied": true,
+              "task_namespace_isolated": true,
+              "temporary_directory_writable": true,
+              "uid": 2001
+            },
+            "finished_at_unix": 1796497297.9372644,
+            "started_at_unix": 1796497287.3397503,
+            "status": "strict_preflight_passed",
+            "synthetic_inputs_only": true,
+            "synthetic_task_cleanup": "confirmed"
+          },
+          "controller_uid": 1001,
+          "host_to_worker": {
+            "execution_context": {
+              "host_only_marker_access": "denied",
+              "host_only_marker_visible": false,
+              "proc_access_denied": true,
+              "task_namespace_isolated": true,
+              "temporary_directory_writable": true,
+              "uid": 2001
+            },
+            "finished_at_unix": 1796497176.8370564,
+            "started_at_unix": 1796497171.1386485,
+            "status": "strict_preflight_passed",
+            "synthetic_inputs_only": true,
+            "synthetic_task_cleanup": "confirmed"
+          },
+          "model_inference_requested": false,
+          "provider_credentials_used": false
+        },
+        "id": "v1_fresh_worker_preflights",
+        "qualification": "Two actual synthetic strict worker preflights with confirmed cleanup; neither is a genuine coding or independent verification child."
+      },
+      {
+        "evidence": [
+          "oauth_v4_v1_network_bridge_failure",
+          "oauth_v4_v1_host_network_failure",
+          "oauth_v4_v1_network_unconfirmed"
+        ],
+        "facts": {
+          "auth_connect_status": 408,
+          "auth_elapsed_ms": 5010.526,
+          "auth_head_status": null,
+          "auth_tls_verified": false,
+          "authentication_attempted": false,
+          "automatic_retry": false,
+          "backend_or_model_started": false,
+          "bridge_action_completed": true,
+          "bridge_finished_at_unix": 1796497212.0839102,
+          "chatgpt_connect_status": 200,
+          "chatgpt_head_status": 200,
+          "chatgpt_tls_verified": true,
+          "denied_cases_passed": 8,
+          "expected_cases": 10,
+          "helper_elapsed_seconds": 8.093,
+          "helper_exit_code": 2,
+          "helper_status": "failed_or_unconfirmed",
+          "observed_cases": 10,
+          "passed_cases": 9,
+          "request_id": "134f327151d34cc0bddaefb45da0ea45"
+        },
+        "id": "v1_failed_host_network_gate",
+        "qualification": "A completed bridge request is not a passed network gate. The host gate failed; the full guest reachability proof and runtime startup did not follow this action."
+      },
+      {
+        "evidence": [
+          "oauth_v4_host_connect_observation"
+        ],
+        "facts": {
+          "destination_tls_performed": false,
+          "direct_destination_connection": false,
+          "finished_at_unix": 1796497409.332462,
+          "fixed_authority": "auth.openai.com:443",
+          "header_observation_seconds": 12.0,
+          "live_proxy_limits_changed": false,
+          "oauth_request_performed": false,
+          "observation": {
+            "elapsed_seconds": 6.303241,
+            "header_bytes": 56,
+            "header_elapsed_seconds": 6.301651,
+            "header_received_after_five_seconds": true,
+            "phase": "completed",
+            "status": "upstream_connect_response_observed",
+            "upstream_connect_status": 200
+          },
+          "provider_credential_files_read": false,
+          "redirects_or_retries": false,
+          "response_body_read": false,
+          "response_headers_exported": false,
+          "started_at_unix": 1796497403.026355,
+          "total_observation_seconds": 26.0,
+          "vm_or_backend_action_performed": false
+        },
+        "id": "host_only_connect_observation",
+        "qualification": "One host-only upstream CONNECT response arrived after 6.301651 seconds. It proves neither destination TLS nor guest reachability, authentication, refresh, or inference; it did not change the live proxy limit."
+      },
+      {
+        "evidence": [
+          "oauth_v4_environment_loss_reconciliation"
+        ],
+        "facts": {
+          "backend_or_model_started": false,
+          "credential_files_read": false,
+          "elapsed_seconds": 0.304142,
+          "image_metadata_checks": [
+            {
+              "conflicting_lock_observed": false,
+              "corrupt": false,
+              "dirty_flag": false,
+              "image_role": "controller",
+              "normal_qemu_info_exit": 0
+            },
+            {
+              "conflicting_lock_observed": false,
+              "corrupt": false,
+              "dirty_flag": false,
+              "image_role": "worker",
+              "normal_qemu_info_exit": 0
+            }
+          ],
+          "image_repair_performed": false,
+          "locks_forced_or_shared": false,
+          "normal_image_checks_passed": true,
+          "prior_boot_id": "fa53d28b-e7d5-4f2d-bef2-e47fe667cbcf",
+          "prior_live_form_receipts_unchanged": true,
+          "prior_run_id": "2a6af9d4f00343a6bc688b9f9fecc0b8",
+          "recorded_at_unix": 1796497723.5805554,
+          "session_completed_exit_code": null,
+          "session_id": 87977,
+          "session_lookup": "unknown_process_id",
+          "stop_flag_present": false,
+          "supervisor_mutex_acquired_nonblocking": true,
+          "terminal_exit_or_graceful_shutdown_observed": false,
+          "vm_started": false
+        },
+        "id": "session_87977_loss",
+        "qualification": "No conflicting image writer detected at this observation. The lost supervisor did not record exit or guest poweroff; guest filesystem quiescence and crash recovery are not proven by qemu-img info."
+      },
+      {
+        "evidence": [
+          "oauth_v4_android_generated_cache_relocation"
+        ],
+        "facts": {
+          "apk_outputs_and_test_reports_untouched": true,
+          "contents_unchanged": true,
+          "elapsed_seconds": 4.235,
+          "generated_and_git_ignored": true,
+          "recorded_at_unix": 1796497886.0086048,
+          "source_path_preserved_as_link": true,
+          "tracked_files_in_source": 0,
+          "verified_manifest": {
+            "entries": 11277,
+            "regular_bytes": 545241822,
+            "regular_files": 10662,
+            "sha256": "80864f9febfd840a2d93a955eccc796f553182cb566c46e176929a0147a6f916"
+          }
+        },
+        "id": "oauth_v4_android_generated_cache_relocation",
+        "qualification": "The existing receipt verifies relocation of generated intermediates only. No source, APK, or report change, APK installation, device verification, or new Android test result is claimed."
+      },
+      {
+        "evidence": [
+          "oauth_v4_v2_recovery_intent",
+          "oauth_v4_v2_recovery_review",
+          "oauth_v4_v2_recovery_source",
+          "oauth_v4_v2_profile_draft"
+        ],
+        "facts": {
+          "backend_or_model_started_reported": false,
+          "new_boot_ready_proof_verified_in_inventory": false,
+          "one_launch_reported": true,
+          "retained_overlays_started_reported": true,
+          "review_marker_sha256": "9f3d9c1d5f3efa9d071ec7ed971f6aeed02ab68dc6c2d3b83278c7a8a70011b3",
+          "reviewed_source_sha256": "78c62a2453e7800cf4a46fb0b77b699c77fc32f4d9587ed86cfacb8e88eaa1c9",
+          "selected_profile_sha256": "dd8937f1064240ab1ca1da53a1ebb1c3dbe5452a74f82126ce8d4e8b3f61a2cf",
+          "session_id": 33002
+        },
+        "id": "v2_recovery_launch_reported_by_root",
+        "observation_basis": "Explicit lead-agent launch report; the inventory author did not poll the session. Pinned intent/review/source bytes are independently rehashed.",
+        "qualification": "Launch is not readiness. No new boot identity, network success, backend start, authentication or model completion is established here."
+      }
+    ],
+    "runtime_v4_inventory_alias_clarification": {
+      "scope": "Two explanatory alias descriptions only; historical objects unchanged.",
+      "artifacts": [
+        "oauth_v4_inventory_before_alias_clarification",
+        "oauth_v4_inventory_json"
+      ]
     }
   },
-  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and five completed bounded native-log reads identifying the displayed OAuth endpoint; routing correction remains inactive. Complete source recovery and corrected instructions are durably saved; exact17 environment failures reconciled to separate prior passes; no model retry or inferred successful execution.",
+  "snapshot_scope": "After reviewed exact-host OAuth route correction, explicit reconciliation of unknown intermediate-session exit, fresh current-boot source/trust/worker/network and API/Web health, and the sole genuine v4 ReadTimeout with owned cleanup. Partial SSE counts were not persisted; no authentication or completed inference is inferred. Bounded failure diagnosis is pending. Exact original Git history and23-commit continuation remain preserved; no business approval, external submission or accepted service profile.",
   "preservation": {
     "snapshot_commit": "d7acfd98527f29834488ff1be524cfb43de06e76",
     "snapshot_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",
@@ -2111,6 +3516,29 @@
         "complete_recovery_d7ac_readme_v1_diff",
         "complete_recovery_d7ac_readme_v1_sanity",
         "complete_recovery_d7ac_instructions_v1_preservation"
+      ]
+    },
+    "subsequent_23_commit_continuation": {
+      "snapshot_commit": "11fdf9c9a261a2da6627cec351fcf99c6be431fd",
+      "snapshot_tree": "fe854d132e37300324295574caca4ba4cc9ee742",
+      "commits_above_baseline": 23,
+      "archive_bytes": 1841679,
+      "archive_sha256": "b6c02bbf7aa0dd956dc41018c4e659f99a35a701027a93988ccc69268ac369c5",
+      "durable_save_confirmed": true,
+      "requires_complete_d7acfd98_companion": true,
+      "reused_previous_independent_bare_restore": true,
+      "fresh_empty_restore_performed_for_this_continuation": false,
+      "reachable_objects": 3799,
+      "missing_objects": 0,
+      "strict_full_fsck_passed": true,
+      "zip_members": 49,
+      "checksum_entries": 48,
+      "remote_push_or_PR_performed": false,
+      "artifacts": [
+        "continuation_11f_archive",
+        "continuation_11f_manifest",
+        "continuation_11f_validation",
+        "continuation_11f_preservation"
       ]
     }
   },

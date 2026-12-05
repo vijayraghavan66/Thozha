@@ -32,8 +32,10 @@ evidence. The complete outstanding ledger is in
 [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md) preserves the prior checkpoint.
 
 At runtime checkpoint `24fc015`, the separate controller, worker and real
-API/Web prerequisites were reached, but the latest genuine Codex text turn
-failed with zero deltas. Owned cleanup stopped the application. **There is still
+API/Web prerequisites were reached. After the restricted authentication-route
+correction passed public connectivity checks, the latest genuine v4 attempt
+timed out after 120.002 seconds without a completed text-probe record; partial
+stream counts remain unknown. Owned cleanup stopped the application. **There is still
 no accepted paid service profile.** This observation neither changes the limits
 below nor authorizes a quote, deadline, submission, customer agreement or charge.
 
