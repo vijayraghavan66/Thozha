@@ -36,6 +36,21 @@ Credential validity, successful model streaming and the complete customer job
 remain unproved. A lost intermediate session has unknown exit status; subsequent
 source/isolation checks do not establish active-job crash recovery.
 
+Read-only diagnosis of v4 recorded persisted Web cancellation, the SDK stream
+stage at 4,802.788 ms and nine source-framed retry displays of 401. These are
+display-derived status hints, not independently captured HTTP responses or a
+credential-expiry verdict. No model request was repeated by the diagnosis.
+Application checkpoint `d776006ee17a7c3c83edc635d7be9fb3b37bbc9b` separately fixes
+asynchronous startup/cleanup ownership and passes 59 focused offline tests. It
+has not been deployed; historical runtime evidence remains pinned to `24fc015`.
+
+A later partial metadata read classified 79 of 90 selected auth events, leaving
+11 oversized fields excluded under the unchanged bound. Retained source tags
+report attached headers, managed reload/refresh steps and 401-category failed
+follow-ups. The overall diagnostic remains incomplete; valid credentials,
+endpoint identity and the failure's root cause are not established. No fresh
+login, model retry or limit expansion was performed by these reads.
+
 A later identity/source review confirmed that the separate nine-loopback and
 eight-Unix-IPC diagnostic suites passed the exact original 17 failure IDs, with
 no missing, extra or overlapping cases. Their selected assertions and exercised
@@ -45,7 +60,7 @@ or constitute a new full current-controller run.
 
 | Capability | Strongest current evidence | Remaining gate |
 | --- | --- | --- |
-| Exact source recovery | Saved complete recovery archive at `d7acfd9` plus `11fdf9c9` continuation containing all 23 commits after the shallow baseline. The independently restored bare repository advanced to exact head/tree/history with 3,799 objects, zero missing objects; all continuation checksums verified | Exact authenticated Git push and remote draft PR. The 23-commit check reused the earlier fresh bare restore. History before the shallow boundary remains unavailable. Source recovery is not runtime acceptance. |
+| Exact source recovery | Saved complete recovery archive at `d7acfd9` plus `d3b6c0a0` continuation containing all 24 commits after the shallow baseline. The independent bare restore advanced to exact head/tree/history with 3,807 objects, zero missing objects; all 115 ZIP members and 114 checksums verified | Exact authenticated Git push and remote draft PR. The continuation reused the earlier fresh bare restore. History before the shallow boundary remains unavailable. The saved d3b package predates the later lifecycle fix and failure diagnosis. |
 | Revenue workspace | Actual authenticated Web walkthrough passed: dashboard schema, zero actual income, excluded test records and exact pending proposal review; API/client tests and builds | Real accepted-job execution and physical Android walkthrough |
 | Manual opportunities | Exact reference deduplication, deterministic compatibility/effort/margin score, explicit unsupported reasons | A legitimate customer brief and authorized reproducible source |
 | Official marketplace discovery | Default-disabled, explicit owner-directed Upwork GraphQL reader; offline schema, permission, timeout, response and rate-limit tests | Approved application, real OAuth, owner-initiated live query and policy review |
@@ -56,6 +71,7 @@ or constitute a new full current-controller run.
 | Job execution | Existing coding/verifier infrastructure reused; reproduction-before-write, immutable tests, cumulative quotas, exact source/attempt ownership, artifact verification tested with explicitly fake transport | Authenticated Codex through the real API and complete accepted-job execution |
 | Isolated Linux worker | Actual Ubuntu 24.04.5 VM; unchanged strict SSH preflight passed as restricted UID 2001, with separate task namespace, denied process/admin-canary access and confirmed task cleanup. Signed package/image provenance; no host shares; guest outbound network restricted. | Model-driven project execution, independent verification and sustained restart/cancellation/resource measurements |
 | Isolated model controller | Current boot freshly verified clean `24fc015`, enforced sandbox/trust, strict worker isolation and exact ChatGPT/auth-host TLS/denial checks. Actual API/Web health and effective 120-second startup setting were verified before v4. The genuine attempt timed out at 120.002 seconds without a completed text-probe record; owned cleanup stopped the application | Successful authenticated completion, incremental streaming and image interpretation remain unverified. Partial stream counts are unknown. Recorded service state is STOPPED/inactive; both VMs retained. |
+| Async Codex cancellation | Undeployed application checkpoint `d776006`: terminal startup fence, retained exact process ownership, bounded cleanup wait and content-free cancellation evidence. Final 59 focused tests pass, including 12 lifecycle cases and actual Web-consumer cancellation with inert process I/O | Genuine runtime cancellation/restart acceptance and native Windows execution. A cleanup deadline is unconfirmed until actual reaping; the earlier 58-pass/1-failure run remains preserved. |
 | Research before development | Existing research and verification children plus required parent synthesis; matching pinned source receipts; immutable owner request and packet dependency; bounded reads and controlled context sharing; tests and independent source review | Actual authenticated model/source execution and parent-result synthesis for an accepted Revenue job |
 | Restart and cancellation | Scheduler error/liveness regressions, reserved Revenue task binding, compare-and-set checkpoints, cancellation and deadline/expense stops; actual v4 child reaped and managed application stop confirmed. Fresh pre-probe readiness showed the goal scheduler and approval reaper alive, with zero recorded consecutive failures | Real customer-job restart, outage, cancellation and expense enforcement; SDK initialization-cancellation race remains unverified. Intermediate session loss was reconciled without inventing a graceful shutdown |
 | Delivery | Server-derived independent proof and exact artifact hashes; approval and access bounded by artifact/source expiry or cleanup intent; unknown-outcome history retained without replay | Real verified artifact plus owner review and test reconciliation; no external write adapter |

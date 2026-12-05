@@ -1,7 +1,7 @@
 # Direct-customer pilot package
 
 **Status: owner-review draft; no customer selected, contacted, accepted, charged or
-served by this package.** Updated on 5 December 2026 for the review changes on
+served by this package.** Updated on 6 December 2026 for the review changes on
 `codex/revenue-mode` after checkpoint
 `9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae`. Implementation below describes the
 current candidate source; runtime acceptance remains a separate gate.
@@ -38,6 +38,13 @@ timed out after 120.002 seconds without a completed text-probe record; partial
 stream counts remain unknown. Owned cleanup stopped the application. **There is still
 no accepted paid service profile.** This observation neither changes the limits
 below nor authorizes a quote, deadline, submission, customer agreement or charge.
+
+Later observations of that failed attempt found nine retry displays of 401;
+credential validity and the underlying authentication cause remain unproved.
+The separately verified cancellation fix at `d776006` has 59 passing offline
+regressions but has not been deployed to the controller. Neither finding
+establishes a completed model response, an independently verified customer
+deliverable or a supported paid offering.
 
 Do not send the proposal below as a ready-to-perform offer while those gates or
 the customer's data-handling requirements remain unresolved. No deadline, price,

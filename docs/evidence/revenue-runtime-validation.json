@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T19:34:45.803619+00:00",
+  "snapshot_at_utc": "2026-12-05T20:07:27.284214+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -33,9 +33,13 @@
     "runtime_checkpoint_commits_after_original_recovered_head": 8,
     "provider_ca_checkpoint": "33d0f1853e62826b0d943aacac38f08fee944b3e",
     "async_codex_safety_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
-    "latest_preserved_checkpoint": "11fdf9c9a261a2da6627cec351fcf99c6be431fd",
-    "latest_preserved_tree": "fe854d132e37300324295574caca4ba4cc9ee742",
-    "latest_preserved_commits_above_baseline": 23
+    "latest_preserved_checkpoint": "d3b6c0a08baab500af1da93b7dbd8b8fad2bbbcc",
+    "latest_preserved_tree": "3e5a41ba8eabaa8d1c1daa1c265a27e7a3472001",
+    "latest_preserved_commits_above_baseline": 24,
+    "latest_application_checkpoint": "d776006ee17a7c3c83edc635d7be9fb3b37bbc9b",
+    "latest_application_tree": "c47f19454fe8cb3cf731939033d055bf4315a78b",
+    "latest_application_commits_above_baseline": 25,
+    "latest_application_checkpoint_deployed": false
   },
   "milestone": {
     "first_complete_customer_job_established": false,
@@ -384,6 +388,103 @@
       "artifacts": [
         "controller_v3_dispatch_tests",
         "controller_v3_typed_observer_tests"
+      ]
+    },
+    "async_codex_lifecycle": {
+      "classification": "offline application regression against real installed SDK async entry with inert process and I/O fixtures; not model execution",
+      "source_checkpoint": "d776006ee17a7c3c83edc635d7be9fb3b37bbc9b",
+      "source_tree": "c47f19454fe8cb3cf731939033d055bf4315a78b",
+      "source_files": {
+        "openjarvis/src/openjarvis/engine/codex_sdk.py": {
+          "bytes": 136897,
+          "sha256": "9d5dbc6b917f640bc0cfe5066af1aaa01498a15fa389eb20c2558377c1b44e68"
+        },
+        "openjarvis/tests/engine/test_codex_sdk_async_lifecycle.py": {
+          "bytes": 14395,
+          "sha256": "4f731777fa9a619e3a5853d8a865ab11a219bd9b385189cc7014f41fb5c46bd5"
+        },
+        "openjarvis/tests/engine/test_codex_sdk_async_safety.py": {
+          "bytes": 13467,
+          "sha256": "dab1756d62bc97cf95604a66ee4fdaaed59f5d14d07f2830c5e06ca43eabeb1b"
+        },
+        "scripts/cloud/offline_backend.py": {
+          "bytes": 5668,
+          "sha256": "d6b400f8cc95da2e61a058c3287546281d18cb92f78a3fc23e67cddd0a58056c"
+        }
+      },
+      "runs": [
+        {
+          "actual_command_exit_code": 0,
+          "errors": 0,
+          "failed": 0,
+          "failures": [],
+          "junit_seconds": 1.607,
+          "passed": 57,
+          "skipped": 0,
+          "tests": 57,
+          "version": 1,
+          "artifact": "async_lifecycle_v1_junit"
+        },
+        {
+          "actual_command_exit_code": 1,
+          "errors": 0,
+          "failed": 1,
+          "failures": [
+            "test_cancellation_at_cleanup_completion_preserves_final_status"
+          ],
+          "junit_seconds": 1.524,
+          "passed": 58,
+          "skipped": 0,
+          "tests": 59,
+          "version": 2,
+          "artifact": "async_lifecycle_v2_junit"
+        },
+        {
+          "actual_command_exit_code": 0,
+          "errors": 0,
+          "failed": 0,
+          "failures": [],
+          "junit_seconds": 1.465,
+          "passed": 59,
+          "skipped": 0,
+          "tests": 59,
+          "version": 3,
+          "artifact": "async_lifecycle_v3_junit"
+        }
+      ],
+      "final_passed": 59,
+      "final_failed": 0,
+      "final_errors": 0,
+      "final_skipped": 0,
+      "final_command_exit_code": 0,
+      "final_junit_seconds": 1.465,
+      "final_console_seconds": 1.48,
+      "new_lifecycle_cases": 12,
+      "prior_failure_preserved": true,
+      "v2_v3_test_ids_identical": true,
+      "independent_latest_source_review_passed": true,
+      "kernel_guard_unchanged": true,
+      "test_ruff_and_critical_source_ruff_passed": true,
+      "git_diff_check_passed": true,
+      "cleanup_waiter_deadline_seconds": 8,
+      "synchronous_worker_forcibly_stopped_by_deadline": false,
+      "late_process_fenced_and_owned": true,
+      "cleanup_failure_prevents_success_claim": true,
+      "native_windows_runtime_acceptance": false,
+      "runtime_deployed": false,
+      "model_or_auth_execution": false,
+      "qualifications": [
+        "Eight seconds bounds the async cleanup waiter, not a blocked synchronous start/close thread.",
+        "The terminal flag fences a late start; exact process ownership remains retained until handle wait/poll confirms reaping.",
+        "Handle contract tests do not establish native Windows runtime acceptance.",
+        "Prior v2's actual callback-order failure remains failed and is preserved.",
+        "The broad backend run at 24fc remains 10,844 passed, 39 failed and 130 skipped; these overlapping focused results are not summed into it."
+      ],
+      "evidence": [
+        "async_lifecycle_validation",
+        "async_lifecycle_v1_junit",
+        "async_lifecycle_v2_junit",
+        "async_lifecycle_v3_junit"
       ]
     }
   },
@@ -1861,7 +1962,578 @@
         "scope": "actual host QEMU process RSS and CPU snapshots for both VMs, including all guest work; not isolated model/backend inference cost, kernel peaks or full job throughput"
       },
       "status": "actual_genuine_probe_not_passed",
-      "failure_cause": "not_yet_established_by_bounded_read_only_diagnosis"
+      "failure_cause": "Nine source-framed retry messages display 401; the authentication root cause remains unestablished. Existing Web records persist cancellation and typed API stages reach stream at 4,802.788 ms; no completed inference or partial-delta count is established."
+    },
+    "controller_probe_v4_readonly_diagnosis": {
+      "classification": "actual bounded read-only observations of the existing failed v4 attempt; no new model or authentication request",
+      "deployed_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "deployed_source_tree": "21c53aa33a9d0e51d187428cf3e0da9811912f47",
+      "runtime_identity": {
+        "controller_boot_id": "9b27b372-51dc-49ed-8e57-af650f3f2cdf",
+        "supervisor_run_id": "f29658e05f0249e89af9fd45e08a0ab8"
+      },
+      "combined_observation": {
+        "request_id": "962c61346e7c4942af410100c157d9c7",
+        "result_artifact": "v4_diagnosis_combined_result",
+        "status": "existing_v4_attempt_readonly_observation_completed",
+        "elapsed_seconds": 4.517,
+        "owned_cohort_live_before_and_after": true,
+        "all_guest_reads_finished": true,
+        "web": {
+          "status": "web_lifecycle_observed",
+          "query": {
+            "assistant_cancel_requested": true,
+            "assistant_error_code": "none",
+            "assistant_status": "cancelled",
+            "assistant_updated_window": "client_window",
+            "conversation_match": "unique",
+            "events": [
+              {
+                "event": "accepted",
+                "role": "user",
+                "window": "client_window"
+              },
+              {
+                "event": "queued",
+                "role": "assistant",
+                "window": "client_window"
+              },
+              {
+                "event": "started",
+                "role": "assistant",
+                "window": "client_window"
+              },
+              {
+                "event": "cancellation_requested",
+                "role": "assistant",
+                "window": "client_window"
+              },
+              {
+                "event": "cancelled",
+                "role": "assistant",
+                "window": "client_window"
+              }
+            ],
+            "message_count": 2,
+            "query_elapsed_ms": 23.702,
+            "request_phase": "cancellation_persisted",
+            "schema_verified": true,
+            "user_message_accepted": true
+          },
+          "snapshot_stable": true,
+          "temporary_cleanup_confirmed": true,
+          "unit_before_and_after": {
+            "main_pid": 0,
+            "state": "inactive",
+            "substate": "dead"
+          }
+        },
+        "typed": {
+          "correlation": "client_time_window_and_local_stream_group_only",
+          "exact_web_response_binding": false,
+          "stream_group_count": 1,
+          "stages": [
+            {
+              "stage": "prepare_input",
+              "engine_elapsed_ms": 0.071
+            },
+            {
+              "stage": "approval_binding",
+              "engine_elapsed_ms": 14.844
+            },
+            {
+              "stage": "initialize",
+              "engine_elapsed_ms": 16.029
+            },
+            {
+              "stage": "thread_start",
+              "engine_elapsed_ms": 1787.762
+            },
+            {
+              "stage": "turn_start",
+              "engine_elapsed_ms": 4315.01
+            },
+            {
+              "stage": "stream",
+              "engine_elapsed_ms": 4802.788
+            }
+          ],
+          "outside_client_window_lines": 7,
+          "malformed_typed_lines": 0,
+          "recognized_events_truncated": false,
+          "unit_inactive_before_and_after": true
+        },
+        "native": {
+          "selected_rows": 57,
+          "recognized_events": 34,
+          "unknown_rows": 23,
+          "websocket_connect_failed": 24,
+          "websocket_stage_unknown": 24,
+          "sampling_retry_with_unexpected_status_display": 9,
+          "http_fallback_activated": 1,
+          "verified_http_status_codes": [],
+          "errno_codes": [],
+          "schema_verified": true,
+          "snapshot_stable": true,
+          "temporary_cleanup_confirmed": true,
+          "unit_before_and_after": {
+            "main_pid": 0,
+            "state": "inactive",
+            "substate": "dead"
+          }
+        },
+        "scope": {
+          "authentication_attempted": false,
+          "automatic_retry": false,
+          "backend_started": false,
+          "client_finished_at_unix": 1796499035.4743235,
+          "client_started_at_unix": 1796498915.4721487,
+          "content_details_attachments_selected": false,
+          "credential_files_read": false,
+          "display_match_is_not_authentication_or_transport_cause_verdict": true,
+          "host_guest_clock_alignment_independently_verified": false,
+          "managed_cleanup_finished_by_unix": 1796499041.9653268,
+          "model_request_performed": false,
+          "native_and_typed_correlation": "client_time_window_only",
+          "original_database_sqlite_connection_opened": false,
+          "original_log_files_read_only": true,
+          "original_shm_opened": false,
+          "persisted_cancellation_or_absence_is_not_zero_delta_proof": true,
+          "provider_or_web_identifiers_exported": false,
+          "raw_snapshot_exported": false,
+          "runtime_process_signals_sent": false,
+          "web_correlation": "exact_authored_owner_title_creation_window_then_internal_message_links"
+        }
+      },
+      "status_refinement": {
+        "request_id": "69b3c113defc490aa80f41aef824ac37",
+        "result_artifact": "v4_diagnosis_status_result",
+        "prior_result_artifact": "v4_diagnosis_combined_result",
+        "status": "existing_v4_status_display_observed",
+        "elapsed_seconds": 1.87,
+        "matched_prior_projected_retry_events": 9,
+        "events_with_display_hint_401": 9,
+        "display_http_status_codes": [
+          401
+        ],
+        "verified_http_status_codes": [],
+        "errno_codes": [],
+        "selected_rows": 57,
+        "outside_scope_or_unknown_rows": 48,
+        "schema_verified": true,
+        "snapshot_stable": true,
+        "temporary_cleanup_confirmed": true,
+        "unit_before_and_after": {
+          "main_pid": 0,
+          "state": "inactive",
+          "substate": "dead"
+        },
+        "scope": {
+          "authentication_attempted": false,
+          "authentication_verdict": "unestablished",
+          "automatic_retry": false,
+          "backend_started": false,
+          "correlation": "same_timestamps_levels_and_full_frames_in_original_client_window",
+          "credential_files_read": false,
+          "display_http_status_codes_are_verified_http_responses": false,
+          "endpoint_or_provider_code_inferred": false,
+          "formatter_user_message_override_is_possible": true,
+          "model_request_performed": false,
+          "native_only": true,
+          "original_database_sqlite_connection_opened": false,
+          "original_log_files_read_only": true,
+          "original_shm_opened": false,
+          "provider_body_and_suffixes_inspected": false,
+          "raw_snapshot_exported": false,
+          "runtime_process_signals_sent": false,
+          "same_nine_prior_retry_events": true
+        }
+      },
+      "formatter_provenance": {
+        "native_codex_commit": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+        "codex_protocol_selected_http_version": "1.4.0",
+        "http_source_commit": "b9625d83b524f7a8306883484f29a746eefc1bab",
+        "http_status_git_blob": "bc58ba452d218c6bf25bcc76d9af18ce76766d57",
+        "http_status_source_url": "https://github.com/hyperium/http/blob/b9625d83b524f7a8306883484f29a746eefc1bab/src/status.rs",
+        "canonical_reason_entries": 62,
+        "status_rule": "Leading unexpected status + 100..599 + exact source reason or unknown-status fallback + colon-space only; no body/suffix inspection.",
+        "user_message_override_possible": true,
+        "source_artifacts": [
+          "v4_diagnosis_public_status_formatter",
+          "v4_diagnosis_public_codex_formatter",
+          "v4_diagnosis_public_codex_lock"
+        ]
+      },
+      "recorded_tests": [
+        {
+          "artifact": "v4_diagnosis_combined_junit",
+          "passed": 82,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "elapsed_seconds": 0.554,
+          "scope": "Previously recorded focused offline guarded suite; not rerun for inventory"
+        },
+        {
+          "artifact": "v4_diagnosis_status_junit",
+          "passed": 48,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "elapsed_seconds": 0.543,
+          "scope": "Previously recorded focused offline guarded suite; not rerun for inventory"
+        }
+      ],
+      "caveats": [
+        "The genuine v4 attempt did not pass. Its ReadTimeout interrupted the client before partial SSE data was persisted. An empty probes array does not establish zero deltas, no inference, or no provider request.",
+        "The typed stream stage is emitted before SDK stream iteration. The 4802.788 ms measurement starts inside the engine method; it is not first-token latency, whole-client latency, or completed inference.",
+        "Native and typed events use the original client time window. Exact Web response binding and independent host/guest clock alignment were not established.",
+        "The Web snapshot uses exact authored owner/title/creation-window matching and internal message links. Persisted cancellation does not identify the actor who requested it.",
+        "Web terminal state was permitted through the separately bound cleanup window; native and typed events were limited to the client window. All five observed Web events were actually classified inside the client window.",
+        "The status refinement matches the nine prior projected timestamps, levels, categories and numeric arrays. It does not establish raw error-body or provider turn-ID equality.",
+        "The nine 401 values are display-derived hints, separate from the empty verified HTTP and errno arrays. The native formatter permits a user_message override. These hints do not prove endpoint, wire status, token expiry, wrong account, or an authentication verdict.",
+        "Successful read-only diagnosis is not runtime acceptance. Neither diagnostic performed an authentication attempt, model request, backend start, route change, automatic retry or runtime-process signal.",
+        "The 82-pass and 48-pass runs are separate previously recorded focused offline suites. They are not added to project-wide or end-to-end passing totals; this inventory ran no tests.",
+        "The d3b packaging verification reused an independent bare repository. It was not a new empty restore. Its earlier pre-save validation is preserved; the later preservation receipt records successful saves.",
+        "The saved d3b continuation requires the complete d7 companion and excludes these later combined/status diagnostics. This inventory is a new local handoff; it does not claim the newer records have already been saved.",
+        "No authenticated completed response, image interpretation, complete customer job, exact commercial approval, independently verified coding deliverable, accepted service profile or real earnings is established here."
+      ],
+      "evidence": [
+        "v4_diagnosis_v4_client",
+        "v4_diagnosis_v4_cleanup",
+        "v4_diagnosis_combined_host",
+        "v4_diagnosis_combined_native",
+        "v4_diagnosis_combined_web",
+        "v4_diagnosis_combined_typed",
+        "v4_diagnosis_combined_entry",
+        "v4_diagnosis_combined_web_tests",
+        "v4_diagnosis_combined_host_tests",
+        "v4_diagnosis_combined_junit",
+        "v4_diagnosis_combined_review",
+        "v4_diagnosis_combined_intent",
+        "v4_diagnosis_combined_result",
+        "v4_diagnosis_combined_journal",
+        "v4_diagnosis_combined_diff",
+        "v4_diagnosis_combined_bridge",
+        "v4_diagnosis_status_host",
+        "v4_diagnosis_status_native",
+        "v4_diagnosis_status_entry",
+        "v4_diagnosis_status_tests",
+        "v4_diagnosis_status_junit",
+        "v4_diagnosis_status_review",
+        "v4_diagnosis_status_intent",
+        "v4_diagnosis_status_result",
+        "v4_diagnosis_status_journal",
+        "v4_diagnosis_status_diff",
+        "v4_diagnosis_status_bridge",
+        "v4_diagnosis_public_status_formatter",
+        "v4_diagnosis_public_codex_formatter",
+        "v4_diagnosis_public_codex_lock",
+        "v4_diagnosis_preservation_receipt",
+        "v4_diagnosis_checkpoint_archive",
+        "v4_diagnosis_checkpoint_manifest",
+        "v4_diagnosis_checkpoint_validation",
+        "v4_diagnosis_checkpoint_readme",
+        "v4_diagnosis_checkpoint_draft_pr",
+        "v4_diagnosis_inventory",
+        "v4_diagnosis_inventory_markdown"
+      ],
+      "test_counts_additive": false,
+      "current_recorded_state": {
+        "service": "STOPPED",
+        "unit": "inactive",
+        "unit_substate": "dead",
+        "main_pid": 0,
+        "runtime_acceptance_passed": false,
+        "authenticated_completed_response_verified": false,
+        "accepted_service_profiles": [],
+        "verified_customer_job_or_deliverable": false,
+        "human_commercial_approval_created": false,
+        "real_earnings_claimed": false
+      }
+    },
+    "controller_probe_v4_auth_metadata_observation": {
+      "classification": "single attempted read-only projection of existing INFO feedback_tags records; failed or unconfirmed",
+      "request_id": "7279594eb1b049e3831ab7c3f02d5712",
+      "result": {
+        "automatic_retry": false,
+        "error_type": "ObservationRefused",
+        "native": null,
+        "observation_may_have_started": true,
+        "phase": "fixed_existing_auth_metadata_projection",
+        "scope": {
+          "auth_header_presence_proves_valid_credential": false,
+          "auth_mode_is_coarse_native_bucket": true,
+          "authentication_attempted": false,
+          "authentication_verdict": "unestablished",
+          "automatic_retry": false,
+          "backend_started": false,
+          "correlation": "original_v4_client_time_window_only",
+          "credential_files_read": false,
+          "metadata_is_source_reported": true,
+          "missing_metadata_proves_no_auth_attempt": false,
+          "missing_or_unknown_metadata_proves_no_recovery": false,
+          "model_request_performed": false,
+          "native_only": true,
+          "original_database_sqlite_connection_opened": false,
+          "original_log_files_read_only": true,
+          "original_shm_opened": false,
+          "query_level": "INFO",
+          "query_target": "feedback_tags",
+          "raw_snapshot_exported": false,
+          "recovery_step_success_may_be_reload_only": true,
+          "recovery_step_success_proves_refreshed_or_valid_credentials": false,
+          "recovery_success_proves_completed_model_turn": false,
+          "runtime_process_signals_sent": false,
+          "same_retry_identity_claim": false
+        },
+        "status": "existing_v4_auth_metadata_unconfirmed"
+      },
+      "bridge_exit_code": 2,
+      "bridge_elapsed_seconds": 2.023,
+      "bridge_finished_at_unix": 1796500904.0764365,
+      "native_projection_preserved": false,
+      "snapshot_cleanup_or_after_read_state_established_by_this_receipt": false,
+      "exact_refusal_branch_established": false,
+      "automatic_replay": false,
+      "qualification": "The shared ObservationRefused class can arise from request, source/output bound, JSON or completeness checks. Assignment after validation discards a safe projection if completeness refuses. This result does not identify which branch fired and establishes no authentication recovery, no absence claim and no native snapshot cleanup success.",
+      "method_test_result": {
+        "passed": 60,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "junit_seconds": 0.347,
+        "actual_command_exit_code": 0,
+        "runtime_acceptance": false,
+        "artifact": "v4_auth_metadata_junit"
+      },
+      "evidence": [
+        "v4_auth_metadata_host",
+        "v4_auth_metadata_native",
+        "v4_auth_metadata_entry",
+        "v4_auth_metadata_tests",
+        "v4_auth_metadata_junit",
+        "v4_auth_metadata_diff",
+        "v4_auth_metadata_journal",
+        "v4_auth_metadata_review",
+        "v4_auth_metadata_intent",
+        "v4_auth_metadata_unconfirmed",
+        "v4_auth_metadata_bridge_request",
+        "v4_auth_metadata_bridge_started",
+        "v4_auth_metadata_bridge_result",
+        "v4_auth_metadata_public_openai__codex__codex-rs__core__src__util_rs",
+        "v4_auth_metadata_public_openai__codex__codex-rs__feedback__src__lib_rs",
+        "v4_auth_metadata_public_openai__codex__codex-rs__core__src__client_rs",
+        "v4_auth_metadata_public_state__src__log_db_rs",
+        "v4_auth_metadata_public_app-server__src__lib_rs",
+        "v4_auth_metadata_public_login__src__auth__manager_rs"
+      ]
+    },
+    "controller_probe_v4_auth_metadata_reconciliation": {
+      "classification": "schema-valid partial projection of existing native metadata; overall completeness refused",
+      "request_id": "df98c9d855974ae68aeb3d4e5236b2cd",
+      "status": "existing_v4_auth_metadata_reconciliation_unconfirmed",
+      "failure_category": "bounded_selection_incomplete",
+      "completeness_reasons": [
+        "oversized_field_rows_present"
+      ],
+      "scope": {
+        "auth_header_presence_proves_valid_credential": false,
+        "auth_mode_is_coarse_native_bucket": true,
+        "authentication_attempted": false,
+        "authentication_verdict": "unestablished",
+        "automatic_retry": false,
+        "backend_started": false,
+        "correlation": "original_v4_client_time_window_only",
+        "credential_files_read": false,
+        "metadata_is_source_reported": true,
+        "missing_metadata_proves_no_auth_attempt": false,
+        "missing_or_unknown_metadata_proves_no_recovery": false,
+        "model_request_performed": false,
+        "native_only": true,
+        "original_database_sqlite_connection_opened": false,
+        "original_log_files_read_only": true,
+        "original_shm_opened": false,
+        "prior_unconfirmed_exception_branch_established_by_new_read": false,
+        "query_level": "INFO",
+        "query_target": "feedback_tags",
+        "raw_snapshot_exported": false,
+        "recovery_step_success_may_be_reload_only": true,
+        "recovery_step_success_proves_refreshed_or_valid_credentials": false,
+        "recovery_success_proves_completed_model_turn": false,
+        "runtime_process_signals_sent": false,
+        "same_retry_identity_claim": false
+      },
+      "native_query": {
+        "malformed_field_rows": 0,
+        "oversized_field_rows": 11,
+        "query_elapsed_ms": 285.714,
+        "row_limit_exceeded": false,
+        "schema_verified": true,
+        "selected_rows": 90,
+        "unknown_rows": 0,
+        "event_count": 79,
+        "event_histogram": [
+          {
+            "count": 4,
+            "event": {
+              "auth_header_attached": true,
+              "auth_mode": "Chatgpt",
+              "kind": "request_auth",
+              "level": "INFO",
+              "recovery_followup_status_category": "absent",
+              "recovery_followup_success": "absent",
+              "recovery_mode": "absent",
+              "recovery_phase": "absent",
+              "retry_after_unauthorized": "absent",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 13,
+            "event": {
+              "auth_header_attached": true,
+              "auth_mode": "Chatgpt",
+              "kind": "request_auth",
+              "level": "INFO",
+              "recovery_followup_status_category": "absent",
+              "recovery_followup_success": "absent",
+              "recovery_mode": "absent",
+              "recovery_phase": "absent",
+              "retry_after_unauthorized": "false",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 13,
+            "event": {
+              "kind": "auth_recovery",
+              "level": "INFO",
+              "recovery_mode": "managed",
+              "recovery_outcome": "recovery_succeeded",
+              "recovery_phase": "reload",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 13,
+            "event": {
+              "auth_header_attached": true,
+              "auth_mode": "Chatgpt",
+              "kind": "request_auth",
+              "level": "INFO",
+              "recovery_followup_status_category": "http_401",
+              "recovery_followup_success": "false",
+              "recovery_mode": "managed",
+              "recovery_phase": "reload",
+              "retry_after_unauthorized": "true",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 12,
+            "event": {
+              "kind": "auth_recovery",
+              "level": "INFO",
+              "recovery_mode": "managed",
+              "recovery_outcome": "recovery_succeeded",
+              "recovery_phase": "refresh_token",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 12,
+            "event": {
+              "auth_header_attached": true,
+              "auth_mode": "Chatgpt",
+              "kind": "request_auth",
+              "level": "INFO",
+              "recovery_followup_status_category": "http_401",
+              "recovery_followup_success": "false",
+              "recovery_mode": "managed",
+              "recovery_phase": "refresh_token",
+              "retry_after_unauthorized": "true",
+              "target_family": "feedback_tags"
+            }
+          },
+          {
+            "count": 12,
+            "event": {
+              "kind": "auth_recovery",
+              "level": "INFO",
+              "recovery_mode": "managed",
+              "recovery_outcome": "recovery_not_run",
+              "recovery_phase": "done",
+              "target_family": "feedback_tags"
+            }
+          }
+        ],
+        "first_event_ms": 1796498922460,
+        "last_event_ms": 1796499025393
+      },
+      "safe_projection_recorded": true,
+      "selection_completeness_accepted": false,
+      "overall_host_completion_verified": false,
+      "final_host_cohort_recheck_claimed": false,
+      "guest_snapshot_stable": true,
+      "guest_temporary_cleanup_confirmed": true,
+      "guest_unit_before": {
+        "main_pid": 0,
+        "state": "inactive",
+        "substate": "dead"
+      },
+      "guest_unit_after": {
+        "main_pid": 0,
+        "state": "inactive",
+        "substate": "dead"
+      },
+      "bridge_exit_code": 2,
+      "bridge_elapsed_seconds": 2.222,
+      "bridge_finished_at_unix": 1796501126.6928508,
+      "native_reader_unchanged_sha256": "fbd6e5d60ab59c0aaac44046e46cbbce7073250b769836f759bc31a3ba9f1154",
+      "reader_limits_unchanged": true,
+      "prior_failed_metadata_exact_branch_still_unknown": true,
+      "interpretation": "The retained source metadata reports 13 successful reload steps, 12 successful refresh-token steps, and 25 failed 401-category follow-ups (13 reload, 12 refresh-token). All 42 request-auth records report an attached header and the coarse Chatgpt bucket. This does not establish a count of OAuth network refreshes, valid credentials, endpoint identity, exact request correlation or the root cause. Eleven oversized rows were omitted under the unchanged 8 KiB field limit.",
+      "method_tests": {
+        "initial": {
+          "passed": 9,
+          "failed": 16,
+          "errors": 0,
+          "skipped": 0,
+          "junit_seconds": 0.294,
+          "artifact": "v4_auth_reconciliation_junit_initial",
+          "qualification": "Initial fixture-path defect reported by the author; failed run preserved."
+        },
+        "final": {
+          "passed": 25,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "junit_seconds": 0.246,
+          "actual_command_exit_code": 0,
+          "artifact": "v4_auth_reconciliation_junit_final"
+        },
+        "runtime_acceptance": false,
+        "counts_additive": false
+      },
+      "evidence": [
+        "v4_auth_reconciliation_host",
+        "v4_auth_reconciliation_entry",
+        "v4_auth_reconciliation_tests",
+        "v4_auth_reconciliation_junit_final",
+        "v4_auth_reconciliation_junit_initial",
+        "v4_auth_reconciliation_diff",
+        "v4_auth_reconciliation_journal",
+        "v4_auth_reconciliation_review",
+        "v4_auth_reconciliation_intent",
+        "v4_auth_reconciliation_projection",
+        "v4_auth_reconciliation_unconfirmed",
+        "v4_auth_reconciliation_bridge_request",
+        "v4_auth_reconciliation_bridge_started",
+        "v4_auth_reconciliation_bridge_result",
+        "v4_auth_metadata_native",
+        "v4_auth_metadata_unconfirmed"
+      ]
     }
   },
   "evidence_handling": {
@@ -1910,6 +2582,14 @@
           "sha256": "ca3cdfe3c9aa1690b277ab0cd4ee51cfc17095b1997cf4b33542217e95b62244"
         }
       ]
+    },
+    "v4_diagnostics": {
+      "existing_attempt_only": true,
+      "new_model_or_auth_request": false,
+      "raw_database_or_credential_or_native_message_exported": false,
+      "finite_source_framed_projection": true,
+      "display401_is_independent_wire_status": false,
+      "private_snapshot_cleanup_confirmed": true
     }
   },
   "artifacts": {
@@ -2939,6 +3619,444 @@
       "bytes": 1695,
       "sha256": "bb376953b2977016dd8f75d2307fd0740ea8d7ded66c98efd4e87e61ca15f506",
       "workspace_relative_path": "publication/revenue-mode/continuation-11fdf9c9-preservation.json"
+    },
+    "v4_diagnosis_v4_client": {
+      "basename": "result.json",
+      "bytes": 46614,
+      "sha256": "1d5e9b3f938ed350a4c9f26242936bd0e526bb0b949bf11559317abb4b31ffa5",
+      "workspace_relative_path": "runtime/revenue-runtime-probes-controller-v4/result.json"
+    },
+    "v4_diagnosis_v4_cleanup": {
+      "basename": "controller-genuine-probe-v4-dispatch.result.json",
+      "bytes": 1258,
+      "sha256": "b02519bc4738953b508b7e737aaee9abf704299f68d8e0e8e562bf5ffb36f810",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/controller-genuine-probe-v4-dispatch.result.json"
+    },
+    "v4_diagnosis_combined_host": {
+      "basename": "controller_probe_v4_observe.py",
+      "bytes": 18540,
+      "sha256": "bed091bc559653761902bb709d5f618f2f0a80f118b00ac1d812cd8a61cd3bd8",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_observe.py"
+    },
+    "v4_diagnosis_combined_native": {
+      "basename": "controller_probe_v4_native.py",
+      "bytes": 41005,
+      "sha256": "d057ae0cb4c5366253bbc7b81fffcf8267aa79ecfff4f6003e1f235f48b76dbe",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_native.py"
+    },
+    "v4_diagnosis_combined_web": {
+      "basename": "controller_probe_v4_web.py",
+      "bytes": 31349,
+      "sha256": "861746e48ece1ee1311d3e0f6c89f0bfac2b01c61ccab97b9ac5f3c1e694fc9a",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_web.py"
+    },
+    "v4_diagnosis_combined_typed": {
+      "basename": "controller_probe_v4_typed.py",
+      "bytes": 15792,
+      "sha256": "649b8ebcf428c3cd17c6e3c73fbc1f8d92b7775d504adfadfe7da5bc84c4308c",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_typed.py"
+    },
+    "v4_diagnosis_combined_entry": {
+      "basename": "controller_network_check_probe_v4_observe_entry.py",
+      "bytes": 1357,
+      "sha256": "3d97f43468a0da6f63e322c9cab5997586c964af9534247976b0d1437f03df9e",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_probe_v4_observe_entry.py"
+    },
+    "v4_diagnosis_combined_web_tests": {
+      "basename": "test_controller_probe_v4_web.py",
+      "bytes": 11969,
+      "sha256": "d4d8bca56ff107565002fb8fcf070ca5c2309c8eefaace024582b79675734361",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_web.py"
+    },
+    "v4_diagnosis_combined_host_tests": {
+      "basename": "test_controller_probe_v4_observe.py",
+      "bytes": 20517,
+      "sha256": "759cdf23b4359371531536a2d61ffabf9cf3599ad684570d0a07c3fe7156c460",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_observe.py"
+    },
+    "v4_diagnosis_combined_junit": {
+      "basename": "probe-v4-readonly-final-tests.xml",
+      "bytes": 15968,
+      "sha256": "4321b683babf58b3d837a7f4bbb4208261dcba64728e4a0dcf914aac218e54ac",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-readonly-final-tests.xml"
+    },
+    "v4_diagnosis_combined_review": {
+      "basename": "controller_probe_v4_observe_reviewed.json",
+      "bytes": 922,
+      "sha256": "80547296bb73be79616e5b9541e66c660086fa450ccc408b737f432b882442f1",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_observe_reviewed.json"
+    },
+    "v4_diagnosis_combined_intent": {
+      "basename": "probe-v4-readonly-diagnostic.intent.json",
+      "bytes": 3637,
+      "sha256": "266caaef40d83f91a450c3e0785a9e507f9f76386764b0dec14a3fb6d78f0010",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-readonly-diagnostic.intent.json"
+    },
+    "v4_diagnosis_combined_result": {
+      "basename": "probe-v4-readonly-diagnostic.result.json",
+      "bytes": 12745,
+      "sha256": "52d3f6283cb2dce4cac63f5b06ad79e505d36a40dbe06f67477abc742c86332e",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-readonly-diagnostic.result.json"
+    },
+    "v4_diagnosis_combined_journal": {
+      "basename": "probe-v4-readonly-prior-bridge.json",
+      "bytes": 24821,
+      "sha256": "edbf95a378d96486013acdf3241a873894f37615ff86d4a6ee891495d2e9afb0",
+      "workspace_relative_path": "runtime-controller-qemu/probe-v4-readonly-prior-bridge.json"
+    },
+    "v4_diagnosis_combined_diff": {
+      "basename": "controller_probe_v4_observe.diff",
+      "bytes": 89014,
+      "sha256": "ddc370c798ea6bff4e66d6316126e91739adf6747fc6795479ec608db1204016",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_observe.diff"
+    },
+    "v4_diagnosis_combined_bridge": {
+      "basename": "962c61346e7c4942af410100c157d9c7.result.json",
+      "bytes": 707,
+      "sha256": "4603739147094e949a3fc0cce6d8d1ec81fee7f012504c68ebd4ec236ca83726",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/962c61346e7c4942af410100c157d9c7.result.json"
+    },
+    "v4_diagnosis_status_host": {
+      "basename": "controller_probe_v4_status_observe.py",
+      "bytes": 13201,
+      "sha256": "0750e7ce63f8f8f351065862dda76e516b4dca2e0bcbed7909f0adeefed6e4ca",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_status_observe.py"
+    },
+    "v4_diagnosis_status_native": {
+      "basename": "controller_probe_v4_status_native.py",
+      "bytes": 44514,
+      "sha256": "6a437d8e8c23c91abc112ea65fe250c903f0227d156cce192e92b0a4628b75f9",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_status_native.py"
+    },
+    "v4_diagnosis_status_entry": {
+      "basename": "controller_network_check_probe_v4_status_entry.py",
+      "bytes": 1106,
+      "sha256": "06a1be6f28c1d0a764b8cdec179a0cd642739249caf9da68b50f7b4bc59e0bdc",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_probe_v4_status_entry.py"
+    },
+    "v4_diagnosis_status_tests": {
+      "basename": "test_controller_probe_v4_status_observe.py",
+      "bytes": 12630,
+      "sha256": "af0a3034ac76f41f5318a80601a70e58c00df9fb8b7042c0300799ee6b3c6581",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_status_observe.py"
+    },
+    "v4_diagnosis_status_junit": {
+      "basename": "probe-v4-status-final-tests.xml",
+      "bytes": 9908,
+      "sha256": "d31443de64931732b67b81d08c6ac4e58b3daf177299926d54e7af8cfaa28a4b",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-status-final-tests.xml"
+    },
+    "v4_diagnosis_status_review": {
+      "basename": "controller_probe_v4_status_observe_reviewed.json",
+      "bytes": 909,
+      "sha256": "bac1fb667b052d9ad2e05014c5cb6a254a710309cf6d494a8b252fc4efdc7bdf",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_status_observe_reviewed.json"
+    },
+    "v4_diagnosis_status_intent": {
+      "basename": "probe-v4-status-display.intent.json",
+      "bytes": 3428,
+      "sha256": "50a28dfd35271a3976040451c9725cde80f8b5aa99747e4f60fca1613591e82e",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-status-display.intent.json"
+    },
+    "v4_diagnosis_status_result": {
+      "basename": "probe-v4-status-display.result.json",
+      "bytes": 5818,
+      "sha256": "af435f533064fb113ba7b5129900f8e32ddea78108b6a6173c46592bb5313705",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-status-display.result.json"
+    },
+    "v4_diagnosis_status_journal": {
+      "basename": "probe-v4-status-prior-bridge.json",
+      "bytes": 25150,
+      "sha256": "110f7c1222b56e7d9dab27f6e67208d72085dce962f8658cc63e5e4e20bd3a35",
+      "workspace_relative_path": "runtime-controller-qemu/probe-v4-status-prior-bridge.json"
+    },
+    "v4_diagnosis_status_diff": {
+      "basename": "controller_probe_v4_status_observe.diff",
+      "bytes": 22826,
+      "sha256": "8a004b3457f03e12dd8d6aa9bbcc42b865173c3edcd16ba48bdb3cb4c4a305d0",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_status_observe.diff"
+    },
+    "v4_diagnosis_status_bridge": {
+      "basename": "69b3c113defc490aa80f41aef824ac37.result.json",
+      "bytes": 707,
+      "sha256": "73c464abc1c03b996b8b302678b348dc77d5cd12e7694fb77c1edff197cd7d25",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/69b3c113defc490aa80f41aef824ac37.result.json"
+    },
+    "v4_diagnosis_public_status_formatter": {
+      "basename": "hyperium__http__1_4_0__src__status.rs",
+      "bytes": 22895,
+      "sha256": "69748fc8369ff915d33a6fc65d10f05e07c4c1afbabdf40d901438fd4d0b165b"
+    },
+    "v4_diagnosis_public_codex_formatter": {
+      "basename": "protocol__src__error.rs",
+      "bytes": 38730,
+      "sha256": "48361cd725a6672175a89bfeee8669e345d3f9395406c42ad66076a08e72e72b"
+    },
+    "v4_diagnosis_public_codex_lock": {
+      "basename": "Cargo.lock",
+      "bytes": 413563,
+      "sha256": "17da53567be2e67eade4afda29b5419536a169b1e4eba8ddf6b5cdb12b1cf879"
+    },
+    "v4_diagnosis_preservation_receipt": {
+      "basename": "continuation-d3b6c0a0-preservation.json",
+      "bytes": 2342,
+      "sha256": "23b4b5b3d23790cb708fd4c1846aa196faf766101c6698945e4c755eb0e300d3",
+      "workspace_relative_path": "publication/revenue-mode/continuation-d3b6c0a0-preservation.json"
+    },
+    "v4_diagnosis_checkpoint_archive": {
+      "basename": "Thozha-Revenue-d3b6c0a0-Continuation.zip",
+      "bytes": 2095775,
+      "sha256": "5bccb0a38fb903e4a9d126f281fa60c43d1929b07a226b9fcd155fa426504510",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-d3b6c0a0-Continuation.zip"
+    },
+    "v4_diagnosis_checkpoint_manifest": {
+      "basename": "Thozha-Revenue-d3b6c0a0-Continuation.manifest.json",
+      "bytes": 149212,
+      "sha256": "9b5928200625682da27b7f6c6d36d16fd37b4fcccd3fda96ea49d2a3a35a6b44",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-d3b6c0a0-Continuation.manifest.json"
+    },
+    "v4_diagnosis_checkpoint_validation": {
+      "basename": "Thozha-Revenue-d3b6c0a0-Continuation.validation.json",
+      "bytes": 4674,
+      "sha256": "71b9d296d22feb68bf59d38f3fdccb5796e47f8e1196eab10407c8fb305615e1",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-d3b6c0a0-Continuation.validation.json"
+    },
+    "v4_diagnosis_checkpoint_readme": {
+      "basename": "Thozha-Revenue-d3b6c0a0-Continuation.README.md",
+      "bytes": 16050,
+      "sha256": "89bda43d046244b00a2816692bed01cfa3ebbb826ecc6d1cc87e5d1c407c5257",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-d3b6c0a0-Continuation.README.md"
+    },
+    "v4_diagnosis_checkpoint_draft_pr": {
+      "basename": "Thozha-Revenue-d3b6c0a0-Continuation.draft-pr.md",
+      "bytes": 6518,
+      "sha256": "a44342ecd9093b1dbd944ebd9c13cb5f198a6382272440aa1d267b7651684958",
+      "workspace_relative_path": "deliverables/Thozha-Revenue-d3b6c0a0-Continuation.draft-pr.md"
+    },
+    "v4_diagnosis_inventory": {
+      "basename": "runtime-v4-auth-diagnosis-inventory.json",
+      "bytes": 26945,
+      "sha256": "0821f77e7477dde45a8bd4966ceccb734b6d62d108e3e735790185282f42777a",
+      "workspace_relative_path": "publication/revenue-mode/runtime-v4-auth-diagnosis-inventory.json"
+    },
+    "v4_diagnosis_inventory_markdown": {
+      "basename": "runtime-v4-auth-diagnosis-inventory.md",
+      "bytes": 15095,
+      "sha256": "d355f4652a9b04e9a8bff925929255dde6cf6e68072a773c7187b63b7ee2580e",
+      "workspace_relative_path": "publication/revenue-mode/runtime-v4-auth-diagnosis-inventory.md"
+    },
+    "async_lifecycle_validation": {
+      "basename": "codex-async-lifecycle-validation.json",
+      "bytes": 3512,
+      "sha256": "60a026236379222d20eb14084b82821a4e933d51e3e6f64490e1454b91f57822",
+      "workspace_relative_path": "review-evidence/codex-async-lifecycle-validation.json"
+    },
+    "async_lifecycle_v1_junit": {
+      "basename": "thozha-codex-async-lifecycle-v1.xml",
+      "bytes": 9396,
+      "sha256": "372e2e97649db144feb301990794a3aff548d86be1d9acd4ec179b4cc447b262"
+    },
+    "async_lifecycle_v2_junit": {
+      "basename": "thozha-codex-async-lifecycle-v2.xml",
+      "bytes": 10911,
+      "sha256": "3cfcf86239827c87c38f2ecc2b439830cc6142f9fd0239fc31c8cd84934d8f35"
+    },
+    "async_lifecycle_v3_junit": {
+      "basename": "thozha-codex-async-lifecycle-v3.xml",
+      "bytes": 9684,
+      "sha256": "5bc8a1a2a71ec619bfdd83627c26df13aa2e2460dbcd0f7e6e5b281e89fd0244"
+    },
+    "v4_auth_metadata_host": {
+      "basename": "controller_probe_v4_auth_metadata_observe.py",
+      "bytes": 13058,
+      "sha256": "6212c94a5b21fe15db07206cd82182cb8473e44bcbb4d7012adc815b60a74ccd",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_observe.py"
+    },
+    "v4_auth_metadata_native": {
+      "basename": "controller_probe_v4_auth_metadata_native.py",
+      "bytes": 31809,
+      "sha256": "fbd6e5d60ab59c0aaac44046e46cbbce7073250b769836f759bc31a3ba9f1154",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_native.py"
+    },
+    "v4_auth_metadata_entry": {
+      "basename": "controller_network_check_probe_v4_auth_metadata_entry.py",
+      "bytes": 1248,
+      "sha256": "9b3b5c545972dea870cab0a7b201ff46d7a8e038bdf67ed74c88e519116105ce",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_probe_v4_auth_metadata_entry.py"
+    },
+    "v4_auth_metadata_tests": {
+      "basename": "test_controller_probe_v4_auth_metadata.py",
+      "bytes": 18507,
+      "sha256": "68a9f2abc207d9b4db26628509090d89c9867c83115244f27b8805921e7608f6",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_auth_metadata.py"
+    },
+    "v4_auth_metadata_junit": {
+      "basename": "probe-v4-auth-metadata-final-tests.xml",
+      "bytes": 11551,
+      "sha256": "e05fbdba7c0ad6ffe4de271dcd21a56ac205109acab39cd79369f3c31631dcef",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-final-tests.xml"
+    },
+    "v4_auth_metadata_diff": {
+      "basename": "controller_probe_v4_auth_metadata.diff",
+      "bytes": 58173,
+      "sha256": "b84a1f1625e05743eea1691c12dab90c9b83d859daf170f4171faf0830f3ddf2",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata.diff"
+    },
+    "v4_auth_metadata_journal": {
+      "basename": "probe-v4-auth-metadata-prior-bridge.json",
+      "bytes": 25479,
+      "sha256": "092a246477079bdf2c860609afd402422698aa3911d1aa878f8654e7da768e4a",
+      "workspace_relative_path": "runtime-controller-qemu/probe-v4-auth-metadata-prior-bridge.json"
+    },
+    "v4_auth_metadata_review": {
+      "basename": "controller_probe_v4_auth_metadata_observe_reviewed.json",
+      "bytes": 1530,
+      "sha256": "a37e243a957a286f4aed54a861e9fcb197d60f37b9634bde54733a39e136fe75",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_observe_reviewed.json"
+    },
+    "v4_auth_metadata_intent": {
+      "basename": "probe-v4-auth-metadata.intent.json",
+      "bytes": 4269,
+      "sha256": "40ba5c997632db898fddeed2b6275ae117fa7b9747a77324ac5379fdf24491aa",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata.intent.json"
+    },
+    "v4_auth_metadata_unconfirmed": {
+      "basename": "probe-v4-auth-metadata.unconfirmed.json",
+      "bytes": 1143,
+      "sha256": "b20e6f0094bcb34b14454ccf8faca30f6a4d7de7441b567cad9df76c728a5d75",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata.unconfirmed.json"
+    },
+    "v4_auth_metadata_bridge_request": {
+      "basename": "7279594eb1b049e3831ab7c3f02d5712.json",
+      "bytes": 103,
+      "sha256": "a789e427ad3472e63fe1620e14810867595f8f25f3b0a783793d125a951d7701",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/requests/7279594eb1b049e3831ab7c3f02d5712.json"
+    },
+    "v4_auth_metadata_bridge_started": {
+      "basename": "7279594eb1b049e3831ab7c3f02d5712.started.json",
+      "bytes": 128,
+      "sha256": "fcb3f84f2dd381ff45e02a7a6d20e131481ad2af08e4092d5190e95601bb9fe7",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/7279594eb1b049e3831ab7c3f02d5712.started.json"
+    },
+    "v4_auth_metadata_bridge_result": {
+      "basename": "7279594eb1b049e3831ab7c3f02d5712.result.json",
+      "bytes": 719,
+      "sha256": "2dc6b8aaf82ac459caf460c8c9d5833c1532441e0ac4edc8796e05405f4532f4",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/7279594eb1b049e3831ab7c3f02d5712.result.json"
+    },
+    "v4_auth_metadata_public_openai__codex__codex-rs__core__src__util_rs": {
+      "basename": "openai__codex__codex-rs__core__src__util.rs",
+      "bytes": 2858,
+      "sha256": "1132d2daef6052a7d440e8159e15bbdb97f876ba30338e299d402d6221c6f44e"
+    },
+    "v4_auth_metadata_public_openai__codex__codex-rs__feedback__src__lib_rs": {
+      "basename": "openai__codex__codex-rs__feedback__src__lib.rs",
+      "bytes": 41687,
+      "sha256": "a656706de348627dac31dbeb33fc3867963f3e452eec7ab0c3de4f24c6c45606"
+    },
+    "v4_auth_metadata_public_openai__codex__codex-rs__core__src__client_rs": {
+      "basename": "openai__codex__codex-rs__core__src__client.rs",
+      "bytes": 137842,
+      "sha256": "039002de7127fcf22c13100404fc2024e8c983144b64a5a65ab0652d39fbb4d9"
+    },
+    "v4_auth_metadata_public_state__src__log_db_rs": {
+      "basename": "state__src__log_db.rs",
+      "bytes": 33499,
+      "sha256": "68d55841f980dac95b651ace570fd520666bb49b09b3e81fe6fae04b41170ad5"
+    },
+    "v4_auth_metadata_public_app-server__src__lib_rs": {
+      "basename": "app-server__src__lib.rs",
+      "bytes": 65825,
+      "sha256": "ef30041af908db244866cfbb5f6bed81e9c58f41e0cca8c55f7c5377adca6abc"
+    },
+    "v4_auth_metadata_public_login__src__auth__manager_rs": {
+      "basename": "login__src__auth__manager.rs",
+      "bytes": 147701,
+      "sha256": "86922f5213780a41f79bf2033458d046076c986d00fc7a9f5736f4e77951e265"
+    },
+    "v4_auth_reconciliation_host": {
+      "basename": "controller_probe_v4_auth_metadata_reconcile.py",
+      "bytes": 17222,
+      "sha256": "0cde10e61fbb5f0ba2fabc8aa8823db519c27bb4361218a569d168ac4dad4d93",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_reconcile.py"
+    },
+    "v4_auth_reconciliation_entry": {
+      "basename": "controller_network_check_probe_v4_auth_metadata_reconcile_entry.py",
+      "bytes": 1154,
+      "sha256": "67c20c7744e364131116f7f10a0462739849fd624d7af468dfcd4dc662138906",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_probe_v4_auth_metadata_reconcile_entry.py"
+    },
+    "v4_auth_reconciliation_tests": {
+      "basename": "test_controller_probe_v4_auth_metadata_reconcile.py",
+      "bytes": 13357,
+      "sha256": "4696bfd4d31b2353ffdca809c24cb800a89e9fe4d6c3953a8137bae86e2d63a5",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_auth_metadata_reconcile.py"
+    },
+    "v4_auth_reconciliation_junit_final": {
+      "basename": "probe-v4-auth-metadata-reconcile-final-tests.xml",
+      "bytes": 5566,
+      "sha256": "e062c48217cb3191db84c22a3105e37dcdb957f62650dd38f12e3b163ccd6d18",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-reconcile-final-tests.xml"
+    },
+    "v4_auth_reconciliation_junit_initial": {
+      "basename": "probe-v4-auth-metadata-reconcile-initial-tests.xml",
+      "bytes": 55177,
+      "sha256": "4ada9428c162310663707b5868eab9bb1b25b5aa9da4a147eb205e24722006da",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-reconcile-initial-tests.xml"
+    },
+    "v4_auth_reconciliation_diff": {
+      "basename": "controller_probe_v4_auth_metadata_reconcile.diff",
+      "bytes": 21318,
+      "sha256": "bee4532722e09bb29e2fee182511ad8c743aa37f6caa5b5460ef6a329d781818",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_reconcile.diff"
+    },
+    "v4_auth_reconciliation_journal": {
+      "basename": "probe-v4-auth-metadata-reconcile-prior-bridge.json",
+      "bytes": 25808,
+      "sha256": "c8499e3c0a8529407faa0922ecb9100a5f516df7d7e05afe32b1b4f76935b053",
+      "workspace_relative_path": "runtime-controller-qemu/probe-v4-auth-metadata-reconcile-prior-bridge.json"
+    },
+    "v4_auth_reconciliation_review": {
+      "basename": "controller_probe_v4_auth_metadata_reconcile_reviewed.json",
+      "bytes": 992,
+      "sha256": "5bb980ca76c59529354b23d53ffdde27ad35cc32c6a72ccb24e0294f2fbf0f45",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_metadata_reconcile_reviewed.json"
+    },
+    "v4_auth_reconciliation_intent": {
+      "basename": "probe-v4-auth-metadata-reconcile.intent.json",
+      "bytes": 3799,
+      "sha256": "72f6eca9f71599f53248a07c81ee67572702a310a63c2f81310f5d27e492b141",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-reconcile.intent.json"
+    },
+    "v4_auth_reconciliation_projection": {
+      "basename": "probe-v4-auth-metadata-reconcile.projection.json",
+      "bytes": 22595,
+      "sha256": "eaac637ce28ba2804fbe0c0015af36552fe294163c0ceec45f8a52dc5063fb4f",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-reconcile.projection.json"
+    },
+    "v4_auth_reconciliation_unconfirmed": {
+      "basename": "probe-v4-auth-metadata-reconcile.unconfirmed.json",
+      "bytes": 22571,
+      "sha256": "ad8f424de728dfde41388984ffb9347d54fec076e08323fe868c3e9193616e34",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-metadata-reconcile.unconfirmed.json"
+    },
+    "v4_auth_reconciliation_bridge_request": {
+      "basename": "df98c9d855974ae68aeb3d4e5236b2cd.json",
+      "bytes": 103,
+      "sha256": "1467325b72473dac9470fd91f9e04821b6f7dd289632769719713587faafcfef",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/requests/df98c9d855974ae68aeb3d4e5236b2cd.json"
+    },
+    "v4_auth_reconciliation_bridge_started": {
+      "basename": "df98c9d855974ae68aeb3d4e5236b2cd.started.json",
+      "bytes": 128,
+      "sha256": "62d3ea9d5d592f4c8c694fa179f37181aacfde8977e9e5428257d4d8812b566e",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/df98c9d855974ae68aeb3d4e5236b2cd.started.json"
+    },
+    "v4_auth_reconciliation_bridge_result": {
+      "basename": "df98c9d855974ae68aeb3d4e5236b2cd.result.json",
+      "bytes": 719,
+      "sha256": "0b3744c1b1f9cf678613543b3de7288f36132322910cab4be6035cf6d7cb572d",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/df98c9d855974ae68aeb3d4e5236b2cd.result.json"
     }
   },
   "history": {
@@ -3461,9 +4579,14 @@
         "oauth_v4_inventory_before_alias_clarification",
         "oauth_v4_inventory_json"
       ]
+    },
+    "v4_before_read_only_diagnosis": {
+      "snapshot_at_utc": "2026-12-05T19:34:45.803619+00:00",
+      "scope": "After reviewed exact-host OAuth route correction, explicit reconciliation of unknown intermediate-session exit, fresh current-boot source/trust/worker/network and API/Web health, and the sole genuine v4 ReadTimeout with owned cleanup. Partial SSE counts were not persisted; no authentication or completed inference is inferred. Bounded failure diagnosis is pending. Exact original Git history and23-commit continuation remain preserved; no business approval, external submission or accepted service profile.",
+      "failure_cause": "not_yet_established_by_bounded_read_only_diagnosis"
     }
   },
-  "snapshot_scope": "After reviewed exact-host OAuth route correction, explicit reconciliation of unknown intermediate-session exit, fresh current-boot source/trust/worker/network and API/Web health, and the sole genuine v4 ReadTimeout with owned cleanup. Partial SSE counts were not persisted; no authentication or completed inference is inferred. Bounded failure diagnosis is pending. Exact original Git history and23-commit continuation remain preserved; no business approval, external submission or accepted service profile.",
+  "snapshot_scope": "After actual read-only v4 diagnosis, display-401 refinement and a separately preserved incomplete authentication-metadata projection: 90 rows selected, 79 classified, 11 excluded by the unchanged field bound. Source-reported reload/refresh steps and 401 follow-ups are established, but authentication root cause and completed inference remain unestablished. Application checkpoint d776006 has 59 passing offline lifecycle/safety regressions and is not deployed. Original history and the saved 24-commit d3b continuation remain preserved. Latest guest observation: inactive/dead/PID 0. No business approval, customer-job success, external submission or accepted service profile.",
   "preservation": {
     "snapshot_commit": "d7acfd98527f29834488ff1be524cfb43de06e76",
     "snapshot_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",
@@ -3539,6 +4662,38 @@
         "continuation_11f_manifest",
         "continuation_11f_validation",
         "continuation_11f_preservation"
+      ]
+    },
+    "subsequent_24_commit_continuation": {
+      "snapshot_commit": "d3b6c0a08baab500af1da93b7dbd8b8fad2bbbcc",
+      "snapshot_tree": "3e5a41ba8eabaa8d1c1daa1c265a27e7a3472001",
+      "commits_above_baseline": 24,
+      "archive_bytes": 2095775,
+      "archive_sha256": "5bccb0a38fb903e4a9d126f281fa60c43d1929b07a226b9fcd155fa426504510",
+      "durable_save_confirmed": true,
+      "all_five_files_saved": true,
+      "save_warning_count": 0,
+      "requires_complete_d7acfd98_companion": true,
+      "requires_prior_23_commit_zip": false,
+      "reused_previous_independent_bare_restore": true,
+      "fresh_empty_restore_performed_for_this_continuation": false,
+      "reachable_objects": 3807,
+      "missing_objects": 0,
+      "strict_full_fsck_passed": true,
+      "zip_members": 115,
+      "payload_members": 113,
+      "checksum_entries": 114,
+      "all192_ledger_references_resolved": true,
+      "later_v4_diagnoses_or_lifecycle_fix_embedded": false,
+      "original_pre_save_validation_unchanged": true,
+      "remote_push_or_PR_performed": false,
+      "artifacts": [
+        "v4_diagnosis_preservation_receipt",
+        "v4_diagnosis_checkpoint_archive",
+        "v4_diagnosis_checkpoint_manifest",
+        "v4_diagnosis_checkpoint_validation",
+        "v4_diagnosis_checkpoint_readme",
+        "v4_diagnosis_checkpoint_draft_pr"
       ]
     }
   },

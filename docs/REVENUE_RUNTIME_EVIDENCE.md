@@ -22,6 +22,12 @@ and `24fc015` fixes the pinned asynchronous Codex approval callback and adds saf
 failure diagnostics. These are source identities for the recorded runs, not the
 identity of a later documentation-only commit.
 
+The later application checkpoint
+`d776006ee17a7c3c83edc635d7be9fb3b37bbc9b` fixes asynchronous startup and cleanup
+ownership. Its 59 focused offline regressions pass. It has not been deployed to
+the isolated controller; the genuine attempts and their later log observations
+still belong to `24fc015`.
+
 The machine-readable snapshot, exact test identities and safe artifact hashes
 are in [revenue-runtime-validation.json](evidence/revenue-runtime-validation.json).
 
@@ -38,6 +44,13 @@ cleanup reaped the probe client and stopped the managed application. **The lates
 recorded service state is STOPPED/inactive; both VMs were retained.** No business
 approval, coding child, verified customer artifact, delivery decision, external
 submission or real earnings is claimed.
+
+Subsequent bounded observations of that same attempt found persisted Web
+cancellation, entry into the SDK stream stage and nine source-framed retry
+messages displaying **401 Unauthorized**. These display values are not an
+independent capture of HTTP responses and do not identify token expiry, account
+mismatch or another authentication cause. No further model request was made by
+those observations. The authentication path remains under investigation.
 
 The preceding checkpoint remains in [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md).
 Its older counts and limitations are historical. The current service boundary is
@@ -122,6 +135,20 @@ objects; it was not another empty-repository restore. All 49 ZIP members and
 GitHub capabilities still expose no authenticated native Git or raw commit/pack
 import route that preserves the existing commits unchanged.
 
+The next saved continuation is
+`d3b6c0a08baab500af1da93b7dbd8b8fad2bbbcc`, with all 24 commits above the same
+baseline. Its 2,095,775-byte ZIP has SHA-256
+`5bccb0a38fb903e4a9d126f281fa60c43d1929b07a226b9fcd155fa426504510`.
+The ZIP, README, manifest, validation receipt and draft PR text were saved
+successfully. Verification advanced the existing independent bare restore from
+`11fdf9c9` to the exact new head/tree, with 3,807 reachable objects, none missing,
+and strict integrity checks. All 115 ZIP members and 114 checksum entries
+verified. The complete `d7acfd98` companion remains required; the earlier
+23-commit ZIP is not a restoration prerequisite. This saved snapshot predates
+the combined/status diagnosis and the later lifecycle fix. Its original
+pre-save validation is unchanged; a separate preservation receipt records the
+successful save. No exact remote push or PR is claimed.
+
 ### Restricted runtime recovery and the v4 attempt
 
 The earlier v3 failure led to a reviewed correction allowing exactly
@@ -180,6 +207,97 @@ Separate offline checks recorded 31 header-boundary, 35 recovery, 39 fresh-proof
 24 managed-start, 7 probe-client and 51 final-dispatcher passes. These runs are
 not added into a unique-test total and do not replace genuine runtime acceptance
 or alter the broad backend run's 39 failures.
+
+### Read-only diagnosis of the failed v4 request
+
+One combined observation read bounded private copies of the stopped runtime's
+Web database and native log database, plus the existing typed API log. It
+completed in 4.517 seconds and confirmed stable snapshots, temporary-copy
+cleanup and the same inactive service before and after the reads. No model,
+authentication, restart, credential-file or configuration operation occurred.
+
+| Evidence source | Actual observation | Limit |
+| --- | --- | --- |
+| Web database | One matching authored conversation; request accepted, queued, started, cancellation requested and cancellation persisted within the client window | This is request cancellation bookkeeping, not completed inference or full customer-job cancellation acceptance |
+| Typed API stages | Prepare input, approval binding, initialization, thread start, turn start and stream; stream stage reached at 4,802.788 ms | Entry into stream iteration does not prove a response, a first token or successful authentication |
+| Native warning/error projection | 57 selected rows: 24 WebSocket connection failures, nine source-framed unexpected-status sampling retries, one HTTP fallback and 23 unclassified rows | The time window does not provide exact cross-log request identity or a complete inference trace |
+
+One narrower native-only observation then matched the same nine retry event
+identities against the pinned status-code renderer. All nine display **401**.
+The observation completed in 1.870 seconds, again with stable snapshots,
+confirmed copy cleanup and an inactive service. Its separate
+`display_http_status_codes` fields contain the hints; verified HTTP-status and
+OS-error arrays remain empty. Provider text, suffixes, account identifiers,
+credentials and raw messages were not exported. A formatter override remains
+possible, so this is evidence to investigate authentication, not a verdict
+about the saved login or a captured provider response.
+
+The combined receipt is SHA-256
+`52d3f6283cb2dce4cac63f5b06ad79e505d36a40dbe06f67477abc742c86332e`;
+the status receipt is
+`af435f533064fb113ba7b5129900f8e32ddea78108b6a6173c46592bb5313705`.
+Their separate guarded method suites recorded 82 and 48 passes. They are not
+summed with each other or counted as model acceptance. The interrupted client's
+partial delta count remains unknown, and image interpretation was not reached.
+
+A subsequent observation of existing `INFO` authentication metadata refused
+without preserving its native projection. Its exact refusal branch remains
+unknown. A separately reviewed continuation kept the same reader and limits
+and durably preserved only schema-validated metadata before checking
+completeness. It selected 90 rows: **79 classified and 11 oversized**, with no
+malformed, unknown or row-overflow count. The 11 oversized rows remained excluded
+under the existing 8 KiB field limit. The overall observation therefore remains
+**incomplete**, with bridge exit 2; it did not reach the final host checks or
+produce a successful result receipt. Its guest projection confirms stable
+snapshots, copy cleanup and inactive/dead/PID 0 before and after the read.
+
+Within the retained partial metadata, all 42 request-auth records report an
+attached authorization header and the native coarse `Chatgpt` bucket. There
+are 13 reported successful managed reload steps and 12 reported successful
+managed refresh-token steps. Separately, 13 reload follow-ups and 12
+refresh-token follow-ups report failure with status category 401. These are
+native source reports; they do not prove 12 OAuth network refreshes, credential
+validity, endpoint identity, exact cross-log request correlation or the root
+cause. A fresh login is not claimed as a demonstrated remedy. No new auth or
+model request was performed by these observations.
+
+The preserved partial projection is SHA-256
+`eaac637ce28ba2804fbe0c0015af36552fe294163c0ceec45f8a52dc5063fb4f`;
+its incomplete outcome is
+`ad8f424de728dfde41388984ffb9347d54fec076e08323fe868c3e9193616e34`.
+The first metadata helper had 60 passing offline method tests. The continuation
+had 25 final passes; its earlier 9-pass/16-failure fixture run remains preserved.
+These method tests do not convert an incomplete live observation into a pass.
+
+### Asynchronous cancellation repair
+
+Application checkpoint `d776006` addresses a separately confirmed SDK lifecycle
+race. The installed SDK offloads process startup to a thread; cancelling its
+async waiter can precede publication of the process handle, and failed context
+entry does not automatically run context exit. The application now owns cleanup
+around entry itself, sets a terminal stop flag before awaiting cleanup and
+serializes startup/close on that one transport. A late startup worker closes its
+own process. The exact handle remains retained through terminate/kill/wait;
+cleanup failure or an expired waiter deadline cannot become a successful reply.
+Read-only requests and the decline-only approval handler remain enforced.
+
+The final focused run passed **59 tests**, including 12 new lifecycle cases,
+with zero failures, errors or skips and command exit 0. JUnit duration was
+1.465 seconds; the console reported 1.48 seconds. A prior run's 58 passes and one
+failure remain preserved: cancellation at the instant cleanup finished could
+resume the caller before its completion callback recorded the result. The fix
+harvests a completed cleanup synchronously and records it once. Both runs have
+the same 59 test identities; no failing case was removed. New/changed tests
+passed lint, critical application lint passed and `git diff --check` passed.
+
+These use the installed SDK's actual asynchronous entry and thread-offloading
+path with inert process/I/O fixtures. They are offline regressions, not genuine
+model execution. The eight-second deadline bounds the caller's cleanup wait;
+it cannot forcibly stop a blocked synchronous thread. Such cleanup remains
+unconfirmed and owned, with late startup fenced. Handle-contract tests preserve
+portable behavior but do not establish native Windows runtime acceptance. The
+controller still contains `24fc015`; this fix is not yet deployed and is not
+claimed as the cause or cure of the v4 authentication-related failure.
 
 ## Actual runtime observations
 
