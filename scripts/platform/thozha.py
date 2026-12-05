@@ -36,6 +36,8 @@ sys.path.insert(0, str(BACKEND / "src"))
 FORMAT = 1
 API_PORT = 18000
 WEB_PORT = 15174
+DEFAULT_STARTUP_TIMEOUT_SECONDS = 45
+MAX_STARTUP_TIMEOUT_SECONDS = 120
 SAFE_ENV = {
     "PATH",
     "HOME",
@@ -807,6 +809,9 @@ def status(state: Path) -> int:
                 "provider_proxy_loaded": record.get("provider_proxy_loaded", False),
                 "provider_ca_loaded": record.get("provider_ca_loaded", False),
                 "provider_ca_sha256": record.get("provider_ca_sha256"),
+                "startup_timeout_seconds": record.get(
+                    "startup_timeout_seconds", DEFAULT_STARTUP_TIMEOUT_SECONDS
+                ),
             },
             indent=2,
         )
@@ -857,7 +862,17 @@ def start(
     upwork_profile: str | Path | None = None,
     provider_proxy: str | None = None,
     provider_ca_certificate: str | Path | None = None,
+    startup_timeout_seconds: int = DEFAULT_STARTUP_TIMEOUT_SECONDS,
 ) -> int:
+    if (
+        type(startup_timeout_seconds) is not int
+        or not DEFAULT_STARTUP_TIMEOUT_SECONDS
+        <= startup_timeout_seconds
+        <= MAX_STARTUP_TIMEOUT_SECONDS
+    ):
+        raise LauncherError(
+            "Startup timeout must be an integer from 45 to 120 seconds."
+        )
     config = load_config(state)
     protect_directory(state)
     if not python_path().is_file() or not (WEB / "dist/index.html").is_file():
@@ -917,6 +932,7 @@ def start(
         "provider_ca_sha256": Path(api_env["CODEX_CA_CERTIFICATE"]).stem
         if provider_ca_certificate is not None
         else None,
+        "startup_timeout_seconds": startup_timeout_seconds,
     }
     write_json(state / "run.json", record)
     stopping = False
@@ -997,7 +1013,7 @@ def start(
             "Ctrl-C or stop ends this isolated instance.",
             flush=True,
         )
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + startup_timeout_seconds
         ready = False
         while not stopping:
             if any(child.poll() is not None for child in children):
@@ -1085,6 +1101,17 @@ def main() -> int:
                 "--provider-ca-certificate",
                 help="Explicit private PEM file of reviewed public CA certificates; snapshotted for API-only verified TLS. Ambient CA overrides stay filtered.",
             )
+            command_parser.add_argument(
+                "--startup-timeout-seconds",
+                type=int,
+                default=DEFAULT_STARTUP_TIMEOUT_SECONDS,
+                metavar="45..120",
+                help=(
+                    "Bounded API/Web readiness allowance for this run; defaults "
+                    "to 45 seconds. Slow isolated development controllers may "
+                    "explicitly select up to 120 seconds."
+                ),
+            )
     args = parser.parse_args()
     try:
         state = validate_state_path(args.state_dir)
@@ -1102,6 +1129,7 @@ def main() -> int:
                 upwork_profile=args.upwork_profile,
                 provider_proxy=args.provider_proxy,
                 provider_ca_certificate=args.provider_ca_certificate,
+                startup_timeout_seconds=args.startup_timeout_seconds,
             )
         return {"doctor": doctor, "status": status, "stop": stop}[args.command](state)
     except (LauncherError, OSError, subprocess.CalledProcessError, ValueError) as exc:

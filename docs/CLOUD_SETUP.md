@@ -129,6 +129,17 @@ different unprivileged loopback ports. Occupied ports cause refusal, not the
 termination of another program. Vite uses its existing Web-route proxy
 allowlist and exact configured origin.
 
+The launcher normally allows 45 seconds for both health checks to pass. An
+isolated development controller with measured slow startup can explicitly use
+`start --startup-timeout-seconds 120`. Only integer values from 45 through 120
+are accepted, before any runtime state or child process is created. The selected
+allowance is recorded in `run.json` and `status`; older run records retain the
+45-second interpretation. The deadline remains finite, and failure still stops
+this launcher's owned children. This option changes only the startup health
+window. It does not change model/job deadlines, expense budgets, worker quotas,
+isolation, provider access or approval requirements. Confirm actual API/Web
+health and model execution separately; a longer allowance is not acceptance.
+
 Only the API process receives the private password hash. The Web process gets
 the loopback upstream address. Unrelated API keys and production service
 settings are removed from child environments. The backend's source path also
