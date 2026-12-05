@@ -526,6 +526,31 @@ def upwork_profile_environment(config_path: str | Path) -> dict[str, str]:
         ) from exc
 
 
+def provider_proxy_environment(value: str) -> dict[str, str]:
+    """Opt in only to an explicitly managed local provider gateway.
+
+    This is an API-process transport setting, not guest network authorization.
+    The operator must enforce the gateway's destination restrictions separately.
+    Ambient proxies, proxy credentials and TLS overrides are never inherited.
+    """
+    match = (
+        re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", value)
+        if isinstance(value, str) else None
+    )
+    if not match or not 1024 <= int(match.group(1)) <= 65535:
+        raise LauncherError(
+            "--provider-proxy requires explicit http://127.0.0.1:PORT "
+            "with port 1024..65535 and no credentials, path or query."
+        )
+    proxy = value.rstrip("/")
+    return {
+        "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy,
+        "http_proxy": proxy, "https_proxy": proxy,
+        "NO_PROXY": "localhost,127.0.0.1,::1",
+        "no_proxy": "localhost,127.0.0.1,::1",
+    }
+
+
 def runtime_environment(
     state: Path,
     config: dict,
@@ -535,6 +560,7 @@ def runtime_environment(
     workspace_files: list[str] | tuple[str, ...] = (),
     revenue_workspaces: str | Path | None = None,
     upwork_profile: str | Path | None = None,
+    provider_proxy: str | None = None,
 ) -> dict[str, str]:
     result = environment()
     result.update(
@@ -568,6 +594,8 @@ def runtime_environment(
         result.update(revenue_workspace_environment(revenue_workspaces))
     if upwork_profile is not None:
         result.update(upwork_profile_environment(upwork_profile))
+    if provider_proxy is not None:
+        result.update(provider_proxy_environment(provider_proxy))
     return result
 
 
@@ -728,6 +756,7 @@ def status(state: Path) -> int:
                     "revenue_workspaces_loaded", False
                 ),
                 "upwork_profile_loaded": record.get("upwork_profile_loaded", False),
+                "provider_proxy_loaded": record.get("provider_proxy_loaded", False),
             },
             indent=2,
         )
@@ -776,6 +805,7 @@ def start(
     workspace_files: list[str] | tuple[str, ...] = (),
     revenue_workspaces: str | Path | None = None,
     upwork_profile: str | Path | None = None,
+    provider_proxy: str | None = None,
 ) -> int:
     config = load_config(state)
     protect_directory(state)
@@ -813,6 +843,7 @@ def start(
         workspace_files=workspace_files,
         revenue_workspaces=revenue_workspaces,
         upwork_profile=upwork_profile,
+        provider_proxy=provider_proxy,
     )
     (state / "run.lock").mkdir(mode=0o700)
     protect_directory(state / "logs")
@@ -829,6 +860,7 @@ def start(
         "worker_profile_loaded": worker_config is not None,
         "revenue_workspaces_loaded": revenue_workspaces is not None,
         "upwork_profile_loaded": upwork_profile is not None,
+        "provider_proxy_loaded": provider_proxy is not None,
     }
     write_json(state / "run.json", record)
     stopping = False
@@ -989,6 +1021,10 @@ def main() -> int:
                 "--upwork-profile",
                 help="Private authorized Upwork search profile; token stays outside Web environment and command arguments.",
             )
+            command_parser.add_argument(
+                "--provider-proxy",
+                help="Explicit restricted provider gateway at http://127.0.0.1:PORT; passed only to the API process, never inherited from the host.",
+            )
     args = parser.parse_args()
     try:
         state = validate_state_path(args.state_dir)
@@ -1004,6 +1040,7 @@ def main() -> int:
                 workspace_files=args.workspace_file,
                 revenue_workspaces=args.revenue_workspaces,
                 upwork_profile=args.upwork_profile,
+                provider_proxy=args.provider_proxy,
             )
         return {"doctor": doctor, "status": status, "stop": stop}[args.command](state)
     except (LauncherError, OSError, subprocess.CalledProcessError, ValueError) as exc:

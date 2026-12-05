@@ -90,6 +90,43 @@ def config(tmp_path):
     }
 
 
+def test_provider_proxy_is_explicit_loopback_only_and_never_inherited(
+    tmp_path, monkeypatch,
+):
+    for name in (
+        "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+        "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE",
+    ):
+        monkeypatch.setenv(name, "unrelated-host-setting")
+    ordinary = launcher.runtime_environment(tmp_path, config(tmp_path))
+    assert not {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE"} & ordinary.keys()
+    selected = launcher.runtime_environment(
+        tmp_path, config(tmp_path), provider_proxy="http://127.0.0.1:3128/",
+    )
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        assert selected[name] == "http://127.0.0.1:3128"
+    assert selected["NO_PROXY"] == selected["no_proxy"] == "localhost,127.0.0.1,::1"
+    assert "ALL_PROXY" not in selected and "SSL_CERT_FILE" not in selected
+    assert "unrelated-host-setting" not in repr(selected)
+    assert not {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} & launcher.environment().keys()
+
+
+@pytest.mark.parametrize("value", [
+    None, True, "", "http://localhost:3128", "http://127.1:3128",
+    "http://127.0.0.2:3128", "http://0.0.0.0:3128", "http://[::1]:3128",
+    "http://192.0.2.1:3128", "https://127.0.0.1:3128",
+    "http://secret@127.0.0.1:3128", "http://127.0.0.1:3128/path",
+    "http://127.0.0.1:3128?secret=value", "http://127.0.0.1:3128#fragment",
+    "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:80",
+    "http://127.0.0.1:65536", "http://127.0.0.1:03128",
+    "http://127.0.0.1:3128\n", " http://127.0.0.1:3128",
+])
+def test_provider_proxy_rejects_ambiguous_remote_or_secret_bearing_routes(value):
+    with pytest.raises(launcher.LauncherError) as failure:
+        launcher.provider_proxy_environment(value)
+    assert "secret" not in str(failure.value)
+
+
 def test_revenue_options_require_explicit_opt_in_and_do_not_enable_execution(
     profiles, tmp_path, monkeypatch
 ):
@@ -229,6 +266,8 @@ def test_cli_forwards_only_explicit_option_paths(tmp_path, profiles, monkeypatch
             str(profiles.workspace_file),
             "--upwork-profile",
             str(profiles.provider_file),
+            "--provider-proxy",
+            "http://127.0.0.1:3128",
         ],
     )
     assert launcher.main() == 0
@@ -236,6 +275,7 @@ def test_cli_forwards_only_explicit_option_paths(tmp_path, profiles, monkeypatch
     assert called[0][1]["upwork_profile"] == str(profiles.provider_file)
     assert called[0][1]["worker_config"] is None
     assert called[0][1]["workspace_files"] == []
+    assert called[0][1]["provider_proxy"] == "http://127.0.0.1:3128"
 
 
 def test_start_passes_revenue_only_to_api_and_records_only_flags(
@@ -287,12 +327,15 @@ def test_start_passes_revenue_only_to_api_and_records_only_flags(
             state,
             revenue_workspaces=profiles.workspace_file,
             upwork_profile=profiles.provider_file,
+            provider_proxy="http://127.0.0.1:3128",
         )
         == 0
     )
     api, web_process = launches
     assert api[1]["env"]["THOZHA_REVENUE_UPWORK_PROFILE"] == str(profiles.provider_file)
     assert "THOZHA_REVENUE_WORKSPACE_PRESETS_JSON" in api[1]["env"]
+    assert api[1]["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+    assert not {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} & web_process[1]["env"].keys()
     assert (
         not {"THOZHA_REVENUE_UPWORK_PROFILE", "THOZHA_REVENUE_WORKSPACE_PRESETS_JSON"}
         & web_process[1]["env"].keys()
@@ -302,6 +345,8 @@ def test_start_passes_revenue_only_to_api_and_records_only_flags(
     assert records[-1]["revenue_workspaces_loaded"] is True
     assert records[-1]["upwork_profile_loaded"] is True
     assert records[-1]["worker_profile_loaded"] is False
+    assert records[-1]["provider_proxy_loaded"] is True
+    assert "http://127.0.0.1:3128" not in repr(records)
     assert "THOZHA_REVENUE_WORKSPACE_PRESETS_JSON" not in repr(records)
     assert str(profiles.provider_file) not in repr(records)
     assert TOKEN not in capsys.readouterr().out
