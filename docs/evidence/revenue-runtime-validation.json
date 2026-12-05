@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T18:04:35.598324+00:00",
+  "snapshot_at_utc": "2026-12-05T18:15:02.712615+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -803,6 +803,84 @@
       "rejected_run_id": "0dd0d47395e24d08a9b72c7feba5673c",
       "session_id": 38187,
       "user_informed": true
+    },
+    "controller_native_log_observation_v3": {
+      "classification": "actual_read_only_existing_failed_attempt_diagnostic",
+      "status": "native_log_observed",
+      "request_id": "160d0fcfc0314eb78294428158741b71",
+      "model_request_performed": false,
+      "provider_request_performed": false,
+      "restart_performed": false,
+      "original_log_files_read_only": true,
+      "original_database_sqlite_connection_opened": false,
+      "original_shm_opened": false,
+      "credential_files_read": false,
+      "configuration_or_state_database_read": false,
+      "snapshot_files": {
+        "main": {
+          "present": true,
+          "size_bytes": 606208
+        },
+        "wal": {
+          "present": true,
+          "size_bytes": 811672
+        }
+      },
+      "snapshot_stable": true,
+      "temporary_cleanup_confirmed": true,
+      "unit_before": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "unit_after": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "selected_rows": 49,
+      "websocket_connect_failure_rows": 16,
+      "unknown_rows": 33,
+      "row_limit_exceeded": false,
+      "oversized_field_rows": 0,
+      "malformed_field_rows": 0,
+      "http_status_codes_identified": [],
+      "errno_codes_identified": [],
+      "tls_subcategory_identified": false,
+      "query_elapsed_ms": 107.787,
+      "query_time_is_model_latency": false,
+      "underlying_failure_cause_established": false,
+      "source_interpretation": "The pinned native failed-to-connect record logs only a Tls or Unknown stage, not its underlying error; absent categories do not prove a cause.",
+      "source_reference": "https://github.com/openai/codex/blob/d32063f96c2dff1dc96af839b3952abb6acfeda4/codex-rs/codex-api/src/endpoint/responses_websocket.rs",
+      "correlation": "Finite literal matches in native WARN/ERROR rows within the recorded time window only; no exact native thread/response binding or independent clock alignment. Missing, unknown or partial records cannot establish a cause. No raw message, field, URL, header, prompt, token or close reason is exported. Observer-owned transport and metadata-command children may be reaped on their own timeouts; no managed runtime process is signaled.",
+      "observer_limits": {
+        "snapshot_bytes": 16777216,
+        "rows": 128,
+        "field_bytes": 8192,
+        "query_seconds": 5,
+        "query_vm_steps": 2000000,
+        "guest_seconds": 25,
+        "transport_seconds": 35,
+        "entry_seconds": 45
+      },
+      "offline_validation": {
+        "passed": 45,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "genuine_model_acceptance": false
+      },
+      "independent_source_review_completed": true,
+      "artifacts": [
+        "controller_v3_native_observer",
+        "controller_v3_native_bridge",
+        "controller_v3_native_tests",
+        "controller_v3_native_reader",
+        "controller_v3_native_entry",
+        "controller_v3_native_review"
+      ]
     }
   },
   "evidence_handling": {
@@ -815,7 +893,8 @@
     "historical_receipts_remain_unmodified": true,
     "prior_snapshot_handling_preserved_in_history": true,
     "test_and_runtime_counts_not_summed": true,
-    "source_code_or_hashes_do_not_imply_successful_inference": true
+    "source_code_or_hashes_do_not_imply_successful_inference": true,
+    "native_diagnostic_observation": "Completed fixed-path read-only native log/WAL snapshot query; SQLite opened only the private disposable copy. Only finite classifications and bounded numeric metadata were exported; original bytes stayed stable and temporary cleanup was confirmed."
   },
   "artifacts": {
     "backend_index": {
@@ -1213,6 +1292,36 @@
       "bytes": 2708,
       "sha256": "263df642ee20aeda2cff3a4434dc1b27e6dbbdf07e2f4f4db23d8c7697209d26",
       "scope": "Only proposal ID/revision and approval ID/status/expiry were copied into this public ledger; full review text not republished."
+    },
+    "controller_v3_native_observer": {
+      "basename": "native-log-observer-v3.result.json",
+      "bytes": 6583,
+      "sha256": "6f739dcf36ac255d51c27d6314b42381e86063596a8e448e6bb9aaa74789d132"
+    },
+    "controller_v3_native_bridge": {
+      "basename": "160d0fcfc0314eb78294428158741b71.result.json",
+      "bytes": 707,
+      "sha256": "10af177575e4d336d29b8c556cae3271641330b79943b66cd17fdca5290fbe79"
+    },
+    "controller_v3_native_tests": {
+      "basename": "native-log-observer-v3-tests.xml",
+      "bytes": 8961,
+      "sha256": "fe6e3ef1d6de363e0b321405080a6382415d3f85533953500aa05d21d2becc48"
+    },
+    "controller_v3_native_reader": {
+      "basename": "controller_native_log_observe_v3.py",
+      "bytes": 33902,
+      "sha256": "3165c1186942c83b48815b1162a9912b6aaed024875f76ede181b0ae142d6f40"
+    },
+    "controller_v3_native_entry": {
+      "basename": "controller_network_check_native_log_v3_entry.py",
+      "bytes": 1167,
+      "sha256": "46d51dbd84f3f0e61b4c77cbe4e82ff1a35ff55af224801ffd152793115ee152"
+    },
+    "controller_v3_native_review": {
+      "basename": "controller_native_log_observe_v3_reviewed.json",
+      "bytes": 1034,
+      "sha256": "51ef1a7778cc758da6b7630174a0b57cc27241580c5cff896830ef3c94373563"
     }
   },
   "history": {
@@ -1365,7 +1474,7 @@
       ]
     }
   },
-  "snapshot_scope": "After actual v3 text failure, confirmed owned stop and typed API-log observation; no later native diagnostic result or model retry inferred.",
+  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and a completed bounded native-log observation; no model retry or inferred successful execution.",
   "preservation": {
     "runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
     "commits_above_baseline": 19,

@@ -85,6 +85,7 @@ receipts are retained below. Publication and a remote draft PR remain unproved.
 | First host model request | Web request failed at thread creation because the original host denied a Bubblewrap operation | Historical 7.606-second failure; distinct from the later controller failures |
 | Controller model requests | v2 failed after 31.277 seconds; v3 on `24fc015` failed after 27.584 seconds | Both produced zero deltas and no completed answer; neither proceeded to an image turn |
 | Latest failure cleanup | v3 probe child reaped; original owned stop confirmed STOPPED/inactive, launcher exit 0 on the same controller boot | No automatic retry or restart; both VMs retained |
+| Native failure-log observation | A read-only snapshot query found 16 WebSocket connection-failure records among 49 WARN/ERROR rows in the v3 time window | Underlying cause remains unresolved; no new model request. Source files stayed stable, temporary copy cleanup passed and the unit remained inactive |
 | Read-only live browser | Actual login, AI Workspace, Revenue dashboard and exact hash-verified pending proposal review passed | 3.433 seconds; no approval decision, job start or finance mutation |
 
 The worker has two virtual CPUs and 2 GiB RAM, runs through QEMU TCG, has no host
@@ -185,12 +186,30 @@ requests or ten retries. The observation is timestamp/stream-ID correlation,
 not exact response binding or independently checked clock alignment. It exports
 no raw log, provider message, exception text, prompt or credential.
 
+A subsequent one-shot native-log observation used a private disposable copy of
+the fixed `logs_2.sqlite` and its WAL. Their aggregate size was 1,417,880 bytes;
+the original files were opened read-only and their bytes and identities remained
+stable. SQLite opened only the copy, with the exact native log schema verified,
+extensions disabled and bounded execution. The query selected 49 WARN/ERROR rows
+within the v3 time window: **16 matched WebSocket connection failure**, and 33
+remained unknown to the restricted classifier. No HTTP status, errno or TLS
+subcategory was identified. No selected row was truncated, oversized or
+malformed. Query time was 107.787 ms, a diagnostic measurement rather than model
+latency. The temporary copy was removed, and the managed unit was inactive/dead
+with MainPID 0 both before and after the observation. The reader's 45 focused
+offline tests and independent review establish its boundary behavior, not model
+acceptance.
+
 **The underlying controller failure remains unresolved in this snapshot.** The
-probe's own `RuntimeError` is its failed-completion assertion. Neither the
-elapsed time nor category `other` establishes an authentication, network, TLS or
-model-access cause. The original host failure and both controller attempts remain
-separate evidence. Native diagnostic inspection is a subsequent step, not an
-inferred result.
+probe's own `RuntimeError` is its failed-completion assertion. The pinned native
+source logs only a `Tls` or `Unknown` stage on its WebSocket connection-failure
+line, not the underlying error object. The observation therefore narrows the
+failure location without proving a proxy, TLS, authentication or model-access
+cause. It is time-window correlation, not exact native thread/response binding
+or independently verified clock alignment. The original host failure and both
+controller attempts remain separate evidence. No raw log, credential, state
+database or configuration was exported, and no additional model request or
+restart occurred during the diagnostic.
 
 ### Runtime defects found and corrected
 
