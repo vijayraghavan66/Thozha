@@ -1,10 +1,45 @@
-# Local Web attachment extraction
+# Web image input and local document extraction
 
-Thozha Web reads text from PNG, JPEG and PDF attachments before passing that text
-to the conversation model. This provides OCR and document text extraction; it
-does not give the model general visual understanding of a photograph or diagram.
+Thozha Web accepts PNG, JPEG and PDF attachments. An image-capable conversation
+engine receives normalized PNG/JPEG pixels together with any readable OCR text.
+PDFs provide extracted text only. Engines without an explicit image capability
+continue to receive OCR text; a newly attached photo without readable text fails
+with `image_input_unsupported` instead of pretending that the model saw it.
 Conversation ownership, upload quotas, idempotency, and the tools-disabled chat
 boundary apply to every platform.
+
+The Codex adapter uses the installed SDK's `ImageInput` and `TextInput` types in
+both streamed and buffered turns. This is an input-interface capability check;
+successful live model interpretation still requires host authentication and a
+live acceptance test. No separate paid image provider or API key is introduced.
+
+## Image preparation on every platform
+
+Install the existing `documents` extra in the backend environment, including on
+macOS when sending image pixels:
+
+```sh
+python -m pip install -e ".[server,documents]"
+```
+
+The isolated Pillow worker verifies the decoded format, dimensions and frame
+count, applies EXIF orientation, and re-encodes a fresh opaque RGB canvas. Source
+EXIF/GPS, comments, ICC profiles and other metadata are omitted from model input.
+Transparency is composited on white. Animated PNGs are rejected. The original
+upload remains available only through its existing owner-scoped download route;
+its stored hash and idempotency behavior are unchanged.
+
+Each model image is at most 1600 pixels per edge and 2 MiB encoded. A model turn
+contains at most five distinct recent images and 10 MiB of encoded pixels,
+selected newest first within the last 24 conversation messages. Older omitted
+images receive a text notice; a new message that cannot fit fails with
+`image_context_limit`. Pixel preparation has a 15-second subprocess deadline.
+The model receives inline image bytes, never arbitrary remote URLs or local paths.
+
+Non-text photos upload successfully even when OCR finds no characters or
+Tesseract is unavailable. Missing Pillow or an invalid image still fails at
+upload. A preparation failure at generation time becomes the durable
+`image_preparation_failed` state, including after an SSE `accepted` event.
 
 ## macOS
 
@@ -23,8 +58,9 @@ python -m pip install -e ".[server,documents]"
 
 The `documents` extra installs Pillow for image decoding and pypdfium2 for PDF
 text extraction and rendering. Embedded PDF text works without an OCR binary.
-PNG/JPEG and scanned PDF pages additionally require the free Tesseract executable
-and its English (`eng`) language data on the backend host's `PATH`.
+OCR for PNG/JPEG and scanned PDF pages additionally requires the free Tesseract
+executable and its English (`eng`) language data on the backend host's `PATH`.
+Image-pixel input does not require Tesseract.
 
 On Debian/Ubuntu, the system packages are `tesseract-ocr` and
 `tesseract-ocr-eng`. For Windows installation options, use the
@@ -56,15 +92,16 @@ forwarded to parsing processes.
   removed after success or failure. Parsing processes receive an allowlisted
   environment without provider credentials. PDF forms and JavaScript are not
   activated, and file names never become shell commands.
-- Missing dependencies or language data return host-unavailable errors (HTTP
-  503), malformed or text-free inputs return HTTP 422, and document limit
-  violations return HTTP 413. Error responses do not include extracted content
-  or local paths.
+- Missing required dependencies return host-unavailable errors (HTTP 503),
+  malformed inputs, animated images and text-free PDFs return HTTP 422, and
+  document limit violations return HTTP 413. Optional image OCR failure does
+  not discard validated pixels. Errors never include document content or paths.
 
-The API exposes only extracted text to the model and identifies it as untrusted
-document content. Existing attachment retention and owner-scoped downloads are
-unchanged. These controls limit the local parser's work; they do not claim an OS
-sandbox or certify arbitrary third-party decoders as vulnerability-free.
+The API identifies image pixels and extracted text as untrusted content and
+keeps conversation tools disabled. Event details contain only counts and byte
+totals; image bytes and document text never enter activity or failure logs.
+These controls limit the local parser's work; they do not claim an OS sandbox or
+certify arbitrary third-party decoders as vulnerability-free.
 
 ## Verification
 
@@ -76,9 +113,13 @@ context:
 
 ```sh
 python -m pytest tests/server/test_document_extraction.py -q
+python -m pytest tests/server/test_web_image_attachments.py tests/engine/test_codex_sdk_images.py -q
 ```
 
 Image/PDF tests report a skip when their optional dependencies are absent; such a
 run is not OCR acceptance. Linux verification does not establish Windows-native
 installation or macOS Vision/PDFKit acceptance. The existing Web attachment E2E
-test can use this real portable path without injecting an OCR result.
+test can use this real portable path without injecting an OCR result. Image tests
+decode real local images and exercise the actual installed SDK's pure input
+serializer with fake transports. They do not make a provider request or establish
+photo/diagram/handwriting interpretation accuracy.

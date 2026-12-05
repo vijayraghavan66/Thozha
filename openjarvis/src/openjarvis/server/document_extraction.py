@@ -16,8 +16,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from openjarvis.security.private_files import (
+    ensure_private_directory,
+    write_private_bytes,
+)
 
 MAX_INPUT_BYTES = 8 * 1024 * 1024
 MAX_TEXT_BYTES = 100_000
@@ -46,6 +52,23 @@ class AttachmentProcessingError(RuntimeError):
     def __init__(self, code: str):
         self.code = code
         super().__init__(code)
+
+
+@contextmanager
+def _private_document_directory(prefix: str):
+    """Create a private scratch child beneath a newly allocated temp directory.
+
+    Only this owner-created root is canonicalized: macOS commonly supplies
+    /var/folders through the system /var alias. No uploaded or caller path is
+    resolved. Descendant creation uses the shared private-file boundary.
+    """
+    try:
+        with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+            directory = Path(temporary).resolve(strict=True) / "private"
+            ensure_private_directory(directory)
+            yield directory
+    except OSError:
+        raise AttachmentProcessingError("ocr_runtime_unavailable") from None
 
 
 def document_extraction_status() -> dict[str, Any]:
@@ -280,13 +303,9 @@ def extract_document_text(data: bytes, content_type: str) -> tuple[str, int]:
         raise AttachmentProcessingError("unsupported_media_type")
     if not data or len(data) > MAX_INPUT_BYTES:
         raise AttachmentProcessingError("document_limit_exceeded")
-    with tempfile.TemporaryDirectory(prefix="thozha-ocr-") as temporary:
-        directory = Path(temporary)
-        os.chmod(directory, 0o700)
+    with _private_document_directory("thozha-ocr-") as directory:
         path = directory / ("input" + suffix)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
+        write_private_bytes(path, data)
         if sys.platform == "darwin":
             return _native_extract(path, content_type, directory)
         return _portable_extract(path, content_type, directory)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import sys
 import time
@@ -323,3 +324,63 @@ def test_real_pdf_upload_reaches_only_owner_chat_context(
     finally:
         client.close()
         store.close()
+
+
+def test_document_scratch_uses_private_directory_and_file_then_cleans_up(monkeypatch):
+    from openjarvis.security.private_files import (
+        check_private_directory,
+        check_private_file,
+        read_private_bytes,
+    )
+
+    seen = []
+    data = b"%PDF-1.4 fixture inspected before parser startup"
+
+    def inspect(path, media_type, directory):
+        assert directory.name == "private" and path.parent == directory
+        assert media_type == "application/pdf"
+        check_private_directory(directory)
+        check_private_file(path)
+        assert read_private_bytes(path, max_bytes=len(data)) == data
+        seen.append(directory)
+        raise extraction.AttachmentProcessingError("document_decode_failed")
+
+    monkeypatch.setattr(extraction, "_native_extract", inspect)
+    monkeypatch.setattr(extraction, "_portable_extract", inspect)
+    with pytest.raises(extraction.AttachmentProcessingError):
+        extraction.extract_document_text(data, "application/pdf")
+    assert len(seen) == 1 and not seen[0].parent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS/POSIX system temp alias case")
+def test_owner_created_temp_root_may_use_a_system_directory_alias(
+    tmp_path, monkeypatch
+):
+    from openjarvis.security.private_files import check_private_directory
+
+    real_root = tmp_path / "real"
+    real_root.mkdir()
+    alias = tmp_path / "system-alias"
+    alias.symlink_to(real_root, target_is_directory=True)
+    allocate = extraction.tempfile.TemporaryDirectory
+
+    def aliased_temp(**options):
+        return allocate(dir=alias, **options)
+
+    monkeypatch.setattr(extraction.tempfile, "TemporaryDirectory", aliased_temp)
+    with extraction._private_document_directory("thozha-alias-test-") as private:
+        assert private == private.resolve(strict=True)
+        assert real_root in private.parents and alias not in private.parents
+        check_private_directory(private)
+    assert not private.parent.exists()
+
+
+def test_private_scratch_failure_is_a_sanitized_host_error(monkeypatch):
+    def unavailable(_path):
+        raise PermissionError("PRIVATE_TEST_HOST_PATH")
+
+    monkeypatch.setattr(extraction, "ensure_private_directory", unavailable)
+    with pytest.raises(extraction.AttachmentProcessingError) as caught:
+        with extraction._private_document_directory("thozha-private-error-"):
+            pytest.fail("Unsafe storage must not be used")
+    assert str(caught.value) == "ocr_runtime_unavailable"

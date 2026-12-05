@@ -558,6 +558,48 @@ def _serialize_messages(messages: list[Message]) -> str:
     return "\n\n".join(lines) or "USER: Hello."
 
 
+def _serialize_codex_input(messages: list[Message]):
+    """Use SDK image items only for bounded inline user images.
+
+    The text-only protocol remains unchanged. No URL, local path, tool, or
+    provider lookup can be introduced through Message.images.
+    """
+    recent = messages[-24:]
+    if not any(message.images for message in recent):
+        return _serialize_messages(messages)
+    try:
+        from openai_codex import ImageInput, TextInput
+    except ImportError:
+        raise EngineConnectionError("The installed Codex SDK does not support image input.") from None
+    from openjarvis.server.image_attachments import (
+        MAX_MODEL_IMAGE_CONTEXT_BYTES,
+        MAX_MODEL_IMAGES,
+        decode_model_image,
+    )
+
+    items, count, total = [], 0, 0
+    for message in recent:
+        role = getattr(message.role, "value", str(message.role))
+        images = message.images or []
+        if not isinstance(images, list) or (images and role != "user"):
+            raise EngineConnectionError("Image inputs must belong to a user message.")
+        if message.text.strip():
+            items.append(TextInput(_serialize_messages([message])))
+        elif images:
+            items.append(TextInput("USER: [Attached image]"))
+        for encoded in images:
+            try:
+                raw, media_type = decode_model_image(encoded)
+            except ValueError:
+                raise EngineConnectionError("Codex image input is invalid or exceeds its limits.") from None
+            count += 1
+            total += len(raw)
+            if count > MAX_MODEL_IMAGES or total > MAX_MODEL_IMAGE_CONTEXT_BYTES:
+                raise EngineConnectionError("Codex image context exceeds its limits.")
+            items.append(ImageInput(url=f"data:{media_type};base64,{encoded}"))
+    return items
+
+
 def _sanitize_codex_diagnostic_text(value: Any, sensitive_values: tuple[str, ...] = ()) -> str:
     """Redact secrets and prompt text before placing SDK failure diagnostics in logs."""
     text = str(value).replace("\r", " ").replace("\n", " ")
@@ -2143,6 +2185,8 @@ class CodexSDKEngine(InferenceEngine):
             cwd=_working_directory_for_current_task(),
         )
         prompt = _serialize_messages(message_list)
+        turn_input = _serialize_codex_input(message_list)
+        has_images = any(message.images for message in message_list[-24:])
         PERF_LOGGER.info(
             "perf trace=%s event=model_request_started wall_ms=%d mono_ns=%d task_id=%s message_count=%d prompt_chars=%d model=%s",
             trace_id,
@@ -2201,7 +2245,7 @@ class CodexSDKEngine(InferenceEngine):
                 )
                 turn_started_ns = time.perf_counter_ns()
                 result = thread.run(
-                    prompt,
+                    turn_input,
                     model=MODEL,
                     effort="xhigh",
                     approval_mode=ApprovalMode.auto_review,
@@ -2222,6 +2266,12 @@ class CodexSDKEngine(InferenceEngine):
                     str(Path.home()),
                 ),
             )
+            if has_images:
+                # SDK/provider exceptions can echo part of a serialized image.
+                # Keep causal types/frames, never image-turn exception messages.
+                for entry in diagnostics["chain"]:
+                    entry["message"] = "[redacted image-turn diagnostic]"
+                    entry.pop("code", None)
             PERF_LOGGER.error(
                 "codex_failure_diagnostic trace=%s task_id=%s details=%s",
                 trace_id,
@@ -2233,6 +2283,8 @@ class CodexSDKEngine(InferenceEngine):
                 trace_id, int(time.time() * 1000), time.perf_counter_ns(),
                 (time.perf_counter_ns() - started_ns) / 1_000_000, task_id[:8] or "none", type(exc).__name__,
             )
+            if has_images:
+                raise EngineConnectionError(f"Codex image turn failed: {type(exc).__name__}") from None
             raise EngineConnectionError(f"Codex turn failed: {type(exc).__name__}: {exc}") from exc
         finally:
             if active_codex is not None:
@@ -2255,6 +2307,16 @@ class CodexSDKEngine(InferenceEngine):
             int(usage_dict.get("prompt_tokens", 0)), int(usage_dict.get("completion_tokens", 0)),
         )
         return {"content": result.final_response or "", "usage": usage_dict, "model": MODEL}
+
+    def supports_image_input(self, *, model: str = MODEL) -> bool:
+        """Report the installed SDK input interface, not live model verification."""
+        if model != MODEL:
+            return False
+        try:
+            from openai_codex import ImageInput, TextInput
+        except ImportError:
+            return False
+        return callable(ImageInput) and callable(TextInput)
 
     def web_chat_stream_mode(self) -> str:
         try:
@@ -2288,6 +2350,7 @@ class CodexSDKEngine(InferenceEngine):
             TurnStatus,
         )
 
+        turn_input = _serialize_codex_input(messages)
         cwd = _working_directory_for_current_task()
         config = CodexConfig(
             env={"CODEX_HOME": str(CODEX_HOME)},
@@ -2311,7 +2374,7 @@ class CodexSDKEngine(InferenceEngine):
                 base_instructions=_WEB_CHAT_INSTRUCTIONS,
             )
             turn = await thread.turn(
-                _serialize_messages(messages),
+                turn_input,
                 model=MODEL,
                 effort="xhigh",
                 approval_mode=ApprovalMode.auto_review,
@@ -2402,9 +2465,15 @@ class CodexSDKEngine(InferenceEngine):
             and kwargs.get("tools") == []
             and self.web_chat_stream_mode() == "engine_stream"
         ):
-            async with aclosing(self._stream_web_chat(list(messages))) as chunks:
-                async for chunk in chunks:
-                    yield chunk
+            message_list = list(messages)
+            try:
+                async with aclosing(self._stream_web_chat(message_list)) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
+            except Exception as exc:
+                if any(message.images for message in message_list[-24:]):
+                    raise EngineConnectionError(f"Codex image turn failed: {type(exc).__name__}") from None
+                raise
             return
         result = await asyncio.to_thread(
             self.generate,

@@ -7,7 +7,9 @@ separately supervised Tesseract process.
 
 from __future__ import annotations
 
+import base64
 import errno
+import io
 import json
 import math
 import os
@@ -76,6 +78,59 @@ def _prepare_image(path: Path, media_type: str) -> list[dict[str, str]]:
         raise PreparationError("document_limit_exceeded") from exc
 
 
+def _prepare_model_image(path: Path, media_type: str) -> dict:
+    Image, ImageOps = _image_modules()
+    expected = {"image/png": "PNG", "image/jpeg": "JPEG"}.get(media_type)
+    if expected is None:
+        raise PreparationError("unsupported_media_type")
+    try:
+        with Image.open(path) as image:
+            if image.format != expected:
+                raise PreparationError("document_decode_failed")
+            if (
+                image.width > 10_000
+                or image.height > 10_000
+                or image.width * image.height > MAX_PIXELS
+                or image.width < 1
+                or image.height < 1
+            ):
+                raise PreparationError("document_limit_exceeded")
+            if getattr(image, "n_frames", 1) != 1:
+                raise PreparationError("image_animation_unsupported")
+            image.load()
+            with ImageOps.exif_transpose(image) as oriented:
+                oriented.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                with (
+                    oriented.convert("RGBA") as rgba,
+                    Image.new("RGB", oriented.size, "white") as clean,
+                ):
+                    with rgba.getchannel("A") as alpha:
+                        clean.paste(rgba, mask=alpha)
+                    # A fresh pixel canvas carries no EXIF, GPS, ICC, comments,
+                    # embedded text, thumbnails, or source-file actions.
+                    for format_name, quality in (
+                        ("PNG", None),
+                        ("JPEG", 85),
+                        ("JPEG", 65),
+                    ):
+                        output = io.BytesIO()
+                        options = {} if quality is None else {"quality": quality}
+                        clean.save(output, format=format_name, **options)
+                        encoded = output.getvalue()
+                        if len(encoded) <= 2 * 1024 * 1024:
+                            return {
+                                "image": base64.b64encode(encoded).decode("ascii"),
+                                "media_type": "image/png"
+                                if format_name == "PNG"
+                                else "image/jpeg",
+                                "width": clean.width,
+                                "height": clean.height,
+                            }
+                    raise PreparationError("document_limit_exceeded")
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise PreparationError("document_limit_exceeded") from exc
+
+
 def _prepare_pdf(path: Path) -> list[dict[str, str]]:
     try:
         import pypdfium2 as pdfium
@@ -136,16 +191,21 @@ def main() -> None:
         except (ImportError, OSError, ValueError):
             pass
     try:
-        if len(sys.argv) != 3:
+        if len(sys.argv) not in {3, 4}:
             raise PreparationError("unsupported_media_type")
         path, media_type = Path(sys.argv[1]), sys.argv[2]
-        if media_type == "application/pdf":
+        if len(sys.argv) == 4:
+            if sys.argv[3] != "model_image":
+                raise PreparationError("unsupported_media_type")
+            output = _prepare_model_image(path, media_type)
+        elif media_type == "application/pdf":
             pages = _prepare_pdf(path)
+            output = {"pages": pages}
         elif media_type in {"image/png", "image/jpeg"}:
             pages = _prepare_image(path, media_type)
+            output = {"pages": pages}
         else:
             raise PreparationError("unsupported_media_type")
-        output = {"pages": pages}
         status = 0
     except PreparationError as exc:
         output, status = {"error": str(exc)}, 1

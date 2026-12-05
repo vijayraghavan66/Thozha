@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import sys
 import threading
 import time
@@ -604,6 +605,14 @@ def test_requires_auth_dependency(tmp_path):
         create_web_conversations_router(None, store=ConversationStore())
 
 
+def _valid_test_image(format_name="PNG"):
+    image = pytest.importorskip("PIL.Image")
+    output = io.BytesIO()
+    with image.new("RGB", (12, 8), "green") as pixels:
+        pixels.save(output, format=format_name)
+    return output.getvalue()
+
+
 def test_uploaded_question_image_is_owner_scoped_and_supplied_to_chat_as_untrusted_ocr_text(tmp_path):
     extracted = "Question 1: Explain photosynthesis in one sentence."
     seen = []
@@ -617,7 +626,7 @@ def test_uploaded_question_image_is_owner_scoped_and_supplied_to_chat_as_untrust
         attachment_text_extractor=extract,
     )
     conversation_id = create_conversation(client, "Question screenshot")
-    image_bytes = b"\x89PNG\r\n\x1a\nsynthetic test image"
+    image_bytes = _valid_test_image()
     upload_headers = {
         "Content-Type": "image/png",
         "X-File-Name": "unit-3.png",
@@ -708,7 +717,7 @@ def test_upload_accepts_jpeg_and_pdf_but_rejects_wrong_magic_or_empty_ocr(tmp_pa
     client, _engine, store = make_client(tmp_path, attachment_text_extractor=extractor)
     conversation_id = create_conversation(client)
     cases = [
-        ("image/jpeg", "question.jpg", b"\xff\xd8\xfffixture", "jpeg-upload-key-0001"),
+        ("image/jpeg", "question.jpg", _valid_test_image("JPEG"), "jpeg-upload-key-0001"),
         ("application/pdf", "question.pdf", b"%PDF-1.4\nfixture", "pdf-upload-key-000001"),
     ]
     for media_type, name, body, key in cases:
@@ -729,7 +738,7 @@ def test_upload_accepts_jpeg_and_pdf_but_rejects_wrong_magic_or_empty_ocr(tmp_pa
     store.close()
 
 
-def test_missing_extracted_content_and_cross_conversation_attachment_are_rejected(tmp_path):
+def test_missing_pdf_text_and_cross_conversation_attachment_are_rejected(tmp_path):
     client, _engine, store = make_client(
         tmp_path,
         attachment_text_extractor=lambda _data, _media_type: ("", 1),
@@ -739,11 +748,11 @@ def test_missing_extracted_content_and_cross_conversation_attachment_are_rejecte
     response = client.post(
         f"/v1/web/conversations/{first}/attachments",
         headers={
-            "Content-Type": "image/png",
-            "X-File-Name": "no-text.png",
+            "Content-Type": "application/pdf",
+            "X-File-Name": "no-text.pdf",
             "Idempotency-Key": "no-text-upload-key-0001",
         },
-        content=b"\x89PNG\r\n\x1a\nfixture",
+        content=b"%PDF-1.4\nfixture",
     )
     assert response.status_code == 422
 
@@ -760,7 +769,7 @@ def test_missing_extracted_content_and_cross_conversation_attachment_are_rejecte
             "X-File-Name": "question.png",
             "Idempotency-Key": "cross-conversation-upload-1",
         },
-        content=b"\x89PNG\r\n\x1a\nfixture",
+        content=_valid_test_image(),
     )
     assert uploaded.status_code == 201
     crossed = client.post(
@@ -775,14 +784,14 @@ def test_missing_extracted_content_and_cross_conversation_attachment_are_rejecte
 def test_owner_attachment_quota_is_enforced_across_conversations(tmp_path, monkeypatch):
     import openjarvis.server.thozha_web_conversations as web_conversations
 
-    monkeypatch.setattr(web_conversations, "_MAX_ATTACHMENT_BYTES_PER_OWNER", 16)
+    image = _valid_test_image()
+    monkeypatch.setattr(web_conversations, "_MAX_ATTACHMENT_BYTES_PER_OWNER", len(image) * 2)
     client, _engine, store = make_client(
         tmp_path,
         attachment_text_extractor=lambda _data, _media_type: ("Readable fixture text", 1),
     )
     first = create_conversation(client, "First upload")
     second = create_conversation(client, "Second upload")
-    image = b"\x89PNG\r\n\x1a\n"
 
     def upload(conversation_id, key):
         return client.post(
@@ -929,7 +938,7 @@ def test_raw_attachment_upload_keeps_real_web_session_origin_and_csrf_guards(tmp
         headers={"Origin": origin, "X-Thozha-CSRF": csrf},
         json={"title": "Attachment authorization test"},
     ).json()["id"]
-    body = b"\x89PNG\r\n\x1a\nfixture"
+    body = _valid_test_image()
     path = f"/v1/web/conversations/{conversation_id}/attachments"
     common = {
         "Content-Type": "image/png",
