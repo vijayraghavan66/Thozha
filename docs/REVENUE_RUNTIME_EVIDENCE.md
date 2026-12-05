@@ -46,11 +46,21 @@ approval, coding child, verified customer artifact, delivery decision, external
 submission or real earnings is claimed.
 
 Subsequent bounded observations of that same attempt found persisted Web
-cancellation, entry into the SDK stream stage and nine source-framed retry
-messages displaying **401 Unauthorized**. These display values are not an
+cancellation, an SDK stream-stage marker emitted before iteration, and nine
+source-framed retry messages displaying **401 Unauthorized**. These display values are not an
 independent capture of HTTP responses and do not identify token expiry, account
 mismatch or another authentication cause. No further model request was made by
-those observations. The authentication path remains under investigation.
+those observations. The authentication cause remains unresolved.
+
+The final existing-record observation matched all 79 previously projected event
+dictionaries and retained the same count of 11 oversized omissions. Both finite
+provider-code categories were classified as absent in every retained event. Its final source and
+owned-process checks passed, the application remained inactive/dead with PID 0,
+and temporary-copy cleanup was confirmed. This completes the bounded diagnostic
+chain without identifying a more specific account or integration failure. It
+does not complete the omitted records or promote either earlier unconfirmed
+metadata read to success. No additional model request, credential read, login,
+route change or backend restart occurred during this observation.
 
 The preceding checkpoint remains in [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md).
 Its older counts and limitations are historical. The current service boundary is
@@ -219,7 +229,7 @@ authentication, restart, credential-file or configuration operation occurred.
 | Evidence source | Actual observation | Limit |
 | --- | --- | --- |
 | Web database | One matching authored conversation; request accepted, queued, started, cancellation requested and cancellation persisted within the client window | This is request cancellation bookkeeping, not completed inference or full customer-job cancellation acceptance |
-| Typed API stages | Prepare input, approval binding, initialization, thread start, turn start and stream; stream stage reached at 4,802.788 ms | Entry into stream iteration does not prove a response, a first token or successful authentication |
+| Typed API stages | Prepare input, approval binding, initialization, thread start, turn start and stream; stream-stage marker at 4,802.788 ms, emitted before iteration | This marker does not prove stream iteration, a response, a first token or successful authentication |
 | Native warning/error projection | 57 selected rows: 24 WebSocket connection failures, nine source-framed unexpected-status sampling retries, one HTTP fallback and 23 unclassified rows | The time window does not provide exact cross-log request identity or a complete inference trace |
 
 One narrower native-only observation then matched the same nine retry event
@@ -268,6 +278,26 @@ its incomplete outcome is
 The first metadata helper had 60 passing offline method tests. The continuation
 had 25 final passes; its earlier 9-pass/16-failure fixture run remains preserved.
 These method tests do not convert an incomplete live observation into a pass.
+
+The final observation added only finite categories for two existing,
+fully framed provider-code fields. Whole-field matches were limited to eight
+production source literals and two separately labeled source-test examples.
+The same 79 projected event dictionaries and all selection counters matched;
+the count of 11 oversized omissions was preserved. Both new categories were
+**absent in all 79 records**. No omitted-row identities were recovered or
+claimed. The reader, time window, resource limits and 8 KiB field bound did
+not change.
+
+This explicitly partial observation completed in 1.944 seconds, with bridge
+exit 0 in 2.072 seconds, verified snapshot stability and cleanup, final owned
+process/source checks, and inactive/dead/PID 0 before and after. Its result is
+SHA-256 `dfc3acd5d006018cc486bb0114f8d7cd4399252329d234156bb2d7485b348c32`.
+The final guarded method suite passed 54 tests; an earlier 54-pass run is
+preserved separately, not added to the final count. Independent review checked
+the actual result and exact prior-event comparison. The earlier unconfirmed
+receipts remain unchanged. This ends the bounded log-refinement chain: no
+specific account or integration cause, valid credential, token-expiry verdict
+or absence of a restriction is established by the missing categories.
 
 ### Asynchronous cancellation repair
 
@@ -520,9 +550,9 @@ allowlisted classes, stages, categories and bounded numeric codes. Forty-seven
 focused tests passed, overlapping the full suite. The v3 stage evidence shows
 this binding and initialization progressed, but does not establish that the
 earlier defect caused v2 or that the correction enabled successful inference.
-Cancellation during SDK initialization remains an unverified lifecycle gap;
-established-turn cancellation tests and the acceptance runner's owned cleanup
-do not prove that separate case fixed.
+At that runtime checkpoint, cancellation during SDK initialization remained an
+unverified lifecycle gap. The later `d776006` repair above covers it in focused
+offline tests; genuine runtime cancellation still requires acceptance.
 
 ## Verification results
 
@@ -626,9 +656,11 @@ device modification occurred.
 
 ## Remaining acceptance gates
 
-1. Diagnose the actual controller stream failure and prove authenticated model
-   completion, incremental streaming and image interpretation. The recorded
-   application remains stopped after owned cleanup; provisioning and source
+1. Resolve the remaining authentication or integration blocker,
+   then prove authenticated model completion, incremental streaming and image
+   interpretation. Bounded existing-log diagnosis is complete and did not
+   establish a more specific cause. The recorded application remains stopped
+   after owned cleanup; provisioning and source
    transfer alone do not satisfy this gate.
 2. Refresh and present the full proposal for Vijay's exact human decision, then
    create explicitly test-labeled customer acceptance. Do not reuse the expired

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T20:07:27.284214+00:00",
+  "snapshot_at_utc": "2026-12-05T20:16:39.413299+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -2534,6 +2534,138 @@
         "v4_auth_metadata_native",
         "v4_auth_metadata_unconfirmed"
       ]
+    },
+    "controller_probe_v4_auth_code_observation": {
+      "classification": "completed finite-category comparison of an explicitly partial existing metadata projection",
+      "request_id": "8d7b2faa86b44e3480ef7242fe2a6cd4",
+      "status": "existing_v4_auth_code_projection_observed_with_known_omissions",
+      "scope": {
+        "auth_header_presence_proves_valid_credential": false,
+        "auth_mode_is_coarse_native_bucket": true,
+        "authentication_attempted": false,
+        "authentication_verdict": "unestablished",
+        "automatic_retry": false,
+        "backend_started": false,
+        "correlation": "original_v4_client_window_with_prior_event_match_required",
+        "credential_files_read": false,
+        "excluded_rows_recovered": false,
+        "model_request_performed": false,
+        "native_only": true,
+        "omitted_row_identities_were_not_exported": true,
+        "original_database_sqlite_connection_opened": false,
+        "original_log_files_read_only": true,
+        "original_shm_opened": false,
+        "prior_oversized_omission_count": 11,
+        "prior_projected_event_match_required": 79,
+        "prior_unconfirmed_receipts_promoted_to_success": false,
+        "production_known_literals_distinct_from_source_fixture_examples": true,
+        "query_level": "INFO",
+        "query_target": "feedback_tags",
+        "raw_snapshot_exported": false,
+        "recovery_step_success_proves_refreshed_or_valid_credentials": false,
+        "reported_code_match_proves_typed_provider_branch": false,
+        "response_bodies_or_headers_parsed": false,
+        "runtime_process_signals_sent": false,
+        "selection_complete": false,
+        "unknown_or_absent_code_proves_no_restriction": false,
+        "whole_source_framed_field_equality_only": true
+      },
+      "native_query": {
+        "malformed_field_rows": 0,
+        "oversized_field_rows": 11,
+        "query_elapsed_ms": 294.184,
+        "row_limit_exceeded": false,
+        "schema_verified": true,
+        "selected_rows": 90,
+        "unknown_rows": 0,
+        "event_count": 79,
+        "code_category_histogram": [
+          {
+            "reported_code_category": "absent",
+            "reported_authorization_error_category": "absent",
+            "count": 79
+          }
+        ]
+      },
+      "same_prior_projected_event_dictionaries": 79,
+      "known_oversized_omissions": 11,
+      "omitted_row_identities_recovered": false,
+      "selection_complete": false,
+      "host_completion_verified": true,
+      "owned_cohort_live_before_and_after": true,
+      "guest_snapshot_stable": true,
+      "guest_temporary_cleanup_confirmed": true,
+      "guest_unit_before": {
+        "main_pid": 0,
+        "state": "inactive",
+        "substate": "dead"
+      },
+      "guest_unit_after": {
+        "main_pid": 0,
+        "state": "inactive",
+        "substate": "dead"
+      },
+      "observation_elapsed_seconds": 1.944,
+      "bridge_exit_code": 0,
+      "bridge_elapsed_seconds": 2.072,
+      "bridge_finished_at_unix": 1796501674.290154,
+      "reader_query_window_and_limits_unchanged": true,
+      "whole_field_equality_only": true,
+      "production_code_literals": 8,
+      "separate_source_fixture_examples": 2,
+      "new_model_or_auth_request_performed": false,
+      "credential_files_read": false,
+      "backend_started": false,
+      "prior_unconfirmed_receipts_promoted_to_success": false,
+      "bounded_log_diagnostic_chain_complete": true,
+      "authentication_root_cause_established": false,
+      "interpretation": "Both finite provider-code categories were absent in all 79 retained source-framed events. This does not establish no restriction, valid credentials, token expiry, effective account or configuration, or a root cause. The count of 11 oversized omissions remains; no excluded rows were recovered. No further log refinement or model retry is justified by this result alone.",
+      "owner_comparison_performed": false,
+      "method_tests": {
+        "initial": {
+          "passed": 54,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "junit_seconds": 0.936,
+          "artifact": "v4_auth_code_junit_initial"
+        },
+        "final": {
+          "passed": 54,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "junit_seconds": 0.911,
+          "artifact": "v4_auth_code_junit_final"
+        },
+        "runtime_acceptance": false,
+        "counts_additive": false,
+        "final_actual_command_exit_code": 0
+      },
+      "evidence": [
+        "v4_auth_code_host",
+        "v4_auth_code_native",
+        "v4_auth_code_entry",
+        "v4_auth_code_tests",
+        "v4_auth_code_diff",
+        "v4_auth_code_journal",
+        "v4_auth_code_review",
+        "v4_auth_code_intent",
+        "v4_auth_code_projection",
+        "v4_auth_code_result",
+        "v4_auth_code_junit_initial",
+        "v4_auth_code_junit_final",
+        "v4_auth_code_bridge_request",
+        "v4_auth_code_bridge_started",
+        "v4_auth_code_bridge_result",
+        "v4_auth_code_public_api_errors",
+        "v4_auth_code_public_api_bridge",
+        "v4_auth_code_public_response_context",
+        "v4_diagnosis_public_codex_formatter",
+        "v4_auth_reconciliation_projection",
+        "v4_auth_reconciliation_unconfirmed"
+      ],
+      "next_owner_discriminator": "Owner checks whether the intended gpt-6-luna model is offered and completes one harmless response in an already signed-in official Codex client on the intended personal account/workspace. Do not substitute a model, infer success, or request another device login unless the official client requires sign-in."
     }
   },
   "evidence_handling": {
@@ -4057,6 +4189,111 @@
       "bytes": 719,
       "sha256": "0b3744c1b1f9cf678613543b3de7288f36132322910cab4be6035cf6d7cb572d",
       "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/df98c9d855974ae68aeb3d4e5236b2cd.result.json"
+    },
+    "v4_auth_code_host": {
+      "basename": "controller_probe_v4_auth_code_observe.py",
+      "bytes": 19740,
+      "sha256": "81c22baafa7453ed56581264490977cec5091a8447bcc9e720aebe4d5cf7aaa8",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_code_observe.py"
+    },
+    "v4_auth_code_native": {
+      "basename": "controller_probe_v4_auth_code_native.py",
+      "bytes": 35043,
+      "sha256": "2c62d330c316046356c82e38214b9ebbb028128c2bdfa274c184391b43047338",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_code_native.py"
+    },
+    "v4_auth_code_entry": {
+      "basename": "controller_network_check_probe_v4_auth_code_entry.py",
+      "bytes": 1135,
+      "sha256": "5c5e94618b6a5c8948e9d19e2007ef8a774e806da09eef86413063aeba7d4d73",
+      "workspace_relative_path": "runtime-controller-qemu/controller_network_check_probe_v4_auth_code_entry.py"
+    },
+    "v4_auth_code_tests": {
+      "basename": "test_controller_probe_v4_auth_code.py",
+      "bytes": 17053,
+      "sha256": "255c19c9b7682b75db86a2b0ba5854abda1dcc16190790bbbca47ab257d1c6e2",
+      "workspace_relative_path": "runtime-controller-qemu/test_controller_probe_v4_auth_code.py"
+    },
+    "v4_auth_code_diff": {
+      "basename": "controller_probe_v4_auth_code.review.diff",
+      "bytes": 29860,
+      "sha256": "9b53beb6ff42bb2cff9118e18b8ce19bc3bceee644b182e27b8dd2a871164128",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_code.review.diff"
+    },
+    "v4_auth_code_journal": {
+      "basename": "probe-v4-auth-code-prior-bridge.json",
+      "bytes": 26137,
+      "sha256": "274575f2e767e5e8ccebf37e3996bbe9b3c075d32cbdae3389b35b62335a4af1",
+      "workspace_relative_path": "runtime-controller-qemu/probe-v4-auth-code-prior-bridge.json"
+    },
+    "v4_auth_code_review": {
+      "basename": "controller_probe_v4_auth_code_observe_reviewed.json",
+      "bytes": 1461,
+      "sha256": "14796af42892fec6d6e828198752f1be15e66e85c4895a023c49e01bcd214ca2",
+      "workspace_relative_path": "runtime-controller-qemu/controller_probe_v4_auth_code_observe_reviewed.json"
+    },
+    "v4_auth_code_intent": {
+      "basename": "probe-v4-auth-code.intent.json",
+      "bytes": 4460,
+      "sha256": "760e33ee7f2ab949aab046788c09a8c981f5cfddee01403108bc6fe82347c4ad",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-code.intent.json"
+    },
+    "v4_auth_code_projection": {
+      "basename": "probe-v4-auth-code.projection.json",
+      "bytes": 29341,
+      "sha256": "8ca775b2647fdf313e3a5269de36a751380077e2ecfdf8d8512bf6e16125e629",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-code.projection.json"
+    },
+    "v4_auth_code_result": {
+      "basename": "probe-v4-auth-code.result.json",
+      "bytes": 29459,
+      "sha256": "dfc3acd5d006018cc486bb0114f8d7cd4399252329d234156bb2d7485b348c32",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-code.result.json"
+    },
+    "v4_auth_code_junit_initial": {
+      "basename": "probe-v4-auth-code-initial-tests.xml",
+      "bytes": 11110,
+      "sha256": "bb029e2380ce659fc30740d275d6812825200811661745eb6c433fb1ff053cfa",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-code-initial-tests.xml"
+    },
+    "v4_auth_code_junit_final": {
+      "basename": "probe-v4-auth-code-final-tests.xml",
+      "bytes": 11110,
+      "sha256": "828cdc915cd8be310ed0bca3bc8095720716ef2e8818ee6d7c18cf2fd02a264c",
+      "workspace_relative_path": "runtime-controller-qemu/receipts/probe-v4-auth-code-final-tests.xml"
+    },
+    "v4_auth_code_bridge_request": {
+      "basename": "8d7b2faa86b44e3480ef7242fe2a6cd4.json",
+      "bytes": 90,
+      "sha256": "fd99c51ab676bb473153ed6d395604d14af89e13b986ab5382b9d992126889a5",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/requests/8d7b2faa86b44e3480ef7242fe2a6cd4.json"
+    },
+    "v4_auth_code_bridge_started": {
+      "basename": "8d7b2faa86b44e3480ef7242fe2a6cd4.started.json",
+      "bytes": 127,
+      "sha256": "3ceb3f0d854e8f24561f8e59e7ead010098c845f00f82a32560a8e8204abfe1b",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/8d7b2faa86b44e3480ef7242fe2a6cd4.started.json"
+    },
+    "v4_auth_code_bridge_result": {
+      "basename": "8d7b2faa86b44e3480ef7242fe2a6cd4.result.json",
+      "bytes": 706,
+      "sha256": "ffa72194fed06a6e0048fd989261f69fc4377e406a0f988c2c1efacc890486d7",
+      "workspace_relative_path": "runtime-worker-qemu/bridge/receipts/8d7b2faa86b44e3480ef7242fe2a6cd4.result.json"
+    },
+    "v4_auth_code_public_api_errors": {
+      "basename": "codex-api__src__error.rs",
+      "bytes": 5845,
+      "sha256": "5d3b6c27a537702323990dac50368b9ed909519dd7a5db20abb6ca5b40a624fa"
+    },
+    "v4_auth_code_public_api_bridge": {
+      "basename": "openai__codex__codex-rs__codex-api__src__api_bridge.rs",
+      "bytes": 18941,
+      "sha256": "d024b5973c87830d7e1a0936c8dab0992b0ea347e171df0ed9e9aa44a316f356"
+    },
+    "v4_auth_code_public_response_context": {
+      "basename": "response-debug-context__src__lib.rs",
+      "bytes": 8086,
+      "sha256": "145eb98b6102abab3a150b488f44dca78d647c8d6debbc79248d2be2f84269ce"
     }
   },
   "history": {
@@ -4586,7 +4823,7 @@
       "failure_cause": "not_yet_established_by_bounded_read_only_diagnosis"
     }
   },
-  "snapshot_scope": "After actual read-only v4 diagnosis, display-401 refinement and a separately preserved incomplete authentication-metadata projection: 90 rows selected, 79 classified, 11 excluded by the unchanged field bound. Source-reported reload/refresh steps and 401 follow-ups are established, but authentication root cause and completed inference remain unestablished. Application checkpoint d776006 has 59 passing offline lifecycle/safety regressions and is not deployed. Original history and the saved 24-commit d3b continuation remain preserved. Latest guest observation: inactive/dead/PID 0. No business approval, customer-job success, external submission or accepted service profile.",
+  "snapshot_scope": "After completed bounded existing-log diagnosis of the failed v4 attempt: all 79 prior projected events matched, both finite code categories were absent, and the same 11 oversized omissions remain. Final stopped-unit, source, owned-process and copy-cleanup checks passed. Authentication/account/integration cause and genuine completion remain unestablished; the owner official-client comparison is requested but not performed. Undeployed application checkpoint d776006 retains 59 passing offline lifecycle/safety regressions. Original history and the saved 24-commit d3b continuation remain preserved. No business decision, customer-job success, external submission or accepted service profile.",
   "preservation": {
     "snapshot_commit": "d7acfd98527f29834488ff1be524cfb43de06e76",
     "snapshot_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",

@@ -41,6 +41,10 @@ below nor authorizes a quote, deadline, submission, customer agreement or charge
 
 Later observations of that failed attempt found nine retry displays of 401;
 credential validity and the underlying authentication cause remain unproved.
+The bounded log diagnosis is now complete: a final check matched the same 79
+retained auth records and the count of 11 oversized omissions, with no specific provider-code
+category in the retained records. Account or integration authorization remains
+a runtime blocker; a fresh login is not established as its remedy.
 The separately verified cancellation fix at `d776006` has 59 passing offline
 regressions but has not been deployed to the controller. Neither finding
 establishes a completed model response, an independently verified customer

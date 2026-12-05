@@ -36,9 +36,9 @@ Credential validity, successful model streaming and the complete customer job
 remain unproved. A lost intermediate session has unknown exit status; subsequent
 source/isolation checks do not establish active-job crash recovery.
 
-Read-only diagnosis of v4 recorded persisted Web cancellation, the SDK stream
-stage at 4,802.788 ms and nine source-framed retry displays of 401. These are
-display-derived status hints, not independently captured HTTP responses or a
+Read-only diagnosis of v4 recorded persisted Web cancellation, an SDK stream-stage
+marker at 4,802.788 ms (emitted before iteration), and nine source-framed retry
+displays of 401. These are display-derived status hints, not independently captured HTTP responses or a
 credential-expiry verdict. No model request was repeated by the diagnosis.
 Application checkpoint `d776006ee17a7c3c83edc635d7be9fb3b37bbc9b` separately fixes
 asynchronous startup/cleanup ownership and passes 59 focused offline tests. It
@@ -50,6 +50,13 @@ report attached headers, managed reload/refresh steps and 401-category failed
 follow-ups. The overall diagnostic remains incomplete; valid credentials,
 endpoint identity and the failure's root cause are not established. No fresh
 login, model retry or limit expansion was performed by these reads.
+
+The final finite-code observation matched those same 79 projected events and
+the count of 11 oversized omissions. Both reported code categories were absent
+in every retained event. Final source/process checks and temporary cleanup
+passed, with the application still inactive/dead/PID 0. The bounded log diagnosis
+is complete; it did not establish a specific account or integration cause and
+does not complete or reinterpret either older unconfirmed metadata read.
 
 A later identity/source review confirmed that the separate nine-loopback and
 eight-Unix-IPC diagnostic suites passed the exact original 17 failure IDs, with
