@@ -154,6 +154,33 @@ allowlist, isolation and real reachability must be verified separately. Do not
 use this option to replace worker network restrictions with unrestricted egress.
 The run record reports only whether the option was configured.
 
+If the managed gateway uses a reviewed private certificate authority, provide
+its public certificates explicitly with `--provider-ca-certificate`:
+
+```sh
+bash scripts/platform/thozha.sh start \
+  --provider-proxy http://127.0.0.1:3128 \
+  --provider-ca-certificate /absolute/private/config/provider-ca.pem
+```
+
+The selected PEM must use the existing owner-private file boundary and contain
+only public certificates: at most 1 MiB and 256 certificates, with at least one
+CA. Private keys, other configuration, symlinks and unsafe file permissions are
+rejected. Select this trust only after checking its provenance; the option does
+not discover or approve a new CA. The launcher saves the exact reviewed bytes in
+a digest-named private snapshot and refuses a conflicting existing snapshot.
+Later edits to the input file do not change an already selected snapshot.
+
+Only the API process receives `CODEX_CA_CERTIFICATE` and `SSL_CERT_FILE`, allowing
+Codex and the HTTPX research client to use the explicit trust bundle. Web does
+not receive these values, and ambient CA settings remain filtered. Normal TLS
+certificate and hostname checks stay enabled. Include the required public roots
+in the selected bundle; HTTPX treats `SSL_CERT_FILE` as its trust source. The run
+record exposes the configured flag and public bundle digest, not the PEM bytes.
+This configuration does not establish a valid provider session or working model
+turn. OpenAI documents the Codex setting in its
+[authentication guidance](https://learn.chatgpt.com/docs/auth#custom-ca-bundles).
+
 Runtime metadata binds each managed process to its PID, creation time,
 executable, and exact argument vector. `stop` sends a private request for the
 current run; it does not send a signal to an unchecked PID. A crashed manager

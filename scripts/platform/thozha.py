@@ -18,6 +18,7 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -535,7 +536,8 @@ def provider_proxy_environment(value: str) -> dict[str, str]:
     """
     match = (
         re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", value)
-        if isinstance(value, str) else None
+        if isinstance(value, str)
+        else None
     )
     if not match or not 1024 <= int(match.group(1)) <= 65535:
         raise LauncherError(
@@ -544,11 +546,54 @@ def provider_proxy_environment(value: str) -> dict[str, str]:
         )
     proxy = value.rstrip("/")
     return {
-        "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy,
-        "http_proxy": proxy, "https_proxy": proxy,
+        "HTTP_PROXY": proxy,
+        "HTTPS_PROXY": proxy,
+        "http_proxy": proxy,
+        "https_proxy": proxy,
         "NO_PROXY": "localhost,127.0.0.1,::1",
         "no_proxy": "localhost,127.0.0.1,::1",
     }
+
+
+def provider_ca_environment(state: Path, value: str | Path) -> dict[str, str]:
+    """Snapshot explicitly selected public certificates for API-process TLS.
+
+    The input must use the existing private-file boundary. It may contain only
+    PEM certificates, never a key or arbitrary configuration. A digest-named
+    private snapshot keeps subsequent source edits out of this runtime's trust.
+    Certificate and hostname verification remain enabled in the clients.
+    """
+    from openjarvis.security.private_files import (
+        read_private_bytes,
+        write_private_bytes,
+    )
+
+    try:
+        path = _explicit_private_path(value)
+        raw = read_private_bytes(path, max_bytes=1_048_576)
+        pattern = rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
+        certificates = re.findall(pattern, raw)
+        if not 1 <= len(certificates) <= 256 or re.sub(pattern, b"", raw).strip():
+            raise ValueError("certificate-only PEM bundle required")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=raw.decode("ascii"))
+        if context.cert_store_stats()["x509_ca"] < 1:
+            raise ValueError("at least one CA certificate required")
+        digest = hashlib.sha256(raw).hexdigest()
+        directory = state / "provider-ca"
+        protect_directory(directory)
+        target = directory / (digest + ".pem")
+        if target.exists():
+            if read_private_bytes(target, max_bytes=1_048_576) != raw:
+                raise ValueError("existing certificate snapshot differs")
+        else:
+            write_private_bytes(target, raw, exclusive=True)
+        return {"CODEX_CA_CERTIFICATE": str(target), "SSL_CERT_FILE": str(target)}
+    except (OSError, TypeError, ValueError, UnicodeError) as exc:
+        raise LauncherError(
+            "The explicit provider CA must be an accessible private PEM file containing "
+            "1–256 public certificates and at most 1 MiB; no private keys or TLS bypass."
+        ) from exc
 
 
 def runtime_environment(
@@ -561,6 +606,7 @@ def runtime_environment(
     revenue_workspaces: str | Path | None = None,
     upwork_profile: str | Path | None = None,
     provider_proxy: str | None = None,
+    provider_ca_certificate: str | Path | None = None,
 ) -> dict[str, str]:
     result = environment()
     result.update(
@@ -596,6 +642,8 @@ def runtime_environment(
         result.update(upwork_profile_environment(upwork_profile))
     if provider_proxy is not None:
         result.update(provider_proxy_environment(provider_proxy))
+    if provider_ca_certificate is not None:
+        result.update(provider_ca_environment(state, provider_ca_certificate))
     return result
 
 
@@ -757,6 +805,8 @@ def status(state: Path) -> int:
                 ),
                 "upwork_profile_loaded": record.get("upwork_profile_loaded", False),
                 "provider_proxy_loaded": record.get("provider_proxy_loaded", False),
+                "provider_ca_loaded": record.get("provider_ca_loaded", False),
+                "provider_ca_sha256": record.get("provider_ca_sha256"),
             },
             indent=2,
         )
@@ -806,6 +856,7 @@ def start(
     revenue_workspaces: str | Path | None = None,
     upwork_profile: str | Path | None = None,
     provider_proxy: str | None = None,
+    provider_ca_certificate: str | Path | None = None,
 ) -> int:
     config = load_config(state)
     protect_directory(state)
@@ -844,6 +895,7 @@ def start(
         revenue_workspaces=revenue_workspaces,
         upwork_profile=upwork_profile,
         provider_proxy=provider_proxy,
+        provider_ca_certificate=provider_ca_certificate,
     )
     (state / "run.lock").mkdir(mode=0o700)
     protect_directory(state / "logs")
@@ -861,6 +913,10 @@ def start(
         "revenue_workspaces_loaded": revenue_workspaces is not None,
         "upwork_profile_loaded": upwork_profile is not None,
         "provider_proxy_loaded": provider_proxy is not None,
+        "provider_ca_loaded": provider_ca_certificate is not None,
+        "provider_ca_sha256": Path(api_env["CODEX_CA_CERTIFICATE"]).stem
+        if provider_ca_certificate is not None
+        else None,
     }
     write_json(state / "run.json", record)
     stopping = False
@@ -1025,6 +1081,10 @@ def main() -> int:
                 "--provider-proxy",
                 help="Explicit restricted provider gateway at http://127.0.0.1:PORT; passed only to the API process, never inherited from the host.",
             )
+            command_parser.add_argument(
+                "--provider-ca-certificate",
+                help="Explicit private PEM file of reviewed public CA certificates; snapshotted for API-only verified TLS. Ambient CA overrides stay filtered.",
+            )
     args = parser.parse_args()
     try:
         state = validate_state_path(args.state_dir)
@@ -1041,6 +1101,7 @@ def main() -> int:
                 revenue_workspaces=args.revenue_workspaces,
                 upwork_profile=args.upwork_profile,
                 provider_proxy=args.provider_proxy,
+                provider_ca_certificate=args.provider_ca_certificate,
             )
         return {"doctor": doctor, "status": status, "stop": stop}[args.command](state)
     except (LauncherError, OSError, subprocess.CalledProcessError, ValueError) as exc:
