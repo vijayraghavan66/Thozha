@@ -310,6 +310,72 @@ def test_stream_endpoint_honors_codex_sdk_native_stream_capability(tmp_path):
     store.close()
 
 
+@pytest.mark.parametrize("with_model_router", [False, True])
+def test_production_wrappers_preserve_vision_and_stream_options_without_bypassing_scanning(
+    tmp_path, with_model_router,
+):
+    from openjarvis.core.events import EventBus
+    from openjarvis.engine.multi import MultiEngine
+    from openjarvis.security.guardrails import GuardrailsEngine
+    from openjarvis.security.types import RedactionMode, ScanResult
+    from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
+
+    scanned = []
+
+    class RecordingScanner:
+        def scan(self, text):
+            scanned.append(text)
+            return ScanResult()
+
+        def redact(self, text):
+            return text
+
+    # Explicit adapter fixture behind the real production wrapper composition.
+    # This checks routing/security contracts, never claims live model execution.
+    adapter = FakeEngine(stream_chunks=["Visible", " pixels."])
+    adapter.engine_id = "codex_sdk"
+    adapter.list_models = lambda: ["fixture-model"]
+    adapter.web_chat_stream_mode = lambda: "engine_stream"
+    adapter.supports_image_input = lambda **_kwargs: True
+    outer = InstrumentedEngine(
+        GuardrailsEngine(
+            adapter, scanners=[RecordingScanner()], mode=RedactionMode.BLOCK,
+        ),
+        EventBus(),
+    )
+    if with_model_router:
+        outer = MultiEngine([("codex_sdk", outer)])
+    client, _, store = make_client(
+        tmp_path, engine=outer, attachment_text_extractor=lambda *_args: ("", 1),
+    )
+    conversation_id = create_conversation(client)
+    upload = client.post(
+        f"/v1/web/conversations/{conversation_id}/attachments",
+        headers={
+            "Content-Type": "image/png", "X-File-Name": "pixels.png",
+            "Idempotency-Key": "wrapped-image-contract-0001",
+        },
+        content=_valid_test_image(),
+    )
+    assert upload.status_code == 201
+    response = client.post(
+        f"/v1/web/conversations/{conversation_id}/messages/stream",
+        headers={"Idempotency-Key": "wrapped-stream-contract-0001"},
+        json={
+            "content": "Inspect these pixels.",
+            "attachment_ids": [upload.json()["attachment"]["id"]],
+        },
+    )
+    assert response.status_code == 200 and '"status":"completed"' in response.text
+    assert '"mode":"engine_stream"' in response.text
+    assert adapter.stream_calls == 1 and adapter.calls == []
+    messages, options = adapter.stream_inputs[0][0][0], adapter.stream_inputs[0][1]
+    assert options["tools"] == [] and options["web_chat"] is True
+    assert messages[-1].images
+    assert any("Inspect these pixels." in text for text in scanned)
+    store.close()
+
+
 @pytest.mark.asyncio
 async def test_cancel_closes_engine_while_waiting_for_text():
     import asyncio

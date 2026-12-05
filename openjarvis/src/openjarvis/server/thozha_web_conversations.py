@@ -20,7 +20,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -860,8 +859,9 @@ def _sse_event(event: str, payload: dict[str, Any]) -> str:
 
 
 def _stream_engine(engine: Any, model: str) -> Any:
-    selector = getattr(engine, "_engine_for", None)
-    return selector(model) if callable(selector) else engine
+    from openjarvis.server.engine_capabilities import selected_engine_capabilities
+
+    return selected_engine_capabilities(engine, model)
 
 
 def _engine_stream_mode(engine: Any, selected: Any) -> str:

@@ -605,7 +605,17 @@ def create_web_supervisor_router(
                 "active_device_count": 0,
             }
 
+        from openjarvis.server.engine_capabilities import selected_engine_capabilities
+
         engine = getattr(request.app.state, "engine", None)
+        try:
+            engine = selected_engine_capabilities(
+                engine, getattr(request.app.state, "model", "")
+            )
+        except (ValueError, AttributeError):
+            # Readiness is fail-closed when the configured model cannot be
+            # resolved; another wrapped engine's health is not evidence for it.
+            engine = None
         engine_health = getattr(engine, "health", None)
         codex_auth_state = "not_reported"
         if engine is None:

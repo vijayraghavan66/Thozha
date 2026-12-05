@@ -203,6 +203,7 @@ def web_client(tmp_path, monkeypatch):
     app.state.link_task_runner = runner
     app.state.link_task_runner_unavailable_reason = None
     app.state.engine = SimpleNamespace(health=lambda: True)
+    app.state.model = "fixture-model"
     app.state.web_automation_scheduler = None
     app.state.thozha_web_auth = SimpleNamespace(
         config=SimpleNamespace(owner_id=WEB_OWNER),
@@ -528,6 +529,50 @@ def test_readiness_does_not_call_credential_presence_authenticated(web_client):
     missing = client.get("/v1/web/supervisor/readiness").json()
     assert missing["components"]["authentication"]["codex_sdk"] == "missing"
     assert missing["components"]["engine"]["reason"] == "codex_auth_missing"
+
+
+def test_readiness_inspects_selected_adapter_through_production_wrappers(web_client):
+    from openjarvis.core.events import EventBus
+    from openjarvis.engine.multi import MultiEngine
+    from openjarvis.security.guardrails import GuardrailsEngine
+    from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
+
+    client, _store, _runner = web_client
+    state = {
+        "state": "preflight_ready",
+        "authentication_state": "credential_present_unverified",
+        "sdk_package_present": True, "cli_binary_present": True,
+        "credential_file_present": True, "runtime_auth_verified": False,
+    }
+    adapter = SimpleNamespace(
+        engine_id="codex_sdk", list_models=lambda: ["gpt-6-luna"],
+        health=lambda: True, readiness=lambda: dict(state),
+    )
+    wrapped = InstrumentedEngine(GuardrailsEngine(adapter), EventBus())
+    client.app.state.engine = MultiEngine([("codex_sdk", wrapped)])
+    client.app.state.model = "gpt-6-luna"
+    unverified = client.get("/v1/web/supervisor/readiness").json()
+    assert unverified["components"]["engine"]["state"] == "unknown"
+    assert (
+        unverified["components"]["authentication"]["codex_sdk"]
+        == "credential_present_unverified"
+    )
+    state.update(runtime_auth_verified=True, authentication_state="verified_this_process")
+    verified = client.get("/v1/web/supervisor/readiness").json()
+    assert verified["components"]["engine"] == {"state": "ready", "check": "runtime"}
+    client.app.state.model = "missing-model"
+    refused = client.get("/v1/web/supervisor/readiness").json()
+    assert refused["components"]["engine"]["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("model", [None, "", "   "])
+def test_readiness_refuses_missing_direct_model_even_for_healthy_adapter(
+    web_client, model,
+):
+    client, _store, _runner = web_client
+    client.app.state.model = model
+    result = client.get("/v1/web/supervisor/readiness").json()
+    assert result["components"]["engine"]["state"] == "unavailable"
 
 
 def test_completed_submission_replay_returns_terminal_result_without_waking_worker(
