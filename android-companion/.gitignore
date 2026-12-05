@@ -22,6 +22,7 @@ google-services.json
 *.apk
 *.aab
 *.so
+*.so.build.json
 .wrangler/
 node_modules/
 credentials*
