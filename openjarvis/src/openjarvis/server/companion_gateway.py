@@ -203,7 +203,7 @@ async def _proxy(
         raise HTTPException(status_code=502, detail="Local Jarvis API is unavailable") from exc
     content_type = upstream.headers.get("content-type", "application/json")
     safe_headers = {"Content-Type": content_type, "Cache-Control": "no-store"}
-    for name in ("Content-Disposition", "ETag", "X-Content-SHA256"):
+    for name in ("Content-Disposition", "ETag", "X-Content-SHA256", "X-Content-Type-Options", "Content-Security-Policy", "Referrer-Policy"):
         value = upstream.headers.get(name)
         if value is not None and len(value) <= 256 and all(ord(char) >= 0x20 and ord(char) != 0x7f for char in value):
             safe_headers[name] = value
@@ -743,10 +743,10 @@ def create_gateway_app(
         """Forward only the bounded paired-owner business API surface."""
         device_id, _ = _device_id_for_request(request, request.app.state.supervisor_store)
         read_path = path == "dashboard" or bool(re.fullmatch(
-            r"(?:customers|opportunities|proposals|jobs|deliveries|ledger)/[0-9a-f]{32}", path
+            r"(?:customers|opportunities|proposals|jobs|deliveries|ledger)/[0-9a-f]{32}|customers/[0-9a-f]{32}/(?:attachments|retention)|jobs/[0-9a-f]{32}/(?:research|retention)|attachments/[0-9a-f]{64}/download", path
         ))
-        write_path = path in {"customers", "opportunities", "proposals", "jobs", "ledger", "policy/review", "providers/upwork/search"} or bool(re.fullmatch(
-            r"(?:proposals|deliveries)/[0-9a-f]{32}/(?:request-approval|request-changes|revise|receipt)|jobs/[0-9a-f]{32}/(?:start|cancel|prepare-delivery)|ledger/[0-9a-f]{32}/confirm", path
+        write_path = path in {"customers", "opportunities", "proposals", "jobs", "ledger", "attachments", "policy/review", "providers/upwork/search"} or bool(re.fullmatch(
+            r"(?:proposals|deliveries)/[0-9a-f]{32}/(?:request-approval|request-changes|revise|receipt)|jobs/[0-9a-f]{32}/(?:start|cancel|prepare-delivery|research|cleanup-source)|customers/[0-9a-f]{32}/retention|ledger/[0-9a-f]{32}/confirm", path
         ))
         if request.method == "GET":
             if not read_path:

@@ -31,6 +31,7 @@ from openjarvis.server.supervisor_routes import (
     _artifact_store,
     _decide_approval_for_actor,
     _post_cancel_link_task_cleanup,
+    _require_revenue_artifact_access,
     get_supervisor_store,
 )
 from openjarvis.tasks.artifact_store import (
@@ -502,6 +503,7 @@ def _require_owned_completed_development_task(
         or (store.link_task_run(task_id) or {}).get("status") != "COMPLETED"
     ):
         raise HTTPException(status_code=409, detail="Task artifacts are not ready")
+    _require_revenue_artifact_access(store, task_id, device_id)
 
 
 def _verified_research_artifact_ids(store: Any, task_id: str, device_id: str) -> set[str]:

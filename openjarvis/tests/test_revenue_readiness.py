@@ -124,6 +124,24 @@ def test_complete_publication_survives_restart_and_allows_one_test_callback(setu
     assert setup.store.get(OWNER, "job", setup.created["id"])["status"] == "running"
 
 
+@pytest.mark.parametrize("mutation", ["copy_missing", "copy_foreign", "expired", "cleanup_pending"])
+def test_retention_binding_fails_closed_before_model_dispatch(setup, monkeypatch, mutation):
+    started = start(setup)
+    with setup.supervisor._tx() as db:
+        if mutation == "copy_missing":
+            db.execute("DELETE FROM revenue_retention_copies")
+        elif mutation == "copy_foreign":
+            db.execute("UPDATE revenue_retention_copies SET owner_actor=?", ("device:" + "b" * 32,))
+        elif mutation == "expired":
+            db.execute("UPDATE revenue_job_retention SET source_expires_at=?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
+        else:
+            db.execute("UPDATE revenue_job_retention SET state='CLEANUP_PENDING'")
+    assert not revenue_task_ready(setup.supervisor, started["task_id"])
+    task_id, calls = run_queued(setup, monkeypatch)
+    assert task_id == started["task_id"] and calls == []
+    assert setup.supervisor.get_task(task_id)["state"] == "PAUSED"
+
+
 @pytest.mark.parametrize("mutation", [
     "attempt_owner", "attempt_status", "job_task", "job_attempt", "job_input",
     "job_key", "run_owner", "snapshot_missing", "snapshot_bytes", "snapshot_manifest",

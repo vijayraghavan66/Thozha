@@ -167,6 +167,59 @@ def create_revenue_router(web_session_dependency=None):
         except (RevenueError, ValidationError) as exc:
             raise _map_error(exc) from None
 
+    @router.get("/customers/{customer_id}/attachments")
+    async def customer_attachments(customer_id: str, request: Request, user=Depends(principal)):
+        actor = query_owner(request, user)
+        try:
+            from openjarvis.revenue.attachments import ProposalAttachments
+            return {"attachments": ProposalAttachments(_service(request)[0]).list(actor, customer_id)}
+        except (RevenueError, ValidationError) as exc:
+            raise _map_error(exc) from None
+
+    @router.get("/customers/{customer_id}/retention")
+    async def customer_retention(customer_id: str, request: Request, user=Depends(principal)):
+        actor = query_owner(request, user)
+        try:
+            from openjarvis.revenue.retention import RevenueRetention
+            store, _execution = _service(request)
+            customer = store.get(actor, "customer", customer_id)
+            return RevenueRetention(store.supervisor).customer_policy(actor, customer_id, customer["record_mode"])
+        except (RevenueError, ValidationError) as exc:
+            raise _map_error(exc) from None
+
+    @router.get("/jobs/{job_id}/retention")
+    async def job_retention(job_id: str, request: Request, user=Depends(principal)):
+        actor = query_owner(request, user)
+        try:
+            from openjarvis.revenue.retention import RevenueRetention
+            store, execution = _service(request)
+            return RevenueRetention(store.supervisor, execution.artifacts).status(actor, job_id)
+        except (RevenueError, ValidationError) as exc:
+            raise _map_error(exc) from None
+
+    @router.get("/jobs/{job_id}/research")
+    async def job_research(job_id: str, request: Request, user=Depends(principal)):
+        actor = query_owner(request, user)
+        try:
+            from openjarvis.revenue.research import RevenueResearch
+            return RevenueResearch(_service(request)[0].supervisor).status(actor, job_id)
+        except (RevenueError, ValidationError) as exc:
+            raise _map_error(exc) from None
+
+    @router.get("/attachments/{artifact_id}/download")
+    async def download_attachment(artifact_id: str, request: Request, user=Depends(principal)):
+        actor = query_owner(request, user)
+        try:
+            from openjarvis.revenue.attachments import ProposalAttachments
+            metadata, data = ProposalAttachments(_service(request)[0]).download(actor, artifact_id)
+            return Response(content=data, media_type="application/octet-stream", headers={
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": 'attachment; filename="' + metadata["filename"] + '"',
+                "Content-Security-Policy": "sandbox", "Referrer-Policy": "no-referrer",
+            })
+        except (RevenueError, ValidationError) as exc:
+            raise _map_error(exc) from None
+
     @router.post("/providers/upwork/search")
     async def search_upwork(request: Request, response: Response, user=Depends(principal)):
         actor, _key, body = await mutation(request, user)
@@ -196,6 +249,9 @@ def create_revenue_router(web_session_dependency=None):
             store, _execution = _service(request)
             if collection == "customers":
                 return store.create_customer(actor, key, body)
+            if collection == "attachments":
+                from openjarvis.revenue.attachments import ProposalAttachments
+                return ProposalAttachments(store).import_file(actor, key, body)
             if collection == "opportunities":
                 return store.create_opportunity(actor, key, body)
             if collection == "proposals":
@@ -219,6 +275,12 @@ def create_revenue_router(web_session_dependency=None):
             if not kind:
                 raise RevenueNotFound("Business operation not found")
             entity = store.get(actor, kind, entity_id)
+            if kind == "customer" and action == "retention":
+                _exact(body, {"source_retention_days", "expected_revision", "expected_policy_digest"})
+                from openjarvis.revenue.retention import RevenueRetention
+                return RevenueRetention(store.supervisor).update_customer_policy(actor, entity_id, entity["record_mode"],
+                    key=key, source_retention_days=body["source_retention_days"], expected_revision=body["expected_revision"],
+                    expected_policy_digest=body["expected_policy_digest"])
             if kind == "ledger" and action == "confirm":
                 _exact(body, {"expected_revision", "expected_payload_digest", "evidence_reference", "evidence_sha256", "owner_verified"})
                 return store.confirm_ledger_entry(actor, key, entity_id, revision=body["expected_revision"],
@@ -242,6 +304,27 @@ def create_revenue_router(web_session_dependency=None):
                 if action == "receipt":
                     return store.record_receipt(actor, key, kind, entity_id, body)
             if kind == "job":
+                if action == "research":
+                    _exact(body, {"expected_proposal_digest", "repositories", "question"})
+                    if execution_health(request.app)["execution"]["status"] == "unavailable":
+                        raise RevenueConflict("Real research requires the authenticated Codex runtime")
+                    from openjarvis.server.routes import _engine_key_for_model
+                    model = getattr(request.app.state, "model", "") or getattr(getattr(request.app.state, "agent", None), "_model", "")
+                    if _engine_key_for_model(request.app.state.engine, model) != "codex_sdk":
+                        raise RevenueConflict("Revenue research requires the existing authenticated Codex child runtime")
+                    from openjarvis.revenue.research import RevenueResearch
+                    from openjarvis.revenue.retention import RevenueRetention
+                    if not RevenueRetention(store.supervisor).status(actor, entity_id)["execution_allowed"]:
+                        raise RevenueConflict("The accepted source retention policy no longer permits research")
+                    result = await asyncio.to_thread(RevenueResearch(store.supervisor).start, actor, key, entity_id,
+                        proposal_digest=body["expected_proposal_digest"], repositories=body["repositories"], question=body["question"])
+                    request.app.state.link_task_runner.wake()
+                    return result
+                if action == "cleanup-source":
+                    _exact(body, {"expected_policy_digest"})
+                    from openjarvis.revenue.retention import RevenueRetention
+                    return await asyncio.to_thread(RevenueRetention(store.supervisor, execution.artifacts).cleanup,
+                        actor, entity_id, expected_policy_digest=body["expected_policy_digest"], requested=True, key=key)
                 if action == "start":
                     _exact(body, {"workspace_preset_id", "expected_proposal_digest"})
                     return await asyncio.to_thread(execution.start, actor, key, entity_id,
@@ -253,20 +336,30 @@ def create_revenue_router(web_session_dependency=None):
                     def cancel(db):
                         return store.cancel_job_record(db, actor, entity_id)
                     def execute_cancel():
-                        task_result, task_id = None, None
+                        from openjarvis.revenue.research import RevenueResearch
+                        research = RevenueResearch(store.supervisor)
+                        task_result, task_id, research_cleanup = None, None, []
                         with store.supervisor._lock:
                             prior = store._db.execute("SELECT * FROM revenue_requests WHERE owner_actor=? AND request_key=?", (actor, key)).fetchone()
                             if prior and (prior["operation"] != "job.cancel:" + entity_id or prior["request_digest"] != digest({})):
                                 raise RevenueConflict("The idempotency key is already bound to a different request")
+                            if store._db.execute("SELECT 1 FROM revenue_attachments WHERE owner_actor=? AND request_key=?", (actor, key)).fetchone():
+                                raise RevenueConflict("The idempotency key is already bound to an attachment import")
                             current = store.get(actor, "job", entity_id)
                             if current["status"] == "delivered":
                                 raise RevenueConflict("A submitted delivery cannot be undone by cancelling its task")
+                            if store._db.execute("SELECT 1 FROM revenue_entities WHERE owner_actor=? AND kind='delivery' "
+                                "AND json_extract(payload_json,'$.job_id')=? AND status='submission_unknown'", (actor, entity_id)).fetchone():
+                                raise RevenueConflict("Reconcile the uncertain delivery outcome before cancelling this business record")
+                            research_cleanup = research.cancel_tasks(actor, entity_id)
                             task_id = current.get("task_id")
                             if task_id:
                                 task_result = store.supervisor.cancel_link_task(task_id, actor=actor)
                             result = store._mutate(actor, key, "job.cancel:" + entity_id, {}, cancel)
                         if task_id and task_result:
                             _post_cancel_link_task_cleanup(store.supervisor, task_id, actor, task_result)
+                        for research_task_id, research_result in research_cleanup:
+                            _post_cancel_link_task_cleanup(store.supervisor, research_task_id, actor, research_result)
                         return result
                     return await asyncio.to_thread(execute_cancel)
             raise RevenueNotFound("Business operation not found")
@@ -285,6 +378,10 @@ def configure_revenue_runtime(app):
     async def start_monitor():
         supervisor = app.state.supervisor_store
         store = RevenueStore(supervisor)
+        from openjarvis.revenue.research import RevenueResearch
+        from openjarvis.revenue.retention import RevenueRetention
+        research = RevenueResearch(supervisor)
+        retention = RevenueRetention(supervisor, getattr(app.state, "revenue_artifact_store", None) or _artifact_store())
         stop = asyncio.Event()
         app.state.revenue_monitor_stop = stop
         async def monitor():
@@ -293,13 +390,26 @@ def configure_revenue_runtime(app):
                 try:
                     await asyncio.to_thread(store.reconcile_reviews)
                     await asyncio.to_thread(store.observe_deadlines)
+                    from openjarvis.revenue.attachments import ProposalAttachments
+                    attachment_cleanup = await asyncio.to_thread(ProposalAttachments(store).cleanup_expired)
+                    research_result = await asyncio.to_thread(research.reconcile)
+                    for item in research_result["cleanup"]:
+                        await asyncio.to_thread(_post_cancel_link_task_cleanup, supervisor,
+                            item["task_id"], item["owner_actor"], item["result"])
                     with supervisor._lock:
                         owners = [row[0] for row in supervisor._db.execute("SELECT DISTINCT owner_actor FROM revenue_entities WHERE kind='job' AND status IN ('starting','running') LIMIT 100").fetchall()]
                     if owners:
                         execution = RevenueExecution(app, store, getattr(app.state, "revenue_artifact_store", None) or _artifact_store())
                         for actor in owners:
                             await asyncio.to_thread(execution.reconcile, actor)
-                    app.state.revenue_monitor_health = {"status": "running", "last_tick_at": utc_now(), "last_error_type": None}
+                    retention_results = []
+                    for due in retention.due_jobs(limit=1):
+                        retention_results.append(await asyncio.to_thread(retention.cleanup,
+                            due["owner_actor"], due["job_id"], expected_policy_digest=due["expected_policy_digest"]))
+                    app.state.revenue_monitor_health = {"status": "degraded" if attachment_cleanup["pending"] else "running",
+                        "last_tick_at": utc_now(), "last_error_type": None, "attachment_cleanup": attachment_cleanup,
+                        "research_sealed": research_result["sealed"],
+                        "source_cleanup_pending": sum(not item.get("cleanup_complete", False) for item in retention_results)}
                 except Exception as exc:
                     app.state.revenue_monitor_health = {"status": "degraded", "last_tick_at": utc_now(), "last_error_type": type(exc).__name__}
                     logger.warning("Revenue recovery deferred (%s)", type(exc).__name__)

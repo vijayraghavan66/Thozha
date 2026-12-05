@@ -54,6 +54,76 @@ def make_export(files: dict[str, bytes]) -> dict:
     }
 
 
+def test_retention_delete_is_exact_task_device_and_receipt_bound(tmp_path):
+    with ArtifactStore(tmp_path / "artifacts", tmp_path / "store.db") as store:
+        item = store.create_bundle(
+            task_id=TASK, device_id=DEVICE, export=make_export({"api.py": b"value=1\n"})
+        )
+        assert store.retention_inventory(TASK, OTHER_DEVICE) == []
+        assert store.delete_for_task(TASK, OTHER_DEVICE, expected_artifacts={}) == {
+            "removed": [],
+            "pending": [],
+        }
+        with pytest.raises(ArtifactIntegrityError):
+            store.delete_for_task(TASK, DEVICE, expected_artifacts={})
+        result = store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        )
+        assert result == {"removed": [item.artifact_id], "pending": []}
+        assert store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        ) == {"removed": [], "pending": []}
+
+
+def test_retention_delete_preserves_changed_archive_and_index_for_retry(tmp_path):
+    with ArtifactStore(tmp_path / "artifacts", tmp_path / "store.db") as store:
+        item = store.create_bundle(
+            task_id=TASK, device_id=DEVICE, export=make_export({"api.py": b"value=1\n"})
+        )
+        path = store.root / TASK / item.file_name
+        original = path.read_bytes()
+        path.write_bytes(b"owner changed this archive")
+        result = store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        )
+        assert result == {"removed": [], "pending": [item.artifact_id]}
+        assert len(store.retention_inventory(TASK, DEVICE)) == 1
+        assert path.read_bytes() == b"owner changed this archive"
+        path.write_bytes(original)
+        assert store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        )["removed"] == [item.artifact_id]
+
+
+def test_retention_inventory_preserves_expired_receipt_until_explicit_delete(tmp_path):
+    clock = [1_800_000_000.0]
+    with ArtifactStore(
+        tmp_path / "artifacts", tmp_path / "store.db", clock=lambda: clock[0]
+    ) as store:
+        item = store.create_bundle(
+            task_id=TASK, device_id=DEVICE, export=make_export({"api.py": b"value=1\n"})
+        )
+        clock[0] += 8 * 86400
+        assert store.retention_inventory(TASK, DEVICE) == [item]
+        assert (store.root / TASK / item.file_name).exists()
+        assert store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        )["removed"] == [item.artifact_id]
+
+
+def test_retention_delete_keeps_unindexed_owner_file(tmp_path):
+    with ArtifactStore(tmp_path / "artifacts", tmp_path / "store.db") as store:
+        item = store.create_bundle(
+            task_id=TASK, device_id=DEVICE, export=make_export({"api.py": b"value=1\n"})
+        )
+        owner_file = store.root / TASK / "owner-note.txt"
+        owner_file.write_bytes(b"keep")
+        store.delete_for_task(
+            TASK, DEVICE, expected_artifacts={item.artifact_id: item.archive_sha256}
+        )
+        assert owner_file.read_bytes() == b"keep"
+
+
 def test_bundle_is_deterministic_and_download_integrity_verified(tmp_path):
     with ArtifactStore(tmp_path / "artifacts", tmp_path / "store.db") as store:
         export = make_export(

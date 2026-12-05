@@ -13,9 +13,57 @@ from openjarvis.security.private_files import (
     check_private_file,
     delete_private_file,
     ensure_private_directory,
+    private_directory_identity,
     read_private_bytes,
     write_private_bytes,
 )
+
+
+def test_registered_ancestor_identity_is_checked_inside_delete_traversal(tmp_path):
+    root = tmp_path / "registered"
+    ensure_private_directory(root)
+    identity = private_directory_identity(root)
+    assert len(identity) == 2 and all(type(value) is int for value in identity)
+    original = b"same bytes cannot authorize an unrelated replacement directory"
+    write_private_bytes(root / "file.bin", original)
+    saved = root.with_name("registered-saved")
+    root.rename(saved)
+    ensure_private_directory(root)
+    write_private_bytes(root / "file.bin", original)
+    with pytest.raises(PermissionError, match="ancestor identity"):
+        delete_private_file(
+            root / "file.bin",
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+            max_bytes=1024,
+            expected_ancestor=(root, identity),
+        )
+    assert (root / "file.bin").read_bytes() == original
+    assert (saved / "file.bin").read_bytes() == original
+
+
+def test_registered_ancestor_allows_only_its_exact_descendant(tmp_path):
+    root = tmp_path / "registered"
+    ensure_private_directory(root)
+    ensure_private_directory(root / "nested")
+    target = root / "nested" / "file.bin"
+    write_private_bytes(target, b"private")
+    assert delete_private_file(
+        target,
+        expected_sha256=hashlib.sha256(b"private").hexdigest(),
+        max_bytes=100,
+        expected_ancestor=(root, private_directory_identity(root)),
+    )
+    other = tmp_path / "other"
+    ensure_private_directory(other)
+    write_private_bytes(other / "file.bin", b"private")
+    with pytest.raises(ValueError, match="ancestor binding"):
+        delete_private_file(
+            other / "file.bin",
+            expected_sha256=hashlib.sha256(b"private").hexdigest(),
+            max_bytes=100,
+            expected_ancestor=(root, private_directory_identity(root)),
+        )
+    assert (other / "file.bin").exists()
 
 
 def test_new_private_objects_and_bounded_read(tmp_path):

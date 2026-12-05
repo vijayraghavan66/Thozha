@@ -1,6 +1,7 @@
 import { Detail, TextList } from './RevenueFields';
 import { formatDate, muted } from '../components/styles';
 import { money } from './format';
+import { RetentionPolicyReview } from './RevenueDataControls';
 
 export function RevenueReviewContent({ review }: { review: Record<string, unknown> }) {
   const string = (key: string) => (typeof review[key] === 'string' ? (review[key] as string) : '');
@@ -101,6 +102,13 @@ export function RevenueReviewContent({ review }: { review: Record<string, unknow
             <span className="break-all">{string('candidate_digest')}</span>
           </Detail>
         )}
+        {string('artifact_expires_at') && (
+          <Detail label="Delivery archive expiry">
+            {formatDate(string('artifact_expires_at'))}
+            {Date.parse(string('artifact_expires_at')) <= Date.now() &&
+              ' · Expired; a fresh verified archive and review are required.'}
+          </Detail>
+        )}
         <div className="sm:col-span-2">
           <Detail label="Complete outgoing message">
             <div className="rounded-xl border border-white/10 bg-black/15 p-4">
@@ -128,6 +136,9 @@ export function RevenueReviewContent({ review }: { review: Record<string, unknow
           </Detail>
         </div>
       </dl>
+      {('source_retention_policy' in review || 'opportunity_id' in review) && (
+        <RetentionPolicyReview value={review.source_retention_policy} />
+      )}
       {review.verification != null && (
         <details>
           <summary className="cursor-pointer text-xs font-semibold">

@@ -262,7 +262,7 @@ export type Options = {
   signal?: AbortSignal;
   stream?: boolean;
   cursor?: number;
-  accept?: 'application/zip' | 'audio/wav';
+  accept?: 'application/zip' | 'audio/wav' | 'application/octet-stream';
   explain?: boolean;
   timeoutMs?: number;
 };
@@ -458,6 +458,8 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
         ...createRevenueApi(
           (path, status, schema, options) =>
             auth(request(path, status, schema, { ...options, explain: true })),
+          (path, status, options, consume) =>
+            auth(exchange(path, status, { ...options, explain: true }, consume)),
           csrf
         ),
         ...createControlApi(

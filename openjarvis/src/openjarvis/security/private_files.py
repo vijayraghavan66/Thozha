@@ -60,12 +60,18 @@ def _check_posix(info: os.stat_result, *, directory: bool) -> None:
 
 
 @contextmanager
-def _posix_parent(path: Path, *, create: bool = False):
+def _posix_parent(path: Path, *, create: bool = False, expected_ancestor=None):
     """Bind each ancestor by descriptor; never resolve an ancestor symlink."""
     handles = []
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         handles.append(os.open(path.anchor, flags))
+        current = Path(path.anchor)
+        if expected_ancestor and current == expected_ancestor[0]:
+            info = os.fstat(handles[-1])
+            _check_posix(info, directory=True)
+            if (info.st_dev, info.st_ino) != expected_ancestor[1]:
+                raise PermissionError("registered private ancestor identity changed")
         for part in path.parts[1:-1]:
             if create:
                 try:
@@ -73,6 +79,14 @@ def _posix_parent(path: Path, *, create: bool = False):
                 except FileExistsError:
                     pass
             handles.append(os.open(part, flags, dir_fd=handles[-1]))
+            current = current / part
+            if expected_ancestor and current == expected_ancestor[0]:
+                info = os.fstat(handles[-1])
+                _check_posix(info, directory=True)
+                if (info.st_dev, info.st_ino) != expected_ancestor[1]:
+                    raise PermissionError(
+                        "registered private ancestor identity changed"
+                    )
         yield handles[-1]
     except OSError as exc:
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
@@ -102,6 +116,10 @@ class _FileInfo(ctypes.Structure):
             "index_low",
         )
     ]
+
+
+class _FileIdInfo(ctypes.Structure):
+    _fields_ = [("volume", ctypes.c_uint64), ("identifier", ctypes.c_ubyte * 16)]
 
 
 class _SecurityAttributes(ctypes.Structure):
@@ -418,6 +436,16 @@ class _Windows:
             raise PermissionError("private files must not have additional hard links")
         return info
 
+    def directory_identity(self, handle) -> tuple[int, int]:
+        self.info(handle, directory=True)
+        value = _FileIdInfo()
+        self._require(
+            self.kernel.GetFileInformationByHandleEx(
+                handle, 18, ctypes.byref(value), ctypes.sizeof(value)
+            )
+        )  # FileIdInfo: full 128-bit identity, including on ReFS.
+        return value.volume, int.from_bytes(bytes(value.identifier), "little")
+
     def require_default_stream(self, handle) -> None:
         """Do not erase unaccounted NTFS streams during private-file cleanup."""
         buffer = ctypes.create_string_buffer(65536)
@@ -523,7 +551,7 @@ class _Windows:
             self.kernel.LocalFree(descriptor)
 
     @contextmanager
-    def parents(self, path: Path, *, share=1):
+    def parents(self, path: Path, *, share=1, expected_ancestor=None):
         handles = []
         try:
             if self.kernel.GetDriveTypeW(path.anchor) != 3:  # DRIVE_FIXED
@@ -548,10 +576,24 @@ class _Windows:
                     "private storage requires persistent filesystem ACLs"
                 )
             handles.append(self._root(Path(path.anchor)))
+            current = Path(path.anchor)
+            if expected_ancestor and current == expected_ancestor[0]:
+                self.check_acl(handles[-1])
+                if self.directory_identity(handles[-1]) != expected_ancestor[1]:
+                    raise PermissionError(
+                        "registered private ancestor identity changed"
+                    )
             for part in path.parts[1:-1]:
                 handles.append(
                     self.open_relative(handles[-1], part, directory=True, share=share)
                 )
+                current = current / part
+                if expected_ancestor and current == expected_ancestor[0]:
+                    self.check_acl(handles[-1])
+                    if self.directory_identity(handles[-1]) != expected_ancestor[1]:
+                        raise PermissionError(
+                            "registered private ancestor identity changed"
+                        )
             yield handles[-1]
         finally:
             for handle in reversed(handles):
@@ -776,12 +818,44 @@ def write_private_bytes(path: Path, data: bytes, *, exclusive: bool = True) -> N
             api.kernel.CloseHandle(handle)
 
 
-def delete_private_file(path: Path, *, expected_sha256: str, max_bytes: int) -> bool:
+def private_directory_identity(path: Path) -> tuple[int, int]:
+    """Read a private directory's identity through its no-follow handle chain."""
+    path = _path(path)
+    if not _windows():
+        with _posix_parent(path) as parent:
+            handle = os.open(
+                path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+            )
+            try:
+                info = os.fstat(handle)
+                _check_posix(info, directory=True)
+                return info.st_dev, info.st_ino
+            finally:
+                os.close(handle)
+    api = _Windows()
+    with api.parents(path) as parent:
+        handle = api.open_relative(parent, path.name, directory=True)
+        try:
+            api.check_acl(handle)
+            return api.directory_identity(handle)
+        finally:
+            api.kernel.CloseHandle(handle)
+
+
+def delete_private_file(
+    path: Path,
+    *,
+    expected_sha256: str,
+    max_bytes: int,
+    expected_ancestor: tuple[Path, tuple[int, int]] | None = None,
+) -> bool:
     """Delete one private file only while its bounded bytes match the receipt.
 
     Missing files return False. Unsafe paths, changed content, hard links, and
     alternate Windows streams are preserved. Windows deletes through the held
     handle; POSIX checks the name against its pinned descriptor before unlink.
+    An optional registered ancestor is compared while its traversal handle is
+    pinned, before any descendant file is opened or deleted.
     """
     path = _path(path)
     if (
@@ -792,9 +866,22 @@ def delete_private_file(path: Path, *, expected_sha256: str, max_bytes: int) -> 
         or max_bytes < 0
     ):
         raise ValueError("private cleanup requires a digest and a read bound")
+    if expected_ancestor is not None:
+        if not isinstance(expected_ancestor, tuple) or len(expected_ancestor) != 2:
+            raise ValueError("private cleanup ancestor binding is invalid")
+        ancestor, identity = expected_ancestor
+        ancestor = _path(ancestor)
+        if (
+            ancestor not in path.parents
+            or not isinstance(identity, tuple)
+            or len(identity) != 2
+            or any(type(value) is not int or value < 0 for value in identity)
+        ):
+            raise ValueError("private cleanup ancestor binding is invalid")
+        expected_ancestor = (ancestor, identity)
     try:
         if not _windows():
-            with _posix_parent(path) as parent:
+            with _posix_parent(path, expected_ancestor=expected_ancestor) as parent:
                 _check_posix(os.fstat(parent), directory=True)
                 fd = os.open(
                     path.name,
@@ -825,7 +912,7 @@ def delete_private_file(path: Path, *, expected_sha256: str, max_bytes: int) -> 
                     os.close(fd)
             return True
         api = _Windows()
-        with api.parents(path) as parent:
+        with api.parents(path, expected_ancestor=expected_ancestor) as parent:
             api.check_acl(parent)
             handle = api.open_relative(
                 parent, path.name, access=0x80030080, share=0

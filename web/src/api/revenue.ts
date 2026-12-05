@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import type { JsonRequest } from './client';
+import type { Exchange, JsonRequest } from './client';
 import { WebApiError } from './errors';
+import { matchesSha256 } from './integrity';
 
 const id = z.string().regex(/^[0-9a-f]{32}$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -16,9 +17,134 @@ const common = { id, record_mode: revenueMode, created_at: date, updated_at: dat
 export const attachment = z.object({
   filename: z.string().min(1).max(240),
   sha256: digest,
-  artifact_id: z.string().min(1).max(128).nullish(),
+  artifact_id: digest.nullish(),
 });
 const attachments = z.array(attachment).max(20);
+export const revenueRetentionPolicySchema = z.object({
+  version: z.literal(1),
+  customer_id: id,
+  record_mode: revenueMode,
+  revision: nonnegative,
+  source_retention_days: z.number().int().min(1).max(7),
+  artifact_retention_days: z.literal(7),
+  source_retention_scope: z.literal('registered_execution_file_copies'),
+  retained_records: z.tuple([
+    z.literal('commercial_review_text'),
+    z.literal('bounded_task_results_and_audit_text'),
+    z.literal('source_hashes_and_filenames'),
+  ]),
+  provider_retention: z.literal('outside_local_cleanup'),
+  policy_digest: digest,
+});
+const jobRetention = z
+  .object({
+    state: z.enum(['legacy_policy_review_required', 'active', 'cleanup_pending', 'cleaned']),
+    job_id: id,
+    customer_id: id,
+    record_mode: revenueMode,
+    policy: revenueRetentionPolicySchema.nullable(),
+    policy_digest: digest.nullable(),
+    source_started_at: date.nullable().optional(),
+    source_expires_at: date.nullable().optional(),
+    expired: z.boolean().optional(),
+    execution_allowed: z.boolean(),
+    cleanup_complete: z.boolean(),
+    blockers: strings,
+    receipts: z.record(z.string(), z.unknown()).optional(),
+    scope: short.optional(),
+    preserved: strings.optional(),
+    independent_retention: strings.optional(),
+    erasure_claim: short.optional(),
+  })
+  .refine(value =>
+    value.policy === null
+      ? value.state === 'legacy_policy_review_required' &&
+        value.policy_digest === null &&
+        !value.execution_allowed &&
+        !value.cleanup_complete
+      : value.policy_digest === value.policy.policy_digest &&
+        value.customer_id === value.policy.customer_id &&
+        value.record_mode === value.policy.record_mode &&
+        typeof value.expired === 'boolean' &&
+        value.state !== 'legacy_policy_review_required' &&
+        (!value.execution_allowed || (value.state === 'active' && !value.expired)) &&
+        value.cleanup_complete === (value.state === 'cleaned')
+  );
+export const revenueResearchRepository = z
+  .string()
+  .regex(/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/)
+  .refine(value => !['.', '..'].includes(value.slice(value.lastIndexOf('/') + 1)));
+const researchStatus = z.discriminatedUnion('requested', [
+  z.object({ requested: z.literal(false), required_before_execution: z.literal(false) }),
+  z.object({
+    requested: z.literal(true),
+    required_before_execution: z.literal(true),
+    id,
+    job_id: id,
+    task_id: id.nullable(),
+    state: short,
+    record_mode: revenueMode,
+    proposal_digest: digest,
+    question: z.string().min(1).max(500),
+    repositories: z.array(revenueResearchRepository).min(1).max(5),
+    expires_at: date,
+    reads: nonnegative,
+    max_reads: z.literal(30),
+    max_reads_per_task: z.literal(12),
+    packet_digest: digest.nullable(),
+    sealed_at: date.nullable(),
+    customer_source_shared: z.literal(false),
+    project_tests_executed: z.literal(false),
+    task_state: short.nullable().optional(),
+    children: z
+      .array(
+        z.object({
+          task_id: id,
+          parent_task_id: id,
+          task_state: short,
+          agent_identity: short,
+          progress_summary: short,
+        })
+      )
+      .max(10)
+      .optional(),
+    packet: z.record(z.string(), z.unknown()).optional(),
+  }),
+]);
+export const revenueAttachmentLimits = {
+  bytes: 32768,
+  customerFiles: 20,
+  proposalFiles: 10,
+  retentionHours: 168,
+} as const;
+const importedFilename = z
+  .string()
+  .min(1)
+  .max(160)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_. -]*\.(?:txt|md|pdf)$/i);
+const importedAttachment = z
+  .object({
+    artifact_id: digest,
+    customer_id: id,
+    record_mode: revenueMode,
+    filename: importedFilename,
+    sha256: digest,
+    size_bytes: z.number().int().positive().max(revenueAttachmentLimits.bytes),
+    status: short,
+    created_at: date,
+    expires_at: date,
+  })
+  .refine(item => Date.parse(item.expires_at) > Date.parse(item.created_at));
+const attachmentImport = z.object({
+  requester_device_id: id,
+  idempotency_key: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+  customer_id: id,
+  record_mode: revenueMode,
+  filename: importedFilename,
+  sha256: digest,
+  content_base64: z.string().min(4).max(43692),
+  retention_hours: z.number().int().min(1).max(revenueAttachmentLimits.retentionHours),
+});
 const customerFields = {
   name: z.string().min(1).max(240),
   contact: short,
@@ -86,6 +212,7 @@ const proposal = z.object({
   payload_digest: digest,
   approval_id: id.nullable(),
   task_id: id.nullable(),
+  source_retention_policy: revenueRetentionPolicySchema.nullish(),
 });
 const acceptanceEvidence = z.object({
   reference: short,
@@ -119,6 +246,7 @@ const deliveryFields = {
   attachments,
   candidate_digest: digest,
   input_revision: z.string(),
+  artifact_expires_at: date,
   verification: z.record(z.string(), z.unknown()),
 };
 const delivery = z.object({
@@ -302,12 +430,27 @@ export type RevenueProposal = z.infer<typeof proposal>;
 export type RevenueJob = z.infer<typeof job>;
 export type RevenueDelivery = z.infer<typeof delivery>;
 export type RevenueAttachment = z.infer<typeof attachment>;
+export type RevenueImportedAttachment = z.infer<typeof importedAttachment>;
+export type RevenueAttachmentImport = z.infer<typeof attachmentImport>;
+export type RevenueRetentionPolicy = z.infer<typeof revenueRetentionPolicySchema>;
+export type RevenueJobRetention = z.infer<typeof jobRetention>;
+export type RevenueResearchStatus = z.infer<typeof researchStatus>;
 export type RevenueProposalPayload = z.infer<typeof revenueProposalPayloadSchema>;
 export type RevenuePolicy = z.infer<typeof policy>;
 export type RevenueLedgerEntry = z.infer<typeof ledger>;
 export type RevenueEntityKind = 'proposals' | 'deliveries';
 export type RevenueReviewEntity = RevenueProposal | RevenueDelivery;
 export type RevenueWrite = { requester_device_id: string; idempotency_key: string };
+export type RevenueRetentionUpdate = RevenueWrite & {
+  source_retention_days: number;
+  expected_revision: number;
+  expected_policy_digest: string;
+};
+export type RevenueResearchRequest = RevenueWrite & {
+  expected_proposal_digest: string;
+  repositories: string[];
+  question: string;
+};
 export type RevenueUpworkSearch = z.infer<typeof upworkSearch>;
 export type RevenueCustomerInput = RevenueWrite &
   z.infer<z.ZodObject<typeof customerFields>> & { record_mode: RevenueMode };
@@ -342,7 +485,55 @@ function sameId<T extends { id: string }>(result: T, expected: string): T {
   return result;
 }
 
-export function createRevenueApi(request: JsonRequest, csrf: string) {
+async function verifiedAttachment(
+  response: Response,
+  item: RevenueImportedAttachment,
+  signal: AbortSignal
+) {
+  const length = response.headers.get('content-length');
+  if (
+    !response.body ||
+    response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
+      'application/octet-stream' ||
+    response.headers.get('content-disposition') !== `attachment; filename="${item.filename}"` ||
+    response.headers.get('x-content-type-options')?.toLowerCase() !== 'nosniff' ||
+    !response.headers
+      .get('cache-control')
+      ?.split(',')
+      .some(value => value.trim() === 'no-store') ||
+    (length !== null && Number(length) !== item.size_bytes)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    throw new WebApiError('integrity');
+  }
+  const bytes = new Uint8Array(item.size_bytes);
+  const reader = response.body.getReader();
+  let count = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const chunk = await reader.read();
+      signal.throwIfAborted();
+      if (chunk.done) break;
+      if (count + chunk.value.length > bytes.length) throw new WebApiError('integrity');
+      bytes.set(chunk.value, count);
+      count += chunk.value.length;
+    }
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw error instanceof WebApiError ? error : new WebApiError('connection');
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  if (count !== bytes.length || !(await matchesSha256(bytes, item.sha256)))
+    throw new WebApiError('integrity');
+  signal.throwIfAborted();
+  if (Date.parse(item.expires_at) <= Date.now()) throw new WebApiError('integrity');
+  return new Blob([bytes], { type: 'application/octet-stream' });
+}
+
+export function createRevenueApi(request: JsonRequest, exchange: Exchange, csrf: string) {
   const base = '/v1/web/revenue';
   const scoped = (path: string, device: string) =>
     `${base}${path}?requester_device_id=${encodeURIComponent(id.parse(device))}`;
@@ -351,6 +542,160 @@ export function createRevenueApi(request: JsonRequest, csrf: string) {
   const write = (body: RevenueWrite) => ({ method: 'POST' as const, csrf, body });
   const statuses = [200, 201, 202] as const;
   return {
+    revenueCustomerRetention: (
+      entity: string,
+      device: string,
+      mode: RevenueMode,
+      signal?: AbortSignal
+    ) =>
+      request(
+        scoped(`/customers/${id.parse(entity)}/retention`, device),
+        200,
+        revenueRetentionPolicySchema,
+        { signal }
+      ).then(result => {
+        if (result.customer_id !== entity || result.record_mode !== mode)
+          throw new WebApiError('protocol');
+        return result;
+      }),
+    updateRevenueCustomerRetention: (
+      entity: string,
+      mode: RevenueMode,
+      body: RevenueRetentionUpdate
+    ) =>
+      request(
+        `${entityPath('customers', entity)}/retention`,
+        statuses,
+        revenueRetentionPolicySchema,
+        write(body)
+      ).then(result => {
+        if (
+          result.customer_id !== entity ||
+          result.record_mode !== mode ||
+          result.revision !== body.expected_revision + 1 ||
+          result.source_retention_days !== body.source_retention_days
+        )
+          throw new WebApiError('protocol');
+        return result;
+      }),
+    revenueJobRetention: (entity: string, device: string, signal?: AbortSignal) =>
+      request(scoped(`/jobs/${id.parse(entity)}/retention`, device), 200, jobRetention, {
+        signal,
+      }).then(result => {
+        if (result.job_id !== entity) throw new WebApiError('protocol');
+        return result;
+      }),
+    cleanupRevenueJobSource: (
+      entity: string,
+      body: RevenueWrite & { expected_policy_digest: string }
+    ) =>
+      request(
+        `${entityPath('jobs', entity)}/cleanup-source`,
+        statuses,
+        jobRetention,
+        write(body)
+      ).then(result => {
+        if (result.job_id !== entity || result.policy_digest !== body.expected_policy_digest)
+          throw new WebApiError('protocol');
+        return result;
+      }),
+    revenueJobResearch: (entity: string, device: string, signal?: AbortSignal) =>
+      request(scoped(`/jobs/${id.parse(entity)}/research`, device), 200, researchStatus, {
+        signal,
+      }).then(result => {
+        if (
+          result.requested &&
+          (result.job_id !== entity ||
+            result.children?.some(child => child.parent_task_id !== result.task_id))
+        )
+          throw new WebApiError('protocol');
+        return result;
+      }),
+    requestRevenueJobResearch: (entity: string, mode: RevenueMode, body: RevenueResearchRequest) =>
+      request(`${entityPath('jobs', entity)}/research`, statuses, researchStatus, write(body)).then(
+        result => {
+          if (
+            !result.requested ||
+            result.job_id !== entity ||
+            result.record_mode !== mode ||
+            result.proposal_digest !== body.expected_proposal_digest ||
+            result.question !== body.question.trim() ||
+            JSON.stringify(result.repositories) !== JSON.stringify([...body.repositories].sort())
+          )
+            throw new WebApiError('protocol');
+          return result;
+        }
+      ),
+    revenueCustomerAttachments: (
+      customerId: string,
+      device: string,
+      mode: RevenueMode,
+      signal?: AbortSignal
+    ) =>
+      request(
+        scoped(`/customers/${encodeURIComponent(id.parse(customerId))}/attachments`, device),
+        200,
+        z.object({
+          attachments: z.array(importedAttachment).max(revenueAttachmentLimits.customerFiles),
+        }),
+        { signal }
+      ).then(result => {
+        if (
+          result.attachments.some(
+            item => item.customer_id !== customerId || item.record_mode !== mode
+          ) ||
+          new Set(result.attachments.map(item => item.artifact_id)).size !==
+            result.attachments.length
+        )
+          throw new WebApiError('protocol');
+        return result;
+      }),
+    importRevenueAttachment: (body: RevenueAttachmentImport, signal?: AbortSignal) => {
+      const captured = attachmentImport.parse(body);
+      let size: number;
+      try {
+        const decoded = atob(captured.content_base64);
+        size = decoded.length;
+        if (
+          size < 1 ||
+          size > revenueAttachmentLimits.bytes ||
+          btoa(decoded) !== captured.content_base64
+        )
+          throw new Error('invalid attachment size or encoding');
+      } catch {
+        return Promise.reject(new WebApiError('protocol'));
+      }
+      return request(`${base}/attachments`, statuses, importedAttachment, {
+        ...write(captured),
+        signal,
+      }).then(result => {
+        if (
+          result.customer_id !== captured.customer_id ||
+          result.record_mode !== captured.record_mode ||
+          result.filename !== captured.filename ||
+          result.sha256 !== captured.sha256 ||
+          result.size_bytes !== size ||
+          result.status !== 'available'
+        )
+          throw new WebApiError('protocol');
+        return result;
+      });
+    },
+    downloadRevenueAttachment: (
+      item: RevenueImportedAttachment,
+      device: string,
+      signal?: AbortSignal
+    ) => {
+      const captured = importedAttachment.parse(item);
+      if (captured.status !== 'available' || Date.parse(captured.expires_at) <= Date.now())
+        return Promise.reject(new WebApiError('integrity'));
+      return exchange(
+        scoped(`/attachments/${captured.artifact_id}/download`, device),
+        200,
+        { signal, accept: 'application/octet-stream' },
+        (response, downloadSignal) => verifiedAttachment(response, captured, downloadSignal)
+      );
+    },
     revenueDashboard: (device: string, signal?: AbortSignal) =>
       request(scoped('/dashboard', device), 200, dashboard, { signal }).then(data => {
         if (data.requester_device_id !== device) throw new WebApiError('protocol');

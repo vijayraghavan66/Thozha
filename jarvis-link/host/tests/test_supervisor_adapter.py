@@ -5,6 +5,7 @@ executed by these tests: the store records tasks and approval state, and the ada
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -23,7 +24,6 @@ except Exception:  # pragma: no cover - environment without the OpenJarvis check
 
 from jarvis_link_host.host import TaskEnvelopeError  # noqa: E402
 from jarvis_link_host.openjarvis_adapter import OpenJarvisSupervisorAdapter, SupervisorRefused  # noqa: E402
-from jarvis_link_host.replay import ReplayCache  # noqa: E402
 from test_host import setup_host, task_envelope  # noqa: E402
 
 pytestmark = pytest.mark.skipif(SupervisorStore is None, reason="OpenJarvis supervisor not importable")
@@ -50,19 +50,62 @@ def test_submit_is_recorded_once_per_idempotency_key(world):
                                  requester_device_id="d" * 32)
     assert first["task_id"] == second["task_id"]
     task = store.get_task(first["task_id"])
-    assert task["state"] == "CREATED" and task["capabilities_json"] == '["read_only"]'
-    assert _event_types(store, first["task_id"]) == ["task.created"]  # recorded, never executed
+    assert task["state"] == "CREATED"
+    assert json.loads(task["capabilities_json"]) == ["agent:spawn", "file:read"]
+    run = store.link_task_run(first["task_id"])
+    assert run["status"] == "CREATED" and run["owner_actor"] == "device:" + "d" * 32
+    assert store.task_owner_actor(first["task_id"]) == run["owner_actor"]
+    events = _event_types(store, first["task_id"])
+    assert events.count("task.created") == events.count("link_task.queued") == 1
+    assert "link_task.started" not in events  # queued; no runner or tool executed
 
 
 def test_distinct_messages_create_isolated_tasks(world):
     store, adapter = world
     a = adapter.submit_task(objective="A", capability_scope=["read_only"], idempotency_key=uuid.uuid4().hex,
                             requester_device_id="d" * 32)
-    b = adapter.submit_task(objective="B", capability_scope=["web_research"], idempotency_key=uuid.uuid4().hex,
+    b = adapter.submit_task(objective="B", capability_scope=["assistant"], idempotency_key=uuid.uuid4().hex,
                             requester_device_id="d" * 32)
     assert a["task_id"] != b["task_id"]
-    assert store.get_task(a["task_id"])["capabilities_json"] == '["read_only"]'
-    assert store.get_task(b["task_id"])["capabilities_json"] == '["web_research"]'
+    assert json.loads(store.get_task(a["task_id"])["capabilities_json"]) == ["agent:spawn", "file:read"]
+    assert json.loads(store.get_task(b["task_id"])["capabilities_json"]) == ["file:read", "tool:invoke"]
+
+
+def test_submission_cannot_reuse_a_key_for_changed_content_or_unsupported_scope(world):
+    store, adapter = world
+    key = uuid.uuid4().hex
+    request = dict(objective="Owner task", capability_scope=["read_only"],
+                   idempotency_key=key, requester_device_id="d" * 32)
+    task_id = adapter.submit_task(**request)["task_id"]
+    with pytest.raises(SupervisorRefused):
+        adapter.submit_task(**dict(request, objective="Changed task"))
+    with pytest.raises(SupervisorRefused):
+        adapter.submit_task(**dict(request, capability_scope=["assistant"]))
+    with pytest.raises(SupervisorRefused):
+        adapter.submit_task(**dict(request, capability_scope=["web_research"], idempotency_key=uuid.uuid4().hex))
+    assert [item["id"] for item in store.recent_tasks(50)] == [task_id]
+
+
+def test_restart_recovers_canonical_submission_but_never_adopts_unbound_legacy_record(world):
+    store, adapter = world
+    owner = "device:" + "d" * 32
+    key = uuid.uuid4().hex
+    # The Supervisor committed before the independent adapter ledger did.
+    created = store.create_link_task("Durable task", capability_scope=["read_only"],
+                                     idempotency_key=key, owner_actor=owner)
+    replay = adapter.submit_task(objective="Durable task", capability_scope=["read_only"],
+                                 idempotency_key=key, requester_device_id="d" * 32)
+    assert replay["task_id"] == created["task_id"]
+    legacy_key = uuid.uuid4().hex
+    legacy = store.create_task("Old task", capabilities=["read_only"],
+                               metadata={"source": "jarvis_link", "requester_device_id": "d" * 32})
+    adapter._db.execute("INSERT INTO submit_keys VALUES(?,?)", (legacy_key, legacy))
+    adapter._db.commit()
+    with pytest.raises(SupervisorRefused, match="no consistent owner-bound"):
+        adapter.submit_task(objective="Old task", capability_scope=["read_only"],
+                             idempotency_key=legacy_key, requester_device_id="d" * 32)
+    assert store.task_owner_actor(legacy) is None
+    assert store.link_task_run(legacy) is None
 
 
 def test_task_idempotency_and_approval_decisions_are_device_bound(world):
@@ -126,6 +169,47 @@ def test_approval_digest_and_single_use_are_enforced_by_the_store(world):
     assert store.approval(approval_id)["status"] == "APPROVED"
 
 
+def test_cached_decision_is_bound_to_the_exact_request_and_current_owner(world):
+    store, adapter = world
+    owner, other = "d" * 32, "e" * 32
+    first = adapter.submit_task(objective="First task", capability_scope=["read_only"],
+                                idempotency_key=uuid.uuid4().hex, requester_device_id=owner)["task_id"]
+    second = adapter.submit_task(objective="Second task", capability_scope=["read_only"],
+                                 idempotency_key=uuid.uuid4().hex, requester_device_id=other)["task_id"]
+    approval_id, digest = store.create_approval(first, "simulated_echo", "fixture", {"message": "test"}, "test")
+    other_approval, _ = store.create_approval(second, "simulated_echo", "fixture", {"message": "other"}, "test")
+    request = dict(task_id=first, approval_id=approval_id, decision="approve",
+                   expected_arguments_digest=digest, idempotency_key="exact-decision",
+                   requester_device_id=owner)
+    accepted = adapter.decide_approval(**request)
+    assert adapter.decide_approval(**request) == accepted
+    for changed in (
+        {"decision": "reject"}, {"expected_arguments_digest": "0" * 64},
+        {"approval_id": other_approval}, {"task_id": second},
+        {"requester_device_id": other},
+    ):
+        with pytest.raises(SupervisorRefused):
+            adapter.decide_approval(**dict(request, **changed))
+    assert store.approval(approval_id)["status"] == "APPROVED"
+    assert store.approval(other_approval)["status"] == "PENDING"
+
+
+def test_inconsistent_owner_rows_cannot_decide_or_replay_approval(world):
+    store, adapter = world
+    device = "d" * 32
+    task_id = adapter.submit_task(objective="Owner binding", capability_scope=["read_only"],
+                                  idempotency_key=uuid.uuid4().hex, requester_device_id=device)["task_id"]
+    approval_id, digest = store.create_approval(task_id, "simulated_echo", "fixture", {}, "test")
+    with store._tx() as db:
+        db.execute("UPDATE link_task_runs SET owner_actor=? WHERE task_id=?", ("device:" + "e" * 32, task_id))
+    assert store.task_owner_actor(task_id) is None
+    with pytest.raises(SupervisorRefused):
+        adapter.decide_approval(task_id=task_id, approval_id=approval_id, decision="approve",
+                                expected_arguments_digest=digest, idempotency_key="conflict",
+                                requester_device_id=device)
+    assert store.approval(approval_id)["status"] == "PENDING"
+
+
 def test_expired_approval_is_refused(world):
     store, adapter = world
     task_id = adapter.submit_task(objective="Short window", capability_scope=["read_only"],
@@ -170,6 +254,7 @@ def test_progress_and_cancellation_are_recorded(world):
     assert "link.progress" in _event_types(store, task_id)
     assert adapter.cancel_task(task_id, "cancel-1")["state"] == "CANCELLED"
     assert store.get_task(task_id)["state"] == "CANCELLED"
+    assert store.link_task_run(task_id)["status"] == "CANCELLED"
     assert adapter.cancel_task(task_id, "cancel-1")["state"] == "CANCELLED"  # idempotent
     with pytest.raises(SupervisorRefused):
         adapter.report_progress(uuid.uuid4().hex, "stage")

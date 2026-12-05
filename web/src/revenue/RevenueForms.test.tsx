@@ -17,6 +17,7 @@ describe('Revenue exact form payloads', () => {
   it('keeps outgoing Unicode and whitespace exactly and binds a new revision to the prior digest', async () => {
     const api = {
       reviseRevenueProposal: vi.fn().mockResolvedValue(testProposal),
+      revenueCustomerAttachments: vi.fn().mockResolvedValue({ attachments: [] }),
     } as unknown as WorkspaceApi;
     view(
       <ProposalForm

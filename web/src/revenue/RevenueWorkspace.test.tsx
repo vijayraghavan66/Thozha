@@ -6,6 +6,7 @@ import type { WorkspaceApi } from '../api/client';
 import type { RevenueDashboard } from '../api/revenue';
 import RevenueWorkspace from './RevenueWorkspace';
 import { deviceId, emptyDashboard, testCustomer, testProposal } from './revenue.test-fixtures';
+import { noResearch, testJobRetention } from './dataControls.test-fixtures';
 
 beforeAll(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
@@ -219,6 +220,8 @@ describe('Revenue workspace manual flows', () => {
       };
       const { api } = setup(data, {
         revenueJob: vi.fn().mockResolvedValue(job),
+        revenueJobRetention: vi.fn().mockResolvedValue(testJobRetention),
+        revenueJobResearch: vi.fn().mockResolvedValue(noResearch),
         startRevenueJob: vi
           .fn()
           .mockResolvedValue({ ...job, status: 'running', task_id: '8'.repeat(32) }),

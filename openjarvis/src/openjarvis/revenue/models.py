@@ -86,6 +86,15 @@ class Attachment(Input):
     artifact_id: Digest | None = None
 
 
+class ProposalAttachmentImport(Input):
+    customer_id: Identifier
+    record_mode: Mode
+    filename: Annotated[str, Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_. -]*$")]
+    sha256: Digest
+    content_base64: Annotated[str, Field(min_length=4, max_length=43_692)]
+    retention_hours: Annotated[StrictInt, Field(ge=1, le=168)] = 168
+
+
 class Milestone(Input):
     name: ShortText
     amount_minor: Annotated[StrictInt, Field(ge=1, le=100_000_000)]

@@ -210,8 +210,6 @@ def _link_task_progress_summary(store: Any, task_id: str, state: str, task: dict
 
 def _link_task_title(store: Any, task: dict[str, Any]) -> tuple[str, str]:
     """Return the persisted task/conversation labels without exposing the raw objective."""
-    from openjarvis.tasks.supervisor import link_task_title
-
     task_id = str(task.get("id") or task.get("task_id") or "")
     run = store.link_task_run(task_id) if task_id else None
     title = str((run or {}).get("title") or "").strip()
@@ -918,6 +916,17 @@ async def _execute_plan_approved_tests(
                 pass
 
 
+def _require_revenue_artifact_access(store, task_id: str, device_id: str) -> None:
+    from openjarvis.revenue.execution import require_revenue_artifact_access
+    from openjarvis.revenue.store import RevenueError
+    from openjarvis.tasks.dev_capability import CapabilityError
+
+    try:
+        require_revenue_artifact_access(store, task_id, "device:" + device_id)
+    except (RevenueError, CapabilityError) as exc:
+        raise HTTPException(status_code=409, detail="Task artifacts are unavailable under the business retention policy") from exc
+
+
 def _require_owned_completed_development_task(task_id: str, device_id: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{32}", task_id):
         raise HTTPException(status_code=404, detail="Task not found")
@@ -941,6 +950,7 @@ def _require_owned_completed_development_task(task_id: str, device_id: str) -> N
         raise HTTPException(status_code=404, detail="Task not found")
     if task.get("state") != "COMPLETED":
         raise HTTPException(status_code=409, detail="Artifacts are available only after task completion")
+    _require_revenue_artifact_access(store, task_id, device_id)
 
 
 def _configured_master_key() -> str:
@@ -1074,9 +1084,7 @@ def _local_server_origin(request: Request) -> str:
 
 def _pairing_server_identity(store: Any) -> tuple[Any, bytes, str]:
     """Load/create a stable P-256 signing identity with owner-only file mode."""
-    import base64
-
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
     identity_path = Path(store.db_path).parent / "pairing_server_identity.pem"

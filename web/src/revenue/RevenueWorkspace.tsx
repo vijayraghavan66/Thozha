@@ -4,6 +4,7 @@ import type { WorkspaceApi } from '../api/client';
 import type { PairedDevice } from '../api/control';
 import type {
   RevenueDashboard,
+  RevenueCustomer,
   RevenueEntityKind,
   RevenueJob,
   RevenueMode,
@@ -27,10 +28,13 @@ import {
 } from './RevenueForms';
 import { Detail, FormActions, TextList } from './RevenueFields';
 import { RevenueReviewContent } from './RevenueReviewContent';
+import { ProposalAttachmentDownloads } from './ProposalAttachments';
 import { humanState, money } from './format';
 import { useRevenueWrite } from './useRevenueWrite';
 import { UpworkSearch } from './UpworkSearch';
 import { LedgerReview } from './LedgerReview';
+import { CustomerRetentionControl, JobDataControls } from './RevenueDataControls';
+import { revenueJobIsTerminal, useRevenueJobSupport } from './useRevenueJobSupport';
 
 const tabs = [
   'Overview',
@@ -52,6 +56,7 @@ type Dialog =
   | { kind: 'approval'; id: string }
   | { kind: 'job'; id: string }
   | { kind: 'ledger-review'; id: string }
+  | { kind: 'customer-retention'; customer: RevenueCustomer }
   | { kind: 'accept'; proposal: RevenueProposal }
   | { kind: 'receipt'; entityKind: RevenueEntityKind; entity: RevenueReviewEntity }
   | { kind: 'delivery'; job: RevenueJob; recipient?: string };
@@ -461,7 +466,21 @@ function RevenueScope({
         >
           <div className="grid gap-4 lg:grid-cols-2">
             {customers.map(item => (
-              <RecordCard key={item.id} title={item.name} mode={item.record_mode}>
+              <RecordCard
+                key={item.id}
+                title={item.name}
+                mode={item.record_mode}
+                action={
+                  <button
+                    type="button"
+                    className={outline}
+                    disabled={!connected}
+                    onClick={() => setDialog({ kind: 'customer-retention', customer: item })}
+                  >
+                    Review source retention
+                  </button>
+                }
+              >
                 <p className="break-words text-xs">{item.contact}</p>
                 <p className={muted}>
                   {humanState(item.source)} · Created {formatDate(item.created_at)}
@@ -744,6 +763,9 @@ function RevenueScope({
           cls="max-w-[900px]"
         >
           {dialog.kind === 'customer' && <CustomerForm {...formProps} />}
+          {dialog.kind === 'customer-retention' && (
+            <CustomerRetentionControl {...formProps} customer={dialog.customer} />
+          )}
           {dialog.kind === 'opportunity' && (
             <OpportunityForm {...formProps} customers={data.customers} service={data.service} />
           )}
@@ -795,6 +817,8 @@ function dialogTitle(dialog: Exclude<Dialog, { kind: 'approval' }>) {
   switch (dialog.kind) {
     case 'customer':
       return 'Add customer';
+    case 'customer-retention':
+      return 'Review customer source retention';
     case 'opportunity':
       return 'Assess a manual opportunity';
     case 'ledger':
@@ -1055,6 +1079,23 @@ function EntityReview({
         <Chip>Revision {entity.revision}</Chip>
       </div>
       <RevenueReviewContent review={entity} />
+      {proposal && proposal.attachments.length > 0 && (
+        <ProposalAttachmentDownloads
+          api={api}
+          device={device}
+          connected={connected}
+          customerId={proposal.customer_id}
+          mode={proposal.record_mode}
+          attachments={proposal.attachments}
+        />
+      )}
+      {'execution_task_id' in entity && (
+        <p className={muted}>
+          <a className="underline" href={taskHref(entity.execution_task_id)}>
+            Open execution task and verified archive downloads
+          </a>
+        </p>
+      )}
       <p className={`break-all ${muted}`}>Payload SHA-256: {entity.payload_digest}</p>
       <Notice>
         Approval records your authorization only. This workspace does not submit a proposal, accept
@@ -1177,6 +1218,7 @@ function JobReview({
     retry: false,
   });
   const [preset, setPreset] = useState('');
+  const support = useRevenueJobSupport(api, device, id, connected);
   const update = () => {
     refresh();
     void detail.refetch();
@@ -1209,6 +1251,7 @@ function JobReview({
     presets.some(item => item.id === preset) &&
     awaitingExecution &&
     job.attempts < job.max_attempts &&
+    support.executionAllowed(job) &&
     (job.record_mode === 'test' || data.policy.employment_review_confirmed) &&
     ['ready', 'configured_unverified'].includes(data.health.execution.status) &&
     ['ready', 'configured_unverified'].includes(data.health.worker.status);
@@ -1345,26 +1388,32 @@ function JobReview({
           </button>
         </div>
       )}
-      {job.task_id &&
-        !['completed', 'cancelled', 'delivered', 'failed'].includes(job.status.toLowerCase()) && (
-          <form
-            onSubmit={event => {
-              event.preventDefault();
-              if (eligible) cancel.submit({ requester_device_id: device });
-            }}
-          >
-            <p className={muted}>
-              Cancellation requests cleanup of the bound task. The persisted outcome can remain
-              unconfirmed while a worker is unreachable.
-            </p>
-            <FormActions
-              {...cancel}
-              pending={cancel.isPending}
-              connected={eligible}
-              label="Request job cancellation"
-            />
-          </form>
-        )}
+      {!revenueJobIsTerminal(job.status) && (
+        <form
+          onSubmit={event => {
+            event.preventDefault();
+            if (eligible) cancel.submit({ requester_device_id: device });
+          }}
+        >
+          <p className={muted}>
+            Cancellation requests cleanup of the bound task. The persisted outcome can remain
+            unconfirmed while a worker is unreachable.
+          </p>
+          <FormActions
+            {...cancel}
+            pending={cancel.isPending}
+            connected={eligible}
+            label="Request job cancellation"
+          />
+        </form>
+      )}
+      <JobDataControls
+        api={api}
+        device={device}
+        connected={eligible && !start.uncertain && !cancel.uncertain}
+        job={job}
+        support={support}
+      />
     </div>
   );
 }

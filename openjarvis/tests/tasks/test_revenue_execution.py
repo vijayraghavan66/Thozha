@@ -7,48 +7,62 @@ model, isolated-worker or business acceptance evidence.
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-import uuid
 
 import pytest
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.revenue.execution import RevenueExecution, validate_revenue_capability
-from openjarvis.revenue.store import RevenueConflict, RevenueStore, digest
+from openjarvis.revenue import execution as execution_module
+from openjarvis.revenue.store import RevenueConflict, RevenueStore
+from openjarvis.server import routes
 from openjarvis.tasks.artifact_store import ArtifactStore
 from openjarvis.tasks.dev_capability import CapabilityError
+from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
+from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
 from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 from tests.tasks.test_development_children import (
-    OWNER, FIXED, SOURCE, TEST, FakeRemote, claim, finish, pair, receipt, world,
+    OWNER, FIXED, FakeRemote, claim, finish, pair, receipt, world as world,
 )
 from tests.test_revenue_store import approve, key, opportunity, proposal_body
 
 
 @pytest.fixture
-def business(world):
+def business(world, monkeypatch):
     revenue = RevenueStore(world["store"])
     opp = opportunity(revenue, owner=OWNER, expected_test_count=1)
     body = dict(proposal_body(opp), expected_test_count=1, acceptance_criteria=["The original addition regression passes."])
     prop, _ = approve(revenue, revenue.create_proposal(OWNER, key(), opp["id"], body), owner=OWNER)
     created = revenue.create_job(OWNER, key(), prop["id"], {"reference": "SIMULATED contract fixture", "sha256": "a" * 64,
                                 "owner_verified": True, "accepted_payload_digest": prop["payload_digest"]})
-    _workspace, files, manifest = WorkspaceRegistry(world["store"]).snapshot_for_task(world["parent"], OWNER, require_staged=True)
-    tests = {name: sha for name, sha in manifest.items() if name.startswith("tests/")}
-    attempt_id = uuid.uuid4().hex
-    task_key = f"revenue-{created['id']}-1"
-    with world["store"]._tx() as db:
-        task = db.execute("SELECT recovery_json FROM tasks WHERE id=?", (world["parent"],)).fetchone()
-        metadata = json.loads(task[0])
-        metadata["idempotency_key"] = task_key
-        db.execute("UPDATE tasks SET recovery_json=? WHERE id=?", (json.dumps(metadata), world["parent"]))
-        db.execute("UPDATE link_task_runs SET idempotency_key=? WHERE task_id=?", (task_key, world["parent"]))
-        db.execute("INSERT INTO revenue_attempts VALUES(?,?,?,?,?,?,?,NULL,'RUNNING',?,?)", (
-            attempt_id, OWNER, created["id"], world["parent"], digest(manifest), json.dumps(manifest),
-            json.dumps(tests), key(), datetime.now(timezone.utc).isoformat()))
-        db.execute("INSERT INTO revenue_execution_usage(job_id) VALUES(?)", (created["id"],))
-    created = revenue.checkpoint_job(OWNER, created["id"], status="running", fields={"task_id": world["parent"],
-        "input_revision": digest(manifest), "attempts": 1, "attempt_id": attempt_id,
-        "task_idempotency_key": task_key}, event="fixture_binding")
-    return {**world, "revenue": revenue, "job": created, "files": files}
+    # Exercise actual private staging and retention publication. Only runtime
+    # readiness/transport are fixtures: no model, SSH or project code runs here.
+    world["root"].chmod(0o700)
+    monkeypatch.setattr(execution_module, "execution_health", lambda _app: {
+        "worker": {"status": "configured_unverified"}, "execution": {"status": "configured_unverified"}})
+    monkeypatch.setattr(routes, "_engine_key_for_model", lambda *_args: "codex_sdk")
+    monkeypatch.setattr(execution_module, "presets_for_owner", lambda _owner: {"fixture": {
+        "root": str(world["root"]), "paths": ["calc.py", "tests/test_calc.py"],
+        "customer_id": created["customer_id"], "record_mode": "test"}})
+    app = SimpleNamespace(state=SimpleNamespace(engine=object(), model="fixture", link_task_runner=SimpleNamespace(wake=lambda: None)))
+    created = RevenueExecution(app, revenue, None).start(OWNER, key(), created["id"],
+        preset_id="fixture", proposal_digest=created["proposal_digest"])
+    parent = created["task_id"]
+    root = get_config_dir() / "revenue_workspaces" / created["id"] / created["attempt_id"]
+    registry = WorkspaceRegistry(world["store"])
+    workspace, files, _manifest = registry.snapshot_for_task(parent, OWNER)
+    registry.bind_worker_profile(parent, OWNER, worker_profile_fingerprint(world["worker_config"]))
+    registry.mark_staged(parent, workspace)
+    claim(world["store"], parent)
+    adapter = DevelopmentCapabilityMCPAdapter(world["store"], world["capabilities"], task_id=parent,
+        user_id=OWNER, workspace_root=str(root))
+    authorization = adapter.authorize_task_scoped_plan({
+        "plan_id": "revenue-fixture-plan-01", "allowed_ops": ["write_file", "run_tests", "artifact_export"],
+        "allowed_paths": ["calc.py", "tests/test_calc.py"], "max_file_bytes": 4096,
+        "max_total_bytes": 16384, "max_writes": 4, "max_test_runs": 3, "max_repairs": 1,
+    })
+    assert authorization is not None
+    return {**world, "parent": parent, "root": root, "capability": authorization.capability_id,
+            "adapter": adapter, "revenue": revenue, "job": created, "files": files}
 
 
 def complete_receipt(source_digest, **changes):
@@ -93,6 +107,86 @@ def test_revenue_coder_cannot_write_before_original_failure_is_reproduced(busine
     with pytest.raises(CapabilityError, match="REPRODUCTION_REQUIRED"):
         business["broker"].write_file(coder, "calc.py", FIXED, worker)
     assert worker.write_calls == 0
+
+
+def test_delivery_expiry_is_capped_by_source_lifetime_and_cleanup_intent_blocks_approval(business):
+    from openjarvis.revenue.retention import RevenueRetention
+    verified_fixture(business)
+    revenue, supervisor, created = business["revenue"], business["store"], business["job"]
+    artifacts = ArtifactStore()
+    try:
+        execution = RevenueExecution(SimpleNamespace(), revenue, artifacts)
+        execution.reconcile(OWNER)
+        soon = (datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat()
+        with supervisor._tx() as db:
+            db.execute("UPDATE revenue_job_retention SET source_expires_at=? WHERE job_id=?", (soon, created["id"]))
+        delivery = execution.prepare_delivery(OWNER, key(), created["id"], {
+            "recipient": "test-customer.invalid", "outgoing_message": "Disposable test delivery only."})
+        assert delivery["artifact_expires_at"] == soon
+        review = revenue.request_approval(OWNER, key(), "delivery", delivery["id"], delivery["revision"], delivery["payload_digest"])["approval"]
+        assert review["expires_at"] == soon
+        retention = RevenueRetention(supervisor, artifacts)
+        status = retention.status(OWNER, created["id"])
+        retention._request(OWNER, created["id"], status["policy_digest"], requested=True, key=key())
+        with pytest.raises(RevenueConflict, match="retention"):
+            revenue.decide_review(OWNER, review["id"], task_id=review["task_id"],
+                expected_digest=review["operation_digest"], decision="approve", nonce=key())
+        rejected = revenue.decide_review(OWNER, review["id"], task_id=review["task_id"],
+            expected_digest=review["operation_digest"], decision="reject", nonce=key())
+        assert rejected["executed"] is False
+    finally:
+        artifacts.close()
+
+
+@pytest.mark.parametrize("surface", ["jarvis", "web"])
+@pytest.mark.parametrize("stopped_by", ["expiry", "cleanup_intent"])
+def test_artifact_http_reads_stop_before_physical_cleanup(business, monkeypatch, surface, stopped_by):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from openjarvis.revenue.retention import RevenueRetention
+    from openjarvis.server import supervisor_routes, thozha_web_supervisor
+    from openjarvis.server.thozha_web_auth import WebPrincipal
+
+    verified_fixture(business)
+    supervisor, task_id = business["store"], business["parent"]
+    device_id = OWNER.removeprefix("device:")
+    artifacts = ArtifactStore()
+    monkeypatch.setattr(supervisor_routes, "get_supervisor_store", lambda: supervisor)
+    monkeypatch.setattr(supervisor_routes, "_device_actor", lambda _request: device_id)
+    monkeypatch.setattr(supervisor_routes, "_artifact_store", lambda: artifacts)
+    monkeypatch.setattr(thozha_web_supervisor, "_artifact_store", lambda: artifacts)
+    # Explicit test authentication dependency; real stores, guards and bytes.
+    principal = WebPrincipal("disposable-web-owner", "fixture-session", 2_000_000_000)
+    monkeypatch.setattr(thozha_web_supervisor, "resolve_web_device_ids", lambda *_args: frozenset({device_id}))
+    app = FastAPI()
+    app.state.supervisor_store = supervisor
+    app.state.thozha_web_auth = SimpleNamespace(config=SimpleNamespace(owner_id=principal.user_id))
+    app.include_router(supervisor_routes.router)
+    app.include_router(thozha_web_supervisor.create_web_supervisor_router(lambda: principal))
+    try:
+        artifact = artifacts.list_for_task(task_id, device_id)[0]
+        listing = f"/v1/{surface}/tasks/{task_id}/artifacts"
+        download = listing + f"/{artifact.artifact_id}/download"
+        with TestClient(app) as client:
+            assert client.get(listing).status_code == 200
+            assert client.get(download).status_code == 200
+            retention = RevenueRetention(supervisor, artifacts)
+            if stopped_by == "expiry":
+                expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+                with supervisor._tx() as db:
+                    db.execute("UPDATE revenue_job_retention SET source_expires_at=? WHERE job_id=?", (expired, business["job"]["id"]))
+            else:
+                status = retention.status(OWNER, business["job"]["id"])
+                retention._request(OWNER, business["job"]["id"], status["policy_digest"], requested=True, key=key())
+            # The generic store's TTL has not expired and no cleanup has run.
+            assert artifacts.download(task_id, device_id, artifact.artifact_id)[1]
+            assert client.get(listing).status_code == 409
+            denied = client.get(download)
+            assert denied.status_code == 409
+            assert denied.headers.get("content-type") != "application/zip"
+    finally:
+        artifacts.close()
 
 
 @pytest.mark.parametrize("field,value", [

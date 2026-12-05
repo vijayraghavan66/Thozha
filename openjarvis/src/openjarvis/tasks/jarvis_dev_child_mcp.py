@@ -144,7 +144,11 @@ def call_tool(name, arguments):
             )
         workspace = broker.workspace(task_id)
         if name == "get_execution_context":
-            return _text(workspace.execution_context())
+            context = workspace.execution_context()
+            research = broker.research_context(task_id)
+            if research is not None:
+                context["revenue_research"] = research
+            return _text(context)
         if name == "read_project_file":
             return _text(
                 {

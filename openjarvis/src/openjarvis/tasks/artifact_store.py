@@ -486,6 +486,87 @@ class ArtifactStore:
                     removed += self._expire_task(task_id)
             return removed
 
+    def retention_inventory(self, task_id: str, device_id: str) -> list[StoredArtifact]:
+        """Return exact indexed receipts, including expired ones, without deleting.
+
+        A Revenue retention journal records these hashes before requesting
+        removal. This never walks the artifact directory or returns archive data.
+        """
+        self._validate_identity(task_id, device_id)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? "
+                "ORDER BY artifact_id LIMIT ?",
+                (task_id, device_id, MAX_ARTIFACTS_PER_TASK + 1),
+            ).fetchall()
+            if len(rows) > MAX_ARTIFACTS_PER_TASK:
+                raise ArtifactIntegrityError(
+                    "artifact retention inventory exceeds its bound"
+                )
+            return [self._row_to_artifact(row) for row in rows]
+
+    def delete_for_task(
+        self, task_id: str, device_id: str, *, expected_artifacts: dict[str, str]
+    ) -> dict[str, list[str]]:
+        """Delete only exact task/device archives already recorded by the caller.
+
+        The caller must first fence the task and durably retain these audit
+        hashes. Changed, unsafe or newly published archives remain pending. A
+        retry after deletion is safe; this is logical deletion, not disk erasure.
+        """
+        self._validate_identity(task_id, device_id)
+        if (
+            not isinstance(expected_artifacts, dict)
+            or len(expected_artifacts) > MAX_ARTIFACTS_PER_TASK
+            or any(
+                not isinstance(key, str)
+                or not _SHA256.fullmatch(key)
+                or not isinstance(value, str)
+                or not _SHA256.fullmatch(value)
+                for key, value in expected_artifacts.items()
+            )
+        ):
+            raise ArtifactStoreError("artifact retention receipt is invalid")
+        result: dict[str, list[str]] = {"removed": [], "pending": []}
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute(
+                    "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? "
+                    "ORDER BY artifact_id LIMIT ?",
+                    (task_id, device_id, MAX_ARTIFACTS_PER_TASK + 1),
+                ).fetchall()
+                if len(rows) > MAX_ARTIFACTS_PER_TASK:
+                    raise ArtifactIntegrityError(
+                        "artifact retention inventory exceeds its bound"
+                    )
+                artifacts = [self._row_to_artifact(row) for row in rows]
+                if any(
+                    expected_artifacts.get(item.artifact_id) != item.archive_sha256
+                    for item in artifacts
+                ):
+                    raise ArtifactIntegrityError("artifact retention inventory changed")
+                for artifact in artifacts:
+                    try:
+                        delete_private_file(
+                            self.root / task_id / artifact.file_name,
+                            expected_sha256=artifact.archive_sha256,
+                            max_bytes=MAX_BUNDLE_BYTES,
+                        )
+                    except OSError:
+                        result["pending"].append(artifact.artifact_id)
+                        continue
+                    self._db.execute(
+                        "DELETE FROM task_artifacts WHERE artifact_id=? AND task_id=? AND device_id=?",
+                        (artifact.artifact_id, task_id, device_id),
+                    )
+                    result["removed"].append(artifact.artifact_id)
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return result
+
     @staticmethod
     def _validate_identity(task_id: str, device_id: str) -> None:
         if not _TASK_ID.fullmatch(task_id) or not _DEVICE_ID.fullmatch(device_id):

@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import type { WorkspaceApi } from '../api/client';
 import type {
   RevenueCustomer,
+  RevenueAttachment,
   RevenueDashboard,
   RevenueEntityKind,
   RevenueJob,
@@ -18,6 +19,8 @@ import { Notice } from '../components/ui';
 import { Check, Field, FormActions, ModeField, TextField, TextList } from './RevenueFields';
 import { dateInput, humanState, lines, localDeadline, minorAmount, money } from './format';
 import { useRevenueWrite } from './useRevenueWrite';
+import { ProposalAttachmentEditor } from './ProposalAttachments';
+import { useProposalAttachments } from './useProposalAttachments';
 
 type Props = { api: WorkspaceApi; device: string; connected: boolean; done: () => void };
 const value = (data: FormData, name: string) => String(data.get(name) ?? '').trim();
@@ -232,7 +235,10 @@ export function OpportunityForm({
   );
 }
 
-function proposalPayload(data: FormData): RevenueProposalPayload {
+function proposalPayload(
+  data: FormData,
+  attachments: RevenueAttachment[] = []
+): RevenueProposalPayload {
   return {
     recipient: value(data, 'recipient'),
     job_reference: value(data, 'job_reference'),
@@ -254,12 +260,28 @@ function proposalPayload(data: FormData): RevenueProposalPayload {
     exclusions: lines(value(data, 'exclusions')),
     acceptance_criteria: lines(value(data, 'acceptance')),
     expected_test_count: count(data, 'tests', 1),
-    attachments: [],
+    attachments,
     outgoing_message: rawValue(data, 'outgoing_message'),
   };
 }
 
-export function ProposalForm({
+type ProposalFormProps = Props & {
+  opportunity: RevenueOpportunity;
+  customer?: RevenueCustomer;
+  current?: RevenueProposal;
+};
+
+export function ProposalForm(props: ProposalFormProps) {
+  const { device, opportunity, current } = props;
+  return (
+    <ProposalFormContent
+      key={`${device}:${opportunity.customer_id}:${opportunity.record_mode}:${opportunity.id}:${current?.id ?? 'new'}:${current?.revision ?? 0}:${current?.payload_digest ?? ''}`}
+      {...props}
+    />
+  );
+}
+
+function ProposalFormContent({
   api,
   device,
   connected,
@@ -267,14 +289,20 @@ export function ProposalForm({
   opportunity,
   customer,
   current,
-}: Props & {
-  opportunity: RevenueOpportunity;
-  customer?: RevenueCustomer;
-  current?: RevenueProposal;
-}) {
+}: ProposalFormProps) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState(current?.outgoing_message ?? '');
   const form = useRef<HTMLFormElement>(null);
+  const attachments = useProposalAttachments(
+    {
+      api,
+      device,
+      connected,
+      customerId: opportunity.customer_id,
+      mode: opportunity.record_mode,
+    },
+    current?.attachments ?? []
+  );
   const save = useRevenueWrite(
     (body: Parameters<WorkspaceApi['createRevenueProposal']>[0]) =>
       current
@@ -291,7 +319,7 @@ export function ProposalForm({
   function compose() {
     if (!form.current) return;
     try {
-      const payload = proposalPayload(new FormData(form.current));
+      const payload = proposalPayload(new FormData(form.current), attachments.checkedSelection());
       setMessage(
         [
           `Hello ${payload.recipient},`,
@@ -305,6 +333,9 @@ export function ProposalForm({
             : '',
           payload.assumptions.length ? `Assumptions:\n${payload.assumptions.join('\n')}` : '',
           payload.exclusions.length ? `Exclusions:\n${payload.exclusions.join('\n')}` : '',
+          payload.attachments.length
+            ? `Attachments:\n${payload.attachments.map(item => `${item.filename} · SHA-256 ${item.sha256}`).join('\n')}`
+            : '',
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -321,10 +352,20 @@ export function ProposalForm({
         const data = formData(event);
         setError('');
         try {
+          if (!connected) throw new Error('Connect the current paired device before saving.');
+          if (
+            current &&
+            (current.customer_id !== opportunity.customer_id ||
+              current.record_mode !== opportunity.record_mode ||
+              current.opportunity_id !== opportunity.id)
+          )
+            throw new Error(
+              'The proposal no longer matches this customer and opportunity. Reopen its current record.'
+            );
           save.submit({
             requester_device_id: device,
             opportunity_id: opportunity.id,
-            ...proposalPayload(data),
+            ...proposalPayload(data, attachments.checkedSelection()),
           });
         } catch (failure) {
           setError((failure as Error).message);
@@ -432,11 +473,8 @@ export function ProposalForm({
             value={current?.exclusions.join('\n')}
           />
         </div>
-        <p className={muted}>
-          Proposal attachments require a verified artifact import, which is unavailable in this
-          service version. Verified delivery attachments are added by the execution pipeline.
-        </p>
-        <button type="button" className={outline} onClick={compose}>
+        <ProposalAttachmentEditor state={attachments} disabled={save.isPending || save.uncertain} />
+        <button type="button" className={outline} disabled={attachments.busy} onClick={compose}>
           Compose message from these terms
         </button>
         <label className="block text-xs">
@@ -456,7 +494,7 @@ export function ProposalForm({
         {...save}
         pending={save.isPending}
         localError={error}
-        connected={connected}
+        connected={connected && !attachments.busy}
         label={current ? 'Save new revision' : 'Save proposal draft'}
       />
     </form>

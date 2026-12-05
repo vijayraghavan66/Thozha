@@ -1,0 +1,112 @@
+/** Synthetic UI contract records only. Never imported by production components. */
+import type {
+  RevenueJob,
+  RevenueJobRetention,
+  RevenueResearchStatus,
+  RevenueRetentionPolicy,
+} from '../api/revenue';
+import {
+  created,
+  customerId,
+  deadline,
+  proposalId,
+  taskId,
+  testProposal,
+} from './revenue.test-fixtures';
+
+export const jobId = '9'.repeat(32);
+export const testRetentionPolicy: RevenueRetentionPolicy = {
+  version: 1,
+  customer_id: customerId,
+  record_mode: 'test',
+  revision: 0,
+  source_retention_days: 7,
+  artifact_retention_days: 7,
+  source_retention_scope: 'registered_execution_file_copies',
+  retained_records: [
+    'commercial_review_text',
+    'bounded_task_results_and_audit_text',
+    'source_hashes_and_filenames',
+  ],
+  provider_retention: 'outside_local_cleanup',
+  policy_digest: 'b'.repeat(64),
+};
+export const testJob: RevenueJob = {
+  id: jobId,
+  record_mode: 'test',
+  created_at: created,
+  updated_at: created,
+  proposal_id: proposalId,
+  customer_id: customerId,
+  title: 'Synthetic accepted UI job',
+  amount_minor: 200000,
+  currency: 'INR',
+  deadline_at: deadline,
+  status: 'accepted',
+  task_id: null,
+  task_idempotency_key: null,
+  input_revision: null,
+  candidate_digest: null,
+  attempts: 0,
+  max_attempts: 3,
+  blockers: [],
+  acceptance_evidence: {
+    reference: 'Synthetic acceptance only',
+    sha256: 'c'.repeat(64),
+    owner_verified: true,
+    accepted_payload_digest: testProposal.payload_digest,
+  },
+};
+export const testJobRetention: RevenueJobRetention = {
+  state: 'active',
+  job_id: jobId,
+  customer_id: customerId,
+  record_mode: 'test',
+  policy: testRetentionPolicy,
+  policy_digest: testRetentionPolicy.policy_digest,
+  source_started_at: null,
+  source_expires_at: null,
+  expired: false,
+  execution_allowed: true,
+  cleanup_complete: false,
+  blockers: [],
+  receipts: {},
+  scope: 'registered_execution_source_copies_and_task_archives',
+  preserved: ['customer_originals', 'commercial_records_and_hashes', 'shared_codex_home'],
+  independent_retention: ['proposal_attachments'],
+  erasure_claim: 'logical_removal_only_no_provider_backup_or_storage_media_guarantee',
+};
+export const noResearch: RevenueResearchStatus = {
+  requested: false,
+  required_before_execution: false,
+};
+export const testResearch: Extract<RevenueResearchStatus, { requested: true }> = {
+  requested: true,
+  required_before_execution: true,
+  id: '7'.repeat(32),
+  job_id: jobId,
+  task_id: taskId,
+  state: 'RUNNING',
+  record_mode: 'test',
+  proposal_digest: testProposal.payload_digest,
+  question: 'Which public functions validate the response shape?',
+  repositories: ['https://github.com/example/reference'],
+  expires_at: deadline,
+  reads: 2,
+  max_reads: 30,
+  max_reads_per_task: 12,
+  packet_digest: null,
+  sealed_at: null,
+  customer_source_shared: false,
+  project_tests_executed: false,
+  task_state: 'RUNNING',
+  children: [
+    {
+      task_id: '8'.repeat(32),
+      parent_task_id: taskId,
+      task_state: 'RUNNING',
+      agent_identity: 'research_child',
+      progress_summary: 'Synthetic source-read progress',
+    },
+  ],
+};

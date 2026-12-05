@@ -423,11 +423,14 @@ class LinkTaskExecutionRunner:
                 raise ValueError("persisted Link task scope is invalid")
             def claim_ready_task():
                 from openjarvis.revenue.execution import revenue_task_ready
+                from openjarvis.revenue.research import revenue_research_task_ready
 
                 # Business staging crosses the task and workspace publication
                 # boundaries. A reserved parent must never fall back to an
                 # ordinary development turn after an interrupted publication.
                 with self.store._lock:
+                    if not revenue_research_task_ready(self.store, task_id, pause_unready=True):
+                        return {"replay": True, "status": "NEEDS_REVIEW"}
                     if not revenue_task_ready(self.store, task_id, pause_unready=True):
                         return {"replay": True, "status": "NEEDS_REVIEW"}
                     return self.store.start_link_task(
@@ -534,6 +537,8 @@ class LinkTaskExecutionRunner:
         trace = hashlib.sha256(f"{task_id}:synthesis".encode("utf-8")).hexdigest()[:12]
         synthesis = None
         try:
+            from openjarvis.revenue.research import RevenueResearch
+            await asyncio.to_thread(RevenueResearch(self.store).validate_task, task_id)
             synthesis = await asyncio.to_thread(
                 self.store.claim_link_task_synthesis, task_id
             )

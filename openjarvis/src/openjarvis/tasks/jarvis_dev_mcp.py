@@ -240,6 +240,10 @@ def _bound_task() -> tuple[str, str, str]:
         or not str(metadata.get("owner_actor", "")).startswith("device:")
     ):
         raise PermissionError("development task scope or paired-device owner is invalid")
+    # A business stop or missing sealed research dependency also fences read
+    # context/staging, before any project worker request is made.
+    from openjarvis.revenue.execution import _active_attempt
+    _active_attempt(_store(), task_id)
     return task_id, "jarvis_link", "development"
 
 
@@ -391,7 +395,11 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "get_execution_context":
         if args or not hasattr(workspace, "execution_context"):
             return _text("The isolated VM execution context is unavailable.", True)
+        from openjarvis.revenue.research import execution_context_for_task
+        research = execution_context_for_task(_store(), os.environ["JARVIS_SUPERVISOR_TASK_ID"])
         context = workspace.execution_context()
+        if research is not None:
+            context["revenue_research"] = research
         evidence = {
             "os": context["os"], "architecture": context["architecture"],
             "cwd": context["cwd"], "uid": context["uid"], "username": context["username"],

@@ -1971,8 +1971,14 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
         return text_result("The task is no longer running.", True)
     started = time.monotonic()
     try:
+        from openjarvis.revenue.research import RevenueResearch
+        business_research = RevenueResearch(store)
+        research_binding = business_research.validate_task(task_id)
+        if research_binding is not None and name != "background_research_read_repository":
+            return text_result("Business research may share only its sealed structured context packet.", True)
         if name == "background_research_read_repository":
             url = args["url"]
+            business_research.before_read(task_id, url)
             source_kind = "file" if "path" in args else "readme"
             store.record_event(task_id, "research.repository_started", {
                 "url": url,
@@ -1980,6 +1986,7 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
                 **({"source_path": args["path"]} if "path" in args else {}),
             })
             result = read_public_repository(url, path=args["path"]) if "path" in args else read_public_repository(url)
+            business_research.validate_task(task_id)
             current = store.get_task(task_id)
             if current is None or current["state"] != "RUNNING":
                 return text_result("The task ended during research.", True)

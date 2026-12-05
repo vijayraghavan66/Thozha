@@ -85,6 +85,8 @@ def _task_context():
         or capabilities != LINK_SCOPE_CAPABILITIES[scope]
     ):
         raise PermissionError("MCP Supervisor scope does not match the persisted task")
+    from openjarvis.revenue.research import RevenueResearch
+    RevenueResearch(store).validate_task(task_id)
     return store, task_id, source, scope, capabilities
 
 
@@ -132,11 +134,13 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
                 value = delegate_computer_work(store, context, **arguments)
                 return _text(json.dumps(value, ensure_ascii=False))
             if name == "agent_spawn":
+                from openjarvis.revenue.research import RevenueResearch
+                bound_query = RevenueResearch(store).child_query(task_id, arguments["agent_type"])
                 result = enqueue_supervisor_child(
                     store,
                     context,
                     agent_type=arguments["agent_type"],
-                    query=arguments["query"],
+                    query=bound_query if bound_query is not None else arguments["query"],
                 )
             else:
                 if scope == "assistant":

@@ -121,6 +121,15 @@ class RevenueStore:
                   id TEXT PRIMARY KEY, owner_actor TEXT NOT NULL, entry_id TEXT NOT NULL,
                   prior_digest TEXT NOT NULL, prior_json TEXT NOT NULL, confirmation_json TEXT NOT NULL,
                   confirmed_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS revenue_attachments(
+                  artifact_id TEXT PRIMARY KEY, owner_actor TEXT NOT NULL,
+                  customer_id TEXT NOT NULL REFERENCES revenue_entities(id), record_mode TEXT NOT NULL,
+                  filename TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+                  status TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+                  request_key TEXT NOT NULL, request_digest TEXT NOT NULL,
+                  UNIQUE(owner_actor,request_key));
+                CREATE INDEX IF NOT EXISTS revenue_attachments_owner
+                  ON revenue_attachments(owner_actor,customer_id,status);
                 """)
                 supervisor._revenue_schema_ready = True
 
@@ -181,6 +190,11 @@ class RevenueStore:
             raise RevenueError("A 16–128 character URL-safe idempotency key is required")
         request_digest = digest(body)
         with self.supervisor._tx() as db:
+            attachment_request = db.execute(
+                "SELECT request_digest FROM revenue_attachments WHERE owner_actor=? AND request_key=?", (owner, key)
+            ).fetchone()
+            if attachment_request and (operation != "attachment.import" or attachment_request[0] != request_digest):
+                raise RevenueConflict("The idempotency key is already bound to a different attachment import")
             prior = db.execute("SELECT * FROM revenue_requests WHERE owner_actor=? AND request_key=?", (owner, key)).fetchone()
             if prior is not None:
                 if prior["operation"] != operation or prior["request_digest"] != request_digest:
@@ -229,10 +243,12 @@ class RevenueStore:
             raise RevenueConflict("Quote exceeds the recorded customer deadline")
         if value["expense_budget_minor"] > opportunity["expense_budget_minor"]:
             raise RevenueConflict("Quote exceeds the reviewed opportunity expense budget")
-        # Only already registered owner artifacts may appear in an approved
-        # outgoing proposal. Hash-only attachments remain an explicit later gate.
-        if value["attachments"]:
-            raise RevenueError("Proposal attachments require a reviewed artifact import; omit attachments in v1")
+        from openjarvis.revenue.attachments import ProposalAttachments
+        ProposalAttachments(self).validate(db, owner, opportunity["customer_id"],
+                                           opportunity["record_mode"], value["attachments"])
+        from openjarvis.revenue.retention import RevenueRetention
+        value["source_retention_policy"] = RevenueRetention(self.supervisor).proposal_snapshot(
+            db, owner, opportunity["customer_id"], opportunity["record_mode"])
         value.update(opportunity_id=opportunity_id, customer_id=opportunity["customer_id"],
                      customer_name=opportunity["customer_name"], record_mode=opportunity["record_mode"])
         return value
@@ -287,6 +303,10 @@ class RevenueStore:
             raise RevenueConflict("The delivery is no longer bound to an active verified job")
         if not historical and (not isinstance(value.get("artifact_expires_at"), str) or value["artifact_expires_at"] <= utc_now()):
             raise RevenueConflict("The exact delivery artifact has expired; a new verified archive is required")
+        if not historical:
+            from openjarvis.revenue.retention import RevenueRetention
+            if not RevenueRetention(self.supervisor).status(owner, value["job_id"])["execution_allowed"]:
+                raise RevenueConflict("Source retention or cleanup no longer permits this delivery review")
 
     def revise_proposal(self, owner, key, entity_id, expected_revision, expected_payload_digest, proposal):
         def apply(db):
@@ -334,6 +354,10 @@ class RevenueStore:
                 _future(review["deadline_at"])
             now = datetime.now(timezone.utc)
             expiry = (now + timedelta(minutes=30)).isoformat()
+            if kind == "proposal":
+                attachment_expiry = self._proposal_attachments(db, owner, row)
+                if attachment_expiry:
+                    expiry = min(expiry, attachment_expiry)
             if kind == "delivery":
                 expiry = min(expiry, review["artifact_expires_at"])
             task_id, approval_id = uuid.uuid4().hex, uuid.uuid4().hex
@@ -405,7 +429,9 @@ class RevenueStore:
             if not binding:
                 raise RevenueNotFound("Approval not found")
             row = self._row(self._db, owner, binding["kind"], binding["entity_id"])
-            self._delivery_active(self._db, owner, row)
+            self._delivery_active(self._db, owner, row, historical=decision == "reject")
+            if decision == "approve":
+                self._proposal_attachments(self._db, owner, row)
             approval = self.supervisor.approval(approval_id)
             value = json.loads(row["payload_json"])
             if (binding["task_id"] != task_id or not approval or approval["task_id"] != task_id
@@ -488,6 +514,7 @@ class RevenueStore:
 
     def _current_authorization(self, db, owner, row):
         self._delivery_active(db, owner, row)
+        self._proposal_attachments(db, owner, row)
         value = json.loads(row["payload_json"])
         approval_id = value.get("approval_id")
         binding = db.execute("SELECT r.*,a.status,a.decided_by,a.args_digest FROM revenue_reviews r "
@@ -500,8 +527,18 @@ class RevenueStore:
             raise RevenueConflict("A current exact owner approval is required")
         return binding
 
+    def _proposal_attachments(self, db, owner, row):
+        if row["kind"] != "proposal":
+            return None
+        from openjarvis.revenue.attachments import ProposalAttachments
+        value = json.loads(row["payload_json"])
+        return ProposalAttachments(self).validate(db, owner, value["customer_id"],
+                                                  row["record_mode"], value["attachments"])
+
     def create_job(self, owner, key, proposal_id, evidence):
         value = AcceptanceEvidence.model_validate(evidence).model_dump()
+        from openjarvis.revenue.research import RevenueResearch
+        RevenueResearch(self.supervisor)
         def apply(db):
             row = self._row(db, owner, "proposal", proposal_id)
             proposal = self._wire(row)
@@ -533,6 +570,9 @@ class RevenueStore:
                 "blockers": [], "acceptance_evidence": value,
             }
             created = self._insert(db, owner, "job", row["record_mode"], job, status="accepted")
+            from openjarvis.revenue.retention import RevenueRetention
+            RevenueRetention(self.supervisor).freeze_job_policy(db, owner, created["id"], proposal["customer_id"],
+                row["record_mode"], proposal.get("source_retention_policy"))
             agreed = {"job_id": created["id"], "kind": "agreed_value", "amount_minor": proposal["amount_minor"],
                       "currency": proposal["currency"], "status": "confirmed", "occurred_at": utc_now(),
                       "evidence_reference": value["reference"], "evidence_sha256": value["sha256"],
@@ -718,6 +758,8 @@ class RevenueStore:
         row = self._row(db, owner, "job", job_id)
         if row["status"] == "delivered":
             raise RevenueConflict("A submitted delivery cannot be undone by cancelling its task")
+        from openjarvis.revenue.research import RevenueResearch
+        RevenueResearch.revoke_in_transaction(db, owner, job_id)
         deliveries = db.execute("SELECT * FROM revenue_entities WHERE owner_actor=? AND kind='delivery' "
                                 "AND json_extract(payload_json,'$.job_id')=?", (owner, job_id)).fetchall()
         if any(delivery["status"] == "submission_unknown" for delivery in deliveries):

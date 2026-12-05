@@ -86,6 +86,13 @@ def _active_attempt(supervisor, parent_id):
             expired = True
         if expired:
             raise CapabilityError("REVENUE_DEADLINE_EXPIRED", "the accepted business execution deadline has passed")
+        from openjarvis.revenue.research import RevenueResearch
+        from openjarvis.revenue.retention import RevenueRetention
+        try:
+            RevenueResearch(supervisor).validate_execution(attempt["owner_actor"], attempt["job_id"], parent_id)
+            RevenueRetention(supervisor).assert_execution(attempt["owner_actor"], attempt["job_id"], attempt["id"], parent_id)
+        except RevenueError as exc:
+            raise CapabilityError("REVENUE_DEPENDENCY_INACTIVE", "business research or source retention no longer permits this execution") from exc
         return attempt
 
 
@@ -142,6 +149,30 @@ def validate_revenue_capability(supervisor, parent_id, owner, spec):
     tests = json.loads(attempt["test_manifest_json"])
     if not tests:
         raise CapabilityError("REVENUE_ACCEPTANCE_MISSING", "immutable customer acceptance tests are required")
+
+
+def require_revenue_artifact_access(supervisor, task_id, owner):
+    """Fence Revenue archive reads immediately, independent of cleanup cadence.
+
+    Ordinary development archives keep their existing policy. A reserved or
+    published Revenue task must retain its exact current business binding and an
+    active source lifetime; a store's longer generic archive TTL is insufficient.
+    """
+    from openjarvis.revenue.retention import RevenueRetention
+
+    with supervisor._lock:
+        attempt = _attempt(supervisor, task_id)
+        if attempt is None:
+            return
+        if attempt["owner_actor"] != owner:
+            raise CapabilityError("REVENUE_ARTIFACT_UNAVAILABLE", "business artifact owner does not match")
+        retention = RevenueRetention(supervisor).status(owner, attempt["job_id"])
+        if (
+            not retention["execution_allowed"]
+            or not retention.get("source_started_at")
+            or not retention.get("source_expires_at")
+        ):
+            raise CapabilityError("REVENUE_ARTIFACT_UNAVAILABLE", "source retention no longer permits artifact access")
 
 
 def before_revenue_write(supervisor, grant):
@@ -295,8 +326,12 @@ class RevenueExecution:
         from openjarvis.security.private_files import check_private_directory, ensure_private_directory, write_private_bytes
         from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
         from openjarvis.tasks.workspace_snapshot import snapshot_files, snapshot_manifest
+        from openjarvis.revenue.research import RevenueResearch
+        from openjarvis.revenue.retention import RevenueRetention
 
         request = {"job_id": job_id, "workspace_preset_id": preset_id, "expected_proposal_digest": proposal_digest}
+        research = RevenueResearch(self.supervisor)
+        retention = RevenueRetention(self.supervisor, self.artifacts)
         with self.supervisor._lock:
             prior = self.supervisor._db.execute("SELECT operation,request_digest FROM revenue_requests WHERE owner_actor=? AND request_key=?", (owner, key)).fetchone()
             if prior:
@@ -311,6 +346,9 @@ class RevenueExecution:
             model = getattr(self.app.state, "model", "") or getattr(getattr(self.app.state, "agent", None), "_model", "")
             if _engine_key_for_model(self.app.state.engine, model) != "codex_sdk":
                 raise RevenueConflict("Revenue execution requires the existing authenticated Codex child runtime")
+            if not retention.status(owner, job_id)["execution_allowed"]:
+                raise RevenueConflict("The accepted source retention policy must permit a new execution attempt")
+            packet = research.packet_for_execution(owner, job_id)
             preset = presets_for_owner(owner).get(preset_id)
             if not preset or preset["customer_id"] != job["customer_id"] or preset["record_mode"] != job["record_mode"]:
                 raise RevenueNotFound("Customer workspace preset not found")
@@ -329,11 +367,6 @@ class RevenueExecution:
             attempt_id = uuid.uuid4().hex
             task_key = f"revenue-{job_id}-{job['attempts'] + 1}"
             task_root = get_config_dir() / "revenue_workspaces" / job_id / attempt_id
-            ensure_private_directory(task_root, parents=True)
-            for name, data in files.items():
-                destination = task_root.joinpath(*name.split("/"))
-                ensure_private_directory(destination.parent, parents=True)
-                write_private_bytes(destination, data)
             def reserve(db):
                 row = self.store._row(db, owner, "job", job_id)
                 current = json.loads(row["payload_json"])
@@ -347,6 +380,12 @@ class RevenueExecution:
             self.store._mutate(owner, key, "job.start:" + job_id, request, reserve)
             task_id = None
             try:
+                ensure_private_directory(task_root, parents=True)
+                retention.register_attempt(owner, job_id, attempt_id)
+                for name, data in files.items():
+                    destination = task_root.joinpath(*name.split("/"))
+                    ensure_private_directory(destination.parent, parents=True)
+                    write_private_bytes(destination, data)
                 proposal = self.store.get(owner, "proposal", job["proposal_id"])
                 objective = (
                     f"Revenue Mode {'SIMULATED TEST' if job['record_mode'] == 'test' else 'accepted customer'} job {job_id}.\n"
@@ -372,8 +411,11 @@ class RevenueExecution:
                     row = self.store._row(db, owner, "job", job_id)
                     payload = json.loads(row["payload_json"])
                     payload["task_id"] = task_id
+                    payload["research_packet_digest"] = packet["packet_digest"] if packet else None
                     result = self.store._update(db, row, payload=payload, status="running")
+                    research.bind_execution(db, owner, job_id, task_id, packet["packet_digest"] if packet else None)
                     self.store._event(db, owner, "job", job_id, row["record_mode"], "execution_queued", "Bound customer execution queued.")
+                retention.register_attempt(owner, job_id, attempt_id, task_id=task_id)
             except Exception:
                 if task_id:
                     self.supervisor.cancel_link_task(task_id, actor=owner)
@@ -384,10 +426,14 @@ class RevenueExecution:
 
     def verified_evidence(self, owner, job_id):
         from openjarvis.tasks.development_children import DevelopmentChildren, _decode
+        from openjarvis.revenue.retention import RevenueRetention
 
         job = self.store.get(owner, "job", job_id)
         if job["status"] not in {"running", "verified", "delivery_prepared"}:
             raise RevenueConflict("No completed active job is available for verified delivery")
+        retention = RevenueRetention(self.supervisor, self.artifacts).status(owner, job_id)
+        if not retention["execution_allowed"] or not isinstance(retention.get("source_expires_at"), str):
+            raise RevenueConflict("Source retention no longer permits verified delivery")
         task_id = job.get("task_id")
         attempt = _attempt(self.supervisor, task_id)
         task = self.supervisor.get_task(task_id) if task_id else None
@@ -449,7 +495,7 @@ class RevenueExecution:
                                      expected_test_count=job["expected_test_count"], baseline=baseline),
                 "attachments": [{"filename": artifact.file_name, "sha256": artifact.archive_sha256,
                                  "artifact_id": artifact.artifact_id}],
-                "artifact_expires_at": artifact.expires_at}
+                "artifact_expires_at": min(artifact.expires_at, retention["source_expires_at"])}
 
     def reconcile(self, owner, *, limit=100):
         self.store.reconcile_reviews(owner)
