@@ -68,6 +68,16 @@ recovered repository; this small continuation was not restored into an empty
 repository. Its snapshot precedes the latest v3 model attempt, whose separate
 receipts are retained below. Publication and a remote draft PR remain unproved.
 
+A later recovery audit confirmed that the old continuation bundles and full
+source snapshot do not separately preserve the baseline Git object set. An
+exact 97,476,889-byte baseline object pack has now been prepared and restored
+into a fresh bare repository without external alternates, copied configuration,
+hooks, authentication or a checkout. All 3,157 baseline objects were present and
+`git fsck --strict` passed. The original 41-byte shallow boundary is retained;
+history before that baseline is unavailable and is not invented. This is
+verified preparation for a self-contained recovery archive. Final cumulative
+import, archive creation and durable saving are separate packaging gates.
+
 ## Actual runtime observations
 
 | Gate | Actual observation | Qualification |
@@ -199,6 +209,18 @@ latency. The temporary copy was removed, and the managed unit was inactive/dead
 with MainPID 0 both before and after the observation. The reader's 45 focused
 offline tests and independent review establish its boundary behavior, not model
 acceptance.
+
+A second, separately bound read refined classification of the same 49 rows:
+16 connection-failure events explicitly carried native stage `Unknown`, nine
+were sampling-retry warnings, one recorded native HTTP fallback activation and
+23 remained otherwise unclassified. Four sampling warnings followed the
+fallback log. The nine retry error values remain unclassified; this reader
+does not distinguish an unmatched field frame from an unknown error prefix.
+No HTTP status or errno cause was identified. The source snapshot remained
+stable, private-copy cleanup passed, and the unit stayed inactive before and
+after. Its 82.668 ms query time and 65 passing focused offline tests describe
+this diagnostic only. The fallback event establishes neither successful HTTPS
+transport nor a completed model request. No new model request was issued.
 
 **The underlying controller failure remains unresolved in this snapshot.** The
 probe's own `RuntimeError` is its failed-completion assertion. The pinned native

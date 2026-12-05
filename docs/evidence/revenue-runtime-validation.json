@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T18:15:02.712615+00:00",
+  "snapshot_at_utc": "2026-12-05T18:22:33.827101+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -881,6 +881,71 @@
         "controller_v3_native_entry",
         "controller_v3_native_review"
       ]
+    },
+    "controller_native_classifier_refinement_v3": {
+      "classification": "actual_read_only_existing_failed_attempt_classification_refinement",
+      "status": "native_log_observed",
+      "request_id": "ee0a305fda674dbfac15b0e5398c47fd",
+      "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "selected_rows": 49,
+      "classified_rows": 26,
+      "unknown_rows": 23,
+      "category_counts": {
+        "websocket_connect_failed": 16,
+        "websocket_connect_stage_unknown": 16,
+        "retry_error_unclassified": 9,
+        "sampling_retry": 9,
+        "http_fallback_activated": 1
+      },
+      "sampling_warnings_after_fallback": 4,
+      "retry_error_qualification": "retry_error_unclassified covers both unmatched/ambiguous field framing and an unknown error prefix; these records do not distinguish those reasons.",
+      "http_fallback_qualification": "Native fallback activation was logged after the last selected WebSocket failure; this does not establish successful HTTPS transport or inference.",
+      "underlying_failure_cause_established": false,
+      "http_status_codes_identified": [],
+      "errno_codes_identified": [],
+      "row_limit_exceeded": false,
+      "oversized_field_rows": 0,
+      "malformed_field_rows": 0,
+      "snapshot_stable": true,
+      "temporary_cleanup_confirmed": true,
+      "unit_before": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "unit_after": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "query_elapsed_ms": 82.668,
+      "query_time_is_model_latency": false,
+      "model_request_performed": false,
+      "provider_request_performed": false,
+      "restart_performed": false,
+      "prior_native_receipt_sha256": "6f739dcf36ac255d51c27d6314b42381e86063596a8e448e6bb9aaa74789d132",
+      "base_reader_sha256": "3165c1186942c83b48815b1162a9912b6aaed024875f76ede181b0ae142d6f40",
+      "classification_source_commit": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+      "original_reader_and_receipt_preserved": true,
+      "snapshot_query_schema_cleanup_resource_boundaries_unchanged": true,
+      "correlation": "Finite literal matches in native WARN/ERROR rows within the recorded time window only; no exact native thread/response binding or independent clock alignment. Missing, unknown or partial records cannot establish a cause. No raw message, field, URL, header, prompt, token or close reason is exported. Observer-owned transport and metadata-command children may be reaped on their own timeouts; no managed runtime process is signaled.",
+      "offline_validation": {
+        "passed": 65,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "genuine_model_acceptance": false
+      },
+      "independent_source_and_actual_receipt_review_completed": true,
+      "artifacts": [
+        "controller_v3_native_classifier",
+        "controller_v3_classifier_bridge",
+        "controller_v3_classifier_tests",
+        "controller_v3_classifier_reader",
+        "controller_v3_classifier_entry",
+        "controller_v3_classifier_review"
+      ]
     }
   },
   "evidence_handling": {
@@ -1322,6 +1387,41 @@
       "basename": "controller_native_log_observe_v3_reviewed.json",
       "bytes": 1034,
       "sha256": "51ef1a7778cc758da6b7630174a0b57cc27241580c5cff896830ef3c94373563"
+    },
+    "controller_v3_native_classifier": {
+      "basename": "native-log-classifier-v3.result.json",
+      "bytes": 10334,
+      "sha256": "1d5abf877d767c7216885a40b0065abcfb4156eb3de35b0256833b042e025328"
+    },
+    "controller_v3_classifier_bridge": {
+      "basename": "ee0a305fda674dbfac15b0e5398c47fd.result.json",
+      "bytes": 707,
+      "sha256": "01ea59ad43a79b141da95a1953886a9429016386defd2055bc479f11f1ec2622"
+    },
+    "controller_v3_classifier_tests": {
+      "basename": "native-log-classifier-v3-tests.xml",
+      "bytes": 13365,
+      "sha256": "204e2d5d78c94c50331eb438f650f93acbc0d6be3b253423ca26482d105594b3"
+    },
+    "controller_v3_classifier_reader": {
+      "basename": "controller_native_log_classifier_v3.py",
+      "bytes": 40888,
+      "sha256": "48dbdb430835ed8784367081200eb297b58f1151692d108845d8687470a945ff"
+    },
+    "controller_v3_classifier_entry": {
+      "basename": "controller_network_check_native_log_classifier_v3_entry.py",
+      "bytes": 1176,
+      "sha256": "e4fa810ed07756d89a7772c8acd32739963cf5ad06915acb39f7522c73677139"
+    },
+    "controller_v3_classifier_review": {
+      "basename": "controller_native_log_classifier_v3_reviewed.json",
+      "bytes": 1305,
+      "sha256": "3ecc361b575ff61542f1a339a0f5fee4c7c1d2e6de0b84b2e504cbabf80b7421"
+    },
+    "baseline_recovery_validation": {
+      "basename": "baseline-recovery-validation.json",
+      "bytes": 2253,
+      "sha256": "755c664c911f3986767d64eca69a67eda159e5b25a77beb9dbe217d9ddcaf511"
     }
   },
   "history": {
@@ -1474,7 +1574,7 @@
       ]
     }
   },
-  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and a completed bounded native-log observation; no model retry or inferred successful execution.",
+  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and two completed bounded native-log classification reads; no model retry or inferred successful execution.",
   "preservation": {
     "runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
     "commits_above_baseline": 19,
@@ -1499,5 +1599,35 @@
     "last_saved_status_is_not_fresh_GitHub_check": true,
     "target_pr_base": "codex/production-integration",
     "merge_or_main_or_Mac_production_modified": false
+  },
+  "baseline_recovery_preparation": {
+    "status": "exact_baseline_preserved_and_fresh_bare_restore_verified",
+    "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+    "baseline_tree": "613f3677dce7b7eae44d3e4cfbe261d991524eea",
+    "pack_bytes": 97476889,
+    "pack_sha256": "4828d67cf75d5dc6020fe58fdf46c6c48cd42a9a0e07f7c6c2c09cad59809154",
+    "pack_object_count": 3157,
+    "shallow_bytes": 41,
+    "shallow_sha256": "e201f8539ea26e697a8766ba54793f11def911a5395d2dacdb460f5fd10d7fc4",
+    "restored_baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+    "restored_baseline_tree": "613f3677dce7b7eae44d3e4cfbe261d991524eea",
+    "restored_reachable_object_records": 3157,
+    "missing_object_count": 0,
+    "git_fsck_strict_passed": true,
+    "fresh_bare_external_alternates": false,
+    "fresh_bare_pack_independent_copy": true,
+    "original_config_hooks_auth_copied": false,
+    "source_checkout_performed": false,
+    "source_shallow_boundary_unchanged": true,
+    "history_before_shallow_baseline_available": false,
+    "history_before_baseline_qualification": "The exact original baseline commit and full tree are preserved. Its parent history remains deliberately unavailable behind the original shallow boundary; no older history was invented or fetched.",
+    "continuation_imported_in_this_step": false,
+    "final_zip_created": false,
+    "durably_saved": false,
+    "provider_or_model_calls": false,
+    "recorded_at_utc": "2026-12-05T18:20:52.668374+00:00",
+    "artifacts": [
+      "baseline_recovery_validation"
+    ]
   }
 }
