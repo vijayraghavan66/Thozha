@@ -1,7 +1,7 @@
 {
   "verification_date": "2026-12-05",
   "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
-  "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439",
+  "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
   "baseline": {
     "tests": 10163,
     "failures": 28,
@@ -13,14 +13,17 @@
     "parallel_workers": 0
   },
   "final_guarded_backend": {
-    "tests": 10519,
+    "tests": 10607,
     "failures": 17,
     "errors": 0,
-    "skipped": 113,
-    "passed": 10389,
-    "console_wall_seconds": 119.99,
+    "skipped": 117,
+    "passed": 10473,
+    "console_wall_seconds": 135.49,
+    "junit_internal_seconds": 134.916,
     "parallel_workers": 2,
-    "additional_failure_ids_vs_classified_baseline": []
+    "additional_failure_ids_vs_classified_baseline": [],
+    "exit_code": 1,
+    "guard": "scripts/cloud/offline_backend.py: inherited libseccomp denies IPv4/IPv6 for the descendant process tree"
   },
   "failure_classification": {
     "loopback_blocked_by_inherited_kernel_guard": [
@@ -45,15 +48,6 @@
       "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping"
     ]
   },
-  "separate_reviewed_loopback_checks": {
-    "tests": 9,
-    "failures": 0,
-    "errors": 0,
-    "skipped": 0,
-    "passed": 9,
-    "console_wall_seconds": 2.12,
-    "external_network": "Not permitted by the scoped Python audit policy; no external subprocess/network fixtures selected."
-  },
   "baseline_failures_resolved_or_platform_scoped": [
     "tests.channels.test_channel_contract::test_connect_no_credentials_no_crash[whatsapp_baileys]",
     "tests.engine.test_codex_sdk_web_tools::test_configured_codex_python_without_dependencies_falls_back_to_working_runtime",
@@ -68,39 +62,50 @@
     "tests.server.test_link_task_runner::test_plan_decision_closes_runner_wait_race_before_consuming_approval"
   ],
   "web": {
-    "unit_tests_passed": 70,
-    "test_files_passed": 19,
-    "duration_seconds": 5.13,
+    "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+    "unit_tests_passed": 75,
+    "test_files_passed": 20,
+    "vitest_seconds": 4.98,
+    "unit_command_seconds": 5.491,
     "eslint": "passed",
+    "eslint_command_seconds": 3.135,
     "typescript": "passed",
+    "typescript_command_seconds": 6.537,
     "production_build": "passed",
-    "build_seconds": 3.05,
-    "fresh_playwright": "blocked: official Chromium CDN returned HTTP 403"
+    "vite_build_seconds": 2.78,
+    "build_command_seconds": 10.504,
+    "fresh_playwright": "blocked: official Chromium v1255 CDN returned HTTP 403; new photo cases authored but not executed",
+    "authenticated_vision": "not_run"
   },
   "static": {
     "critical_ruff_full_source_tests_scripts": "passed",
     "git_diff_check": "passed"
   },
   "focused_nonadditive": {
-    "worker_sdk_research_broker": {
-      "passed": 268,
-      "skipped": 8
+    "worker_cancellation_profile_binding": {
+      "passed": 191,
+      "skipped": 6
     },
-    "native_mcp": {
-      "passed": 92,
-      "skipped": 2
+    "task_runner_binding": {
+      "passed": 16,
+      "deselected": 77
     },
-    "private_workspace_platform": {
-      "passed": 45,
-      "skipped": 28
+    "web_cancel": {
+      "passed": 2,
+      "deselected": 29
     },
-    "launcher_and_plan_binding": {
-      "passed": 26,
-      "skipped": 0
+    "private_files_artifact_store": {
+      "passed": 27,
+      "skipped": 32
     },
-    "goals": {
-      "passed": 28,
-      "skipped": 0
+    "artifact_api_routes": {
+      "passed": 5,
+      "deselected": 30
+    },
+    "web_images_document_extraction_sdk_input": {
+      "passed": 73,
+      "skipped": 2,
+      "seconds": 8.35
     }
   },
   "hosted_ci": "not_run: branch publication blocked by unavailable write credentials",
@@ -111,5 +116,241 @@
     "macos_native": "not_run",
     "android_device": "not_run",
     "production_cutover": "not_run"
+  },
+  "previous_cloud_checkpoint": {
+    "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439",
+    "final_guarded_backend": {
+      "tests": 10519,
+      "failures": 17,
+      "errors": 0,
+      "skipped": 113,
+      "passed": 10389,
+      "console_wall_seconds": 119.99,
+      "parallel_workers": 2,
+      "additional_failure_ids_vs_classified_baseline": []
+    },
+    "web": {
+      "unit_tests_passed": 70,
+      "test_files_passed": 19,
+      "duration_seconds": 5.13,
+      "eslint": "passed",
+      "typescript": "passed",
+      "production_build": "passed",
+      "build_seconds": 3.05,
+      "fresh_playwright": "blocked: official Chromium CDN returned HTTP 403"
+    },
+    "focused_nonadditive": {
+      "worker_sdk_research_broker": {
+        "passed": 268,
+        "skipped": 8
+      },
+      "native_mcp": {
+        "passed": 92,
+        "skipped": 2
+      },
+      "private_workspace_platform": {
+        "passed": 45,
+        "skipped": 28
+      },
+      "launcher_and_plan_binding": {
+        "passed": 26,
+        "skipped": 0
+      },
+      "goals": {
+        "passed": 28,
+        "skipped": 0
+      }
+    },
+    "separate_reviewed_loopback_checks": {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 9,
+      "console_wall_seconds": 2.12,
+      "external_network": "Not permitted by the scoped Python audit policy; no external subprocess/network fixtures selected."
+    }
+  },
+  "source_scope": "Frozen backend and Web source; Android and documentation commits are recorded separately.",
+  "preceding_followup_run": {
+    "tests": 10607,
+    "failures": 18,
+    "errors": 0,
+    "skipped": 117,
+    "passed": 10472,
+    "console_wall_seconds": 125.33,
+    "junit_internal_seconds": 125.129,
+    "additional_failure": "tests.deployment.test_packaging::test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel",
+    "cause": "Required Hatch build dependencies were absent from the uv offline cache; the separate isolated build could not resolve them under the unchanged network guard.",
+    "resolution": "Populate uv cache using scripts/cloud/build-tools-requirements.txt in a separate disposable environment, rerun the exact packaging case, then repeat the full unchanged guarded selection.",
+    "packaging_rerun": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 1,
+      "console_wall_seconds": 0.74,
+      "junit_internal_seconds": 0.743
+    },
+    "product_assertions_changed": false,
+    "network_guard_weakened": false
+  },
+  "reviewed_loopback_rerun": {
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 9,
+    "console_wall_seconds": 2.16,
+    "junit_internal_seconds": 2.165,
+    "runner": "scripts/cloud/reviewed_loopback_checks.py",
+    "selection_count": 9,
+    "denied_operation_counter": {},
+    "limits": "Fixed trusted fixtures only; Python audit restrictions are not a kernel sandbox for arbitrary code. Literal loopback TCP and anonymous socketpairs permitted; DNS, other IPs and subprocesses denied. No model/browser/remote worker runs."
+  },
+  "windows_managed_source_crosscompile": {
+    "evidence": "cloud-windows-source-compile.json",
+    "sources_passed": 2,
+    "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+    "compiler": "Microsoft.Net.Compilers.Toolset 4.12.0",
+    "language_version": "5",
+    "reference_assemblies": "Microsoft.NETFramework.ReferenceAssemblies.net40 1.0.3",
+    "native_executed": false,
+    "build_ps1_executed": false
+  },
+  "android": {
+    "standalone_jvm": {
+      "junit_suites": [
+        {
+          "name": "com.jarvis.companion.data.GoalApiParserTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "seconds": 0.07
+        },
+        {
+          "name": "com.jarvis.companion.link.NotificationPolicyTest",
+          "tests": 15,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "seconds": 0.074
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalFailurePresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "seconds": 0.002
+        }
+      ],
+      "passed": 25,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "gradle_wall_seconds": 23,
+      "production_link_protocol_harness": "passed, including origin binding, identity-change/no-ACK and durable recent-cache retention",
+      "development_assertions_passed": 16,
+      "task_notification_assertions_passed": 13,
+      "server_profile_harness": "passed",
+      "app_source_frozen": true,
+      "source_commit": "4fd11c02aad02d4a99655f84e79d609fb63c1304"
+    },
+    "real_app_configuration": {
+      "task": ":app:help",
+      "result": "passed",
+      "java": "Temurin 17",
+      "gradle": "9.3.1"
+    },
+    "full_app_validation": {
+      "source_commit": "4fd11c02aad02d4a99655f84e79d609fb63c1304",
+      "evidence": "cloud-android-app-build.json",
+      "result": "passed",
+      "normal_gate_seconds": 308,
+      "executed_tasks": 69,
+      "app_junit_passed": 60,
+      "app_junit_suites": 11,
+      "app_junit_failures": 0,
+      "app_junit_errors": 0,
+      "app_junit_skipped": 0,
+      "standalone_junit_overlaps_app": true,
+      "local_ai_harness_cases_passed": 7,
+      "voice_policy_assertions_passed": 29,
+      "task_notification_assertions_passed": 13,
+      "pairing_profile_wss_utf8_harnesses": "passed",
+      "lint": {
+        "errors": 0,
+        "warnings": 111,
+        "hints": 5
+      },
+      "instrumentation_source_compile": "passed; 3 new notification-intent cases compiled, not executed on a device",
+      "optional_fcm_source_compile": {
+        "result": "passed",
+        "seconds": 51,
+        "real_sdk": true,
+        "project_credentials_used": false,
+        "normal_apk_unchanged": true
+      }
+    },
+    "device_acceptance": "not_run",
+    "native_recipe_tests": {
+      "passed": 9,
+      "seconds": 0.008,
+      "command": "python3 -m unittest discover -s scripts/cloud/tests -p test_build_android_tdlib.py -v",
+      "network_requests": 0,
+      "native_build_executed_by_tests": false
+    },
+    "native_build": {
+      "result": "passed",
+      "evidence": "cloud-android-native-build.json",
+      "tdlib_commit": "03220f6b3043c6fd7785fbf0901d63f19ad19974",
+      "openssl": "3.5.10",
+      "jobs": 2,
+      "elapsed_seconds": 768.91,
+      "binary_bytes": 20519392,
+      "binary_sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+      "generated_bindings_match": true,
+      "aarch64_elf64_jni_verified": true,
+      "load_alignment_bytes": 16384,
+      "repository_recipe_fresh_build_executed": false,
+      "repository_recipe_verify_existing_passed": true,
+      "device_execution": false,
+      "recipe_commit": "efea747f02a5640dc8c47dfb06d5383daf4e90c9"
+    },
+    "artifact": {
+      "bytes": 95239828,
+      "sha256": "c74cebff6ad62e10a1ef01bc1947cc484260717dcc509d532ae90b49eb8590ec",
+      "package": "com.jarvis.companion.debug",
+      "version_code": "5",
+      "version_name": "0.1.4",
+      "min_sdk": "26",
+      "target_sdk": "37",
+      "native_abis": [
+        "arm64-v8a"
+      ],
+      "signer_certificate_sha256": "160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091",
+      "packaged_buildconfig_fcm_configured": false,
+      "packaged_tdlib_matches_verified_native_output": true,
+      "zipalign": {
+        "arguments": [
+          "-c",
+          "-P",
+          "16",
+          "-v",
+          "4"
+        ],
+        "exit_code": 0,
+        "native_library_page_alignment_bytes": 16384,
+        "scope": "APK ZIP entry alignment; not execution of native code on a 16 KiB device"
+      }
+    }
+  },
+  "component_commits": {
+    "backend_and_web": "116a87eac65352ffdc8459958deeb93675af501b",
+    "android_source_and_platform_ci": "4fd11c02aad02d4a99655f84e79d609fb63c1304",
+    "android_native_recipe": "efea747f02a5640dc8c47dfb06d5383daf4e90c9",
+    "cloud_diagnostic_scripts": "1ed19eef172445ae55c46931fd86e60a5be019f9"
   }
 }

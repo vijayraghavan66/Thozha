@@ -1,0 +1,416 @@
+{
+  "schema": 1,
+  "recorded_at_utc": "2026-12-05T11:47:38Z",
+  "scope": "Actual Linux Android Gradle source/build checks and identified debug APK; no device or live FCM execution",
+  "source_base_commit_before_android_slice_commit": "efea747f02a5640dc8c47dfb06d5383daf4e90c9",
+  "source_note": "The reviewed Android sources were uncommitted during these commands, then committed unchanged as 4fd11c02aad02d4a99655f84e79d609fb63c1304. Native provisioning was committed separately; generated native binaries are not tracked. The default APK predates and is unchanged by the optional adapter-only compile.",
+  "environment": {
+    "host": "Linux x86_64",
+    "jdk": "Adoptium Temurin 17.0.21.1+2",
+    "gradle": "9.3.1",
+    "android_gradle_plugin": "9.1.1",
+    "android_platform_package": "platforms;android-37.0",
+    "android_build_tools": "36.0.0",
+    "max_gradle_workers": 2,
+    "dependency_sources": "Existing configured official dependency repositories; genuine SDK components and real pinned JNI; no substituted runtime or Firebase project config"
+  },
+  "normal_app_gate": {
+    "project": "android-companion",
+    "invocation": [
+      "gradle",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "android-companion",
+      ":app:assembleDebug",
+      ":app:testDebugUnitTest",
+      ":app:lintDebug",
+      ":app:verifyLocalAi",
+      ":app:verifyVoicePolicy",
+      ":app:verifyPairingInvitationProtocol",
+      ":app:verifyServerProfiles",
+      ":app:verifyTaskEventWssProtocol",
+      ":app:verifyDebugTaskPayload",
+      ":app:verifyTaskNotifications",
+      ":app:compileDebugAndroidTestKotlin"
+    ],
+    "exit_code": 0,
+    "result": "BUILD SUCCESSFUL",
+    "reported_elapsed_seconds": 308,
+    "executed_tasks": 69,
+    "prebuild_guard_enabled_and_executed": true,
+    "log": {
+      "path": "/tmp/thozha-android-app-build.log",
+      "sha256": "ff4dcc0ea3486cf62504af19be8ef3fb55bdee3d13067067c205638f4571f2ce"
+    },
+    "junit": {
+      "report_directory": "android-companion/app/build/test-results/testDebugUnitTest",
+      "suites": [
+        {
+          "name": "com.jarvis.companion.data.CompanionHistoryTest",
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.data.GoalApiParserTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.data.ProfileRequestBindingTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.link.NotificationPolicyTest",
+          "tests": 15,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.ChatMarkdownPresentationTest",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalApprovalPresentationTest",
+          "tests": 8,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalFailurePresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.HistoryPresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.TaskSummaryPresentationTest",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.WorkflowGuardrailTest",
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.telegram.TelegramCredentialStoreTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ],
+      "totals": {
+        "tests": 60,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "executable_harnesses": [
+      {
+        "task": ":app:verifyLocalAi",
+        "result": "passed",
+        "cases_reported": 7,
+        "boundary": "Fake backend used only for lifecycle tests; no model inference claimed"
+      },
+      {
+        "task": ":app:verifyVoicePolicy",
+        "result": "passed",
+        "assertions_reported": 29
+      },
+      {
+        "task": ":app:verifyPairingInvitationProtocol",
+        "result": "passed",
+        "numeric_count_reported": false
+      },
+      {
+        "task": ":app:verifyServerProfiles",
+        "result": "passed",
+        "numeric_count_reported": false
+      },
+      {
+        "task": ":app:verifyTaskEventWssProtocol",
+        "result": "passed",
+        "numeric_count_reported": false
+      },
+      {
+        "task": ":app:verifyDebugTaskPayload",
+        "result": "passed",
+        "numeric_count_reported": false
+      },
+      {
+        "task": ":app:verifyTaskNotifications",
+        "result": "passed",
+        "assertions_reported": 13
+      }
+    ],
+    "lint": {
+      "exit_code": 0,
+      "errors": 0,
+      "warnings": 111,
+      "hints": 5,
+      "issues_by_id": {
+        "ApplySharedPref": 1,
+        "AutoboxingStateCreation": 5,
+        "ChromeOsAbiSupport": 1,
+        "ClickableViewAccessibility": 1,
+        "CustomX509TrustManager": 1,
+        "DataExtractionRules": 1,
+        "DiscouragedApi": 2,
+        "DrawAllocation": 1,
+        "LockedOrientationActivity": 2,
+        "ModifierParameter": 2,
+        "NewerVersionAvailable": 1,
+        "ObsoleteSdkInt": 4,
+        "SetTextI18n": 28,
+        "StaticFieldLeak": 1,
+        "UnusedAttribute": 1,
+        "UnusedResources": 8,
+        "UsableSpace": 2,
+        "UseKtx": 51,
+        "UseOfNonLambdaOffsetOverload": 2,
+        "ViewConstructor": 1
+      },
+      "report": "android-companion/app/build/reports/lint-results-debug.xml",
+      "new_blanket_suppressions_or_disabled_checks": false
+    },
+    "android_instrumentation_source_compile": {
+      "task": ":app:compileDebugAndroidTestKotlin",
+      "result": "passed",
+      "new_notification_intent_test_methods": 3,
+      "notification_intent_class_file": "android-companion/app/build/intermediates/built_in_kotlinc/debugAndroidTest/compileDebugAndroidTestKotlin/classes/com/jarvis/companion/link/NotificationIntentTest.class",
+      "tests_executed_on_device_or_emulator": false
+    }
+  },
+  "standalone_contract_gate": {
+    "invocation": [
+      "gradle",
+      "--offline",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "scripts/cloud/android-contracts",
+      "check"
+    ],
+    "exit_code": 0,
+    "reported_elapsed_seconds": 23,
+    "junit": {
+      "report_directory": "scripts/cloud/android-contracts/build/test-results/test",
+      "suites": [
+        {
+          "name": "com.jarvis.companion.data.GoalApiParserTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.link.NotificationPolicyTest",
+          "tests": 15,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalFailurePresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ],
+      "totals": {
+        "tests": 25,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "executable_harnesses": [
+      {
+        "task": "verifyDevelopmentScope",
+        "result": "passed",
+        "assertions_reported": 16
+      },
+      {
+        "task": "verifyTaskNotifications",
+        "result": "passed",
+        "assertions_reported": 13
+      },
+      {
+        "task": "verifyServerProfiles",
+        "result": "passed",
+        "numeric_count_reported": false
+      },
+      {
+        "task": "verifyLinkProtocol",
+        "result": "passed",
+        "numeric_count_reported": false,
+        "included_regressions": [
+          "captured receipt identity",
+          "re-enrollment refuses retained old-host approvals",
+          "stale poll cannot persist or ACK",
+          "exact task survives recent-event cache eviction",
+          "distinct terminal-state history"
+        ]
+      }
+    ],
+    "log": {
+      "path": "/tmp/thozha-android-contracts-frozen.log",
+      "sha256": "58eec3f898ed66cedf99eff83628d0963a342b438d45f3f5724a16cca7da8ea5"
+    },
+    "counting_note": "The 25 standalone JUnit cases overlap the 60 app JUnit cases. They are separate execution gates, not 85 unique tests. Executable harness assertions are also reported separately."
+  },
+  "optional_fcm_source_validation": {
+    "invocation": [
+      "gradle",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "android-companion",
+      ":app:compileDebugKotlin",
+      "-PthozhaValidateFcmSources=true"
+    ],
+    "exit_code": 0,
+    "result": "BUILD SUCCESSFUL",
+    "reported_elapsed_seconds": 51,
+    "executed_tasks": 2,
+    "up_to_date_tasks": 6,
+    "resolved_firebase_bom": "35.2.0",
+    "resolved_firebase_messaging": "26.0.2",
+    "adapter_class_file": "android-companion/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes/com/jarvis/companion/notifications/JarvisMessagingService.class",
+    "firebase_project_configuration_created_or_used": false,
+    "runtime_fcm_configured": false,
+    "new_apk_assembled_by_validation_command": false,
+    "normal_apk_bytes_unchanged": true,
+    "log": {
+      "path": "/tmp/thozha-android-fcm-compile.log",
+      "sha256": "040fa4ef76aae1a2f9f1c37322654102113dbe2e9e77ae5a9baf3103ee9992e4"
+    },
+    "warnings": "The preserved onNewToken/getToken/deleteToken APIs are deprecated in the resolved Firebase SDK; they still compile. No warning suppression or unrelated token-protocol migration was added."
+  },
+  "artifact": {
+    "path": "android-companion/app/build/outputs/apk/debug/app-debug.apk",
+    "bytes": 95239828,
+    "sha256": "c74cebff6ad62e10a1ef01bc1947cc484260717dcc509d532ae90b49eb8590ec",
+    "package": "com.jarvis.companion.debug",
+    "version_code": "5",
+    "version_name": "0.1.4",
+    "min_sdk": "26",
+    "target_sdk": "37",
+    "native_abis": [
+      "arm64-v8a"
+    ],
+    "packaged_native_libraries": [
+      "lib/arm64-v8a/libandroidx.graphics.path.so",
+      "lib/arm64-v8a/libbarhopper_v3.so",
+      "lib/arm64-v8a/libimage_processing_util_jni.so",
+      "lib/arm64-v8a/liblitertlm_jni.so",
+      "lib/arm64-v8a/libonnxruntime.so",
+      "lib/arm64-v8a/libsherpa-onnx-c-api.so",
+      "lib/arm64-v8a/libsherpa-onnx-cxx-api.so",
+      "lib/arm64-v8a/libsherpa-onnx-jni.so",
+      "lib/arm64-v8a/libsurface_util_jni.so",
+      "lib/arm64-v8a/libtdjni.so"
+    ],
+    "debuggable": "true",
+    "signer_verification_exit_code": 0,
+    "signer_certificate_sha256": "160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091",
+    "generated_fcm_configured": false,
+    "real_firebase_project_configuration_present": false,
+    "messaging_services": [
+      {
+        "name": "com.jarvis.companion.notifications.JarvisMessagingService",
+        "enabled": "false"
+      }
+    ],
+    "device_installed": false,
+    "installed_signer_match_checked": false,
+    "inspection_tools": [
+      "Android Build Tools 36.0.0 aapt2",
+      "Android Build Tools 36.0.0 apksigner",
+      "Android command-line-tools apkanalyzer"
+    ],
+    "packaged_buildconfig_fcm_configured": false,
+    "packaged_tdlib_jni_sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+    "packaged_tdlib_matches_verified_native_output": true,
+    "unchanged_after_optional_fcm_source_compile": true,
+    "packaged_tdlib_jni_bytes": 20519392,
+    "packaged_tdlib_compression": "stored",
+    "staged_tdlib_jni_bytes": 20519392,
+    "staged_tdlib_jni_sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+    "native_stripping_note": "AGP reported these native libraries could not be stripped and packaged them unchanged. Packaged TDLib bytes and size exactly equal the verified staged JNI.",
+    "zipalign": {
+      "arguments": [
+        "-c",
+        "-P",
+        "16",
+        "-v",
+        "4"
+      ],
+      "exit_code": 0,
+      "native_library_page_alignment_bytes": 16384,
+      "scope": "APK ZIP entry alignment; not execution of native code on a 16 KiB device"
+    }
+  },
+  "inspection_logs": [
+    {
+      "path": "/tmp/thozha-android-apk-badging.log",
+      "sha256": "b08c56cf3ae74d741b43dd5d1a0ebdf37215b19ac9d4dc8dc8325e68fec33441"
+    },
+    {
+      "path": "/tmp/thozha-android-apk-manifest.log",
+      "sha256": "68c430e081d01bbd54c59bc4c684b715ea867ac461dd4de94e5987677b2b0c98"
+    },
+    {
+      "path": "/tmp/thozha-android-apk-signer.log",
+      "sha256": "cfef11bd58e7d8a8c008d37efb20cdb50e39a9ccf0e14b90d4aa35a684e663d8"
+    },
+    {
+      "path": "/tmp/thozha-android-apk-buildconfig.log",
+      "sha256": "99d645db51919713b690e9c3e6f77eae64547fc93465d11c086de2a4c818239d"
+    },
+    {
+      "path": "/tmp/thozha-android-apk-zipalign.log",
+      "sha256": "af7dc442692e0986ffbd25519e1c89502d85c7394db2dc7dd0f65a5854ecf7ee"
+    }
+  ],
+  "native_provenance_evidence": "docs/evidence/cloud-android-native-build.json",
+  "not_executed": [
+    "Android emulator or physical-device instrumentation",
+    "App installation, signer matching against an existing installation, or app launch",
+    "Live Firebase registration, token rotation, notification delivery, or permission interaction",
+    "Physical-device pairing, TDLib startup, approval/rejection/cancel operation or lifecycle acceptance",
+    "Runtime verification on a 16 KiB page-size device; zipalign establishes APK ZIP entry alignment only"
+  ],
+  "ci_run_claimed": false,
+  "source_commit": "4fd11c02aad02d4a99655f84e79d609fb63c1304"
+}

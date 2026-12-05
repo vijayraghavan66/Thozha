@@ -26,6 +26,6 @@
   "recovery_executed": false,
   "production_data_used": false,
   "verification_date": "2026-12-05",
-  "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
-  "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439"
+  "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+  "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79"
 }

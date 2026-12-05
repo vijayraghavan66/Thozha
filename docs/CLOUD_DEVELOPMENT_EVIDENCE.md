@@ -8,9 +8,17 @@ Development branch: `codex/cloud-development`, created from the verified
 again during implementation and still matched that checkpoint. `main` was not
 used as the development baseline.
 
-Validated source implementation commit:
-`53e505746e3f12916c97b16c9d65cbcd15609439`. A subsequent documentation-only
-commit records the final evidence and capability matrix.
+Frozen backend and Web implementation commit:
+`116a87eac65352ffdc8459958deeb93675af501b`. This includes the initial
+`53e505746e3f12916c97b16c9d65cbcd15609439` implementation, portable artifact
+publication/retention (`914c0e7`), durable cancellation and worker identity
+(`864a302`), and actual bounded image inputs (`116a87e`).
+Android notification and build source is committed as
+`4fd11c02aad02d4a99655f84e79d609fb63c1304`, with the native recipe in
+`efea747f02a5640dc8c47dfb06d5383daf4e90c9`. The final handoff commit records
+documentation and evidence. The backend/Web results below apply to their
+frozen source; the later Android changes have the separate results recorded here.
+The delivered Git bundle and `SOURCE.json` identify the complete final head.
 
 This is a source implementation and cloud verification milestone. It is not
 evidence of authenticated model execution, an accepted SSH worker, Windows or
@@ -20,26 +28,34 @@ and SDK boundary, native/document adapters, and platform setup/filesystem/CI
 work. Those development agents are distinct from running Thozha's new child
 agents through an authenticated model.
 
-The shared Supervisor now supports bounded coding, dependent independent test
-verification, one-app computer children, and source-pinned repository research.
+The shared Supervisor now supports bounded coding, independent test verification
+that follows coding, one-app computer children, and source-pinned repository research.
 See [CHILD_AGENTS.md](CHILD_AGENTS.md) for precise capabilities and limits.
 
 ## Observed environment
 
-- Linux x86_64, Python 3.12.16, Node 24.22.3, npm 11.19.1, and Java 21.
+- Linux x86_64, Python 3.12.16, Node 24.22.3, npm 11.19.1, and host Java 21.
+  Android verification uses separately provisioned official Temurin Java 17 and
+  the repository Gradle 9.3.1 wrapper.
 - Locked Python dependencies and `npm ci` installed successfully. The real
   PyO3 extension built with Rust 1.100.1 in 58.01 seconds using four build jobs.
   No replacement stub was used for backend extension imports.
 - Real Tesseract, Pillow 12.3, and PDFium 25.13 were available for portable
   image/scanned-PDF extraction checks.
-- No Docker, Podman, PowerShell, .NET compiler, Swift, adb, Windows desktop,
-  macOS runtime, or physical Android device was attached.
+- No Docker, Podman, PowerShell, Swift, Windows desktop, macOS runtime, or
+  physical Android device was attached. Official Microsoft runtime/compiler and
+  Framework reference packages were subsequently provisioned to cross-compile
+  the two Windows C# sources on Linux; no native executable was run.
+- Official Android SDK/NDK/CMake packages were provisioned in task-local paths.
+  Obtaining SDK tools does not establish a running emulator or phone.
 - `bwrap --unshare-all` failed its network-namespace setup with `EPERM`.
   A limited unshare probe did not establish the required workspace isolation.
   No project tests were redirected to unrestricted supervisor-host execution.
 - The host denied Unix-domain socket creation with `EPERM`, independently of
-  the additional test guard. Chromium download from the official Playwright
-  CDN returned HTTP 403. The official Gradle distribution was unreachable.
+  the additional test guard. A fresh official Playwright Chromium v1255
+  download still returned HTTP 403. The earlier Gradle download block was
+  resolved through its official distribution; it is no longer the Android
+  acceptance limitation.
 - No production database, device token, model authentication, or personal
   browser profile was imported.
 
@@ -65,35 +81,52 @@ integration acceptance.
 | Product defects | 7 | Handle Baileys setup failures; apply the `/tmp` to `/private/tmp` alias only on Darwin; bind plan approval/import to the approved workspace. Five failures came from the platform-alias defect. |
 | Stale/incomplete fixtures | 3 | Correct the configured-Python fixture and explicitly mock connector HTTP/DNS dependencies. |
 | Genuine macOS-only runtime check | 1 | Mark the native system-information subprocess test for its required platform; retain it for macOS acceptance. |
-| Localhost blocked by diagnostic guard | 9 | Run the reviewed nine-test selection separately with a literal-loopback-only Python audit policy; all nine passed in 2.12 seconds. No external npm/model/browser access was required. |
+| Localhost blocked by diagnostic guard | 9 | Run the reviewed nine-test selection separately with a literal-loopback-only Python audit policy; all nine passed in 2.16 seconds. No external npm/model/browser access was required. |
 | Unix IPC unavailable in cloud host | 8 | Seven overlay IPC tests and one Web owner-mapping/overlay integration remain blocked by host `EPERM`. Their assertions were retained. |
 
-The final frozen source run produced **10,389 passed, 17 failed, and 113
-skipped** in **119.99 seconds**, with two pytest workers. All 17 failures
-match the classified baseline socket limitations: nine denied loopback tests
-and eight unavailable Unix IPC tests. The separately reviewed nine loopback
-checks passed. There are **no additional failing test IDs beyond those
-classified environment cases**. The guarded broad run remains non-green;
-passing targeted loopback checks do not make its exit code zero.
+The final frozen backend run produced **10,473 passed, 17 failed, and 117
+skipped** in **135.49 seconds**, with two pytest workers (JUnit internal time
+134.916 seconds). All 17 failures match the classified baseline socket
+limitations: nine denied loopback tests and eight unavailable Unix IPC tests.
+The separately reviewed nine loopback checks passed. There are **no additional
+failing test IDs beyond those classified environment cases**. The guarded broad
+run remains non-green; its exit code is 1.
 
-The increased skips include actual Windows-only handle, ACL, journal, process,
-and reparse cases plus the explicit macOS system-facts check. They remain
-collected for their platform lanes. The final run followed correction of two
-new-fixture assumptions: explicit binding of the authoritative isolated
-Supervisor store, and the added guest-workspace cleanup status field. Existing
-assertions were retained. Root-wide critical Ruff checks and diff checks pass.
+The previous cloud checkpoint at `53e5057` recorded 10,389 passed, 17 failed,
+and 113 skipped. An intervening follow-up produced 10,472 passed and 18 failed:
+the additional packaging failure was a missing Hatch build dependency in uv's
+offline cache. Installing the recorded build tools into a separate disposable
+environment populated that cache without changing the backend runtime. The
+exact packaging test then passed, and the full unchanged guarded suite was
+rerun for the result above. No packaging assertion, fixture boundary, or network
+guard was weakened. The pinned cache prerequisites are in
+`scripts/cloud/build-tools-requirements.txt`.
 
-Machine-readable counts and every remaining failure ID are in
+The skips include native Windows handle, ACL, journal, process, artifact and
+reparse cases, plus genuine macOS checks. They remain collected for platform
+lanes. Root-wide critical Ruff checks and diff checks pass. Every remaining
+failure ID, historical counts, and current machine-readable results are in
 [cloud-test-summary.json](evidence/cloud-test-summary.json).
 
-Focused tests cover owner/grant tampering, immutable tests, candidate sealing,
-dependency ordering, quotas, interrupted delegation, approval/cancellation
-races, missing receipts, cross-app refusal, source provenance, private files,
-process ownership, and document extraction. The final worker/SDK/repository/
-broker aggregate passed **268 tests with 8 platform skips** in 3.12 seconds.
-The launcher and plan binding selection passed **26 tests** in 0.18 seconds,
-including preservation of configured GUI app subtrees during instance stop.
-Focused counts overlap the broad suite; do not sum them as unique coverage.
+Current focused selections overlap the broad suite; do not sum them as unique
+coverage:
+
+| Selection | Observed result |
+| --- | --- |
+| Worker fingerprint, child authority, cancellation and recovery | 191 passed, 6 platform skips |
+| Task runner worker binding | 16 passed, 77 deselected |
+| Web cancellation | 2 passed, 29 deselected |
+| Private files and artifact publication/retention | 27 passed, 32 platform skips |
+| Web/companion artifact routes | 5 passed, 30 deselected |
+| Image decoding, OCR/document extraction and real SDK input objects | 73 passed, 2 macOS skips |
+
+These augment the first checkpoint's worker/SDK/repository/broker tests,
+launcher/plan binding and goal-cancellation regression coverage. New tests
+exercise worker configuration/key/pin drift, legacy unbound schemas, interrupted
+cancel intent, publication recovery, expiry retry, image preparation failures,
+stream cancellation and background processing-slot retention. Independent
+review covered the artifact/file changes and Android notification origin,
+routing and freshness corrections.
 
 ### Reproduce the guarded cloud backend run
 
@@ -118,22 +151,38 @@ rather than be excluded.
 
 | Check | Observed result |
 | --- | --- |
-| Web unit tests | **70 passed across 19 files**, final run 5.13 seconds |
+| Web unit tests | **75 passed across 20 files**, Vitest 4.98 seconds (command 5.491 seconds) |
 | ESLint | Passed |
 | TypeScript checking | Passed |
-| Production Web build | Passed in **3.05 seconds** |
+| Production Web build | Passed; Vite build **2.78 seconds**, full command 10.504 seconds |
 | Fresh Playwright acceptance | **Blocked**: official Chromium download returned HTTP 403; no browser was available locally |
 | Historical 48 Playwright passes | Inherited checkpoint evidence only; not a fresh result for this branch |
-| Portable extraction | Real PNG/JPEG/transparent-image OCR, scanned-PDF OCR, and embedded PDF text passed in Linux; focused extraction suite 44 passed with 2 existing Mac-only skips |
+| Portable images/documents | Real PNG/JPEG decoding, transparent-image OCR, scanned-PDF OCR, embedded PDF text and SDK image-input checks passed; current combined selection 73 passed with 2 macOS skips |
 
-The Web design was preserved. Supervisor events now project actual child state,
-identities, and bounded source/verification evidence. Parent synthesis remains
-tool-disabled. Attachments use portable resource-bounded extraction rather than
-a Mac-only script path. Existing ordinary-chat streaming, persistence,
-deterministic titles, memory, voice UI, cancellation, and approvals retain their
-source tests. Unit/build results do not establish microphone/audio acceptance,
-general image understanding, or a fresh browser run. Non-fatal jsdom canvas
-and upstream build annotation warnings remain.
+The Web design was preserved. Supervisor events project actual child state,
+identities, and bounded source/verification evidence; parent synthesis remains
+tool-disabled. Existing ordinary-chat streaming, persistence, deterministic
+titles, memory, voice UI, cancellation, and approvals retain their source tests.
+Non-fatal jsdom canvas and upstream build annotation warnings remain.
+
+Photos and diagrams without OCR text are now accepted after real PNG/JPEG
+validation. A capable Codex engine receives real SDK `ImageInput` objects along
+with text in both buffered and streaming paths. Normalization applies EXIF
+orientation, flattens transparency onto white, strips metadata, and accepts only
+static frames. Context is bounded to five recent distinct images, each at most
+1600 pixels on an edge and 2 MiB, with a 10 MiB aggregate limit. Existing input
+pixel/size quotas, conversation ownership, checksums and idempotency remain.
+Text-only engines use available extracted text or return an explicit
+`image_input_unsupported` error; PDF input remains text-only.
+
+Image preparation runs inside the durable streaming failure/cancellation
+boundary. A cancelled request retains its parser/normalizer slot until the
+actual worker thread exits. Preparation and context-limit errors are persisted
+and shown accessibly; event/error payloads contain no image bytes. Tests use
+real decoding and the installed SDK's input types, but no authenticated vision
+model was called. Unit/build results do not establish interpretation accuracy,
+microphone/audio acceptance, or a fresh browser run. The new photo browser
+acceptance cases are authored and remain unexecuted because of the CDN block.
 
 ## Security and recovery findings
 
@@ -157,11 +206,20 @@ and upstream build annotation warnings remain.
   approvals are refused before dispatch. Helper configuration, app discovery,
   and frontmost observations are scoped/redacted as well as actions. Coordinate
   dispatch remains verification-required; prose cannot make it verified.
-- **Cancellation:** cancelled parents fence descendants and preserve evidence
-  that an action may already have started. Worker cleanup is confirmed only
-  after remote stop/cleanup succeeds. Synchronous inference keeps its worker
-  slot until the call returns; threads are not forcibly killed or prematurely
-  counted as reclaimed resources.
+- **Cancellation:** cancelled parents fence descendants and atomically persist
+  cleanup intent with cancellation; startup backfills the older crash gap.
+  Worker cleanup is confirmed only after remote stop/cleanup succeeds against
+  the original worker binding. A new snapshot with durable proof that it never
+  contacted a worker may close locally with `remote_cleanup_performed=false`.
+  Synchronous inference retains its slot until the actual call returns; threads
+  are not forcibly killed or prematurely counted as reclaimed resources.
+- **Worker identity:** every remote operation, verification and cleanup checks
+  the task's original versioned worker fingerprint. It covers the normalized
+  endpoint, user, host/guest paths, architecture/isolation markers and the
+  digests of SSH key and host-pin bytes. Only the aggregate digest is persisted.
+  A changed endpoint, key or host pin cannot act on or confirm cleanup of an
+  earlier task. Restoring the original configuration allows a safe retry.
+  Legacy unbound staged snapshots are retained for review, never adopted.
 - **Goal scheduling:** root-wide static checks found a pre-existing missing
   `LeaseLost` import. The real exception is now bound, with a real-store test
   proving cancellation during planning prevents execution, preserves the
@@ -173,8 +231,16 @@ and upstream build annotation warnings remain.
   pending rather than adopting arbitrary PIDs after restart.
 - **Privacy:** private task/state/configuration files use POSIX ownership/modes
   or current-user Windows DACLs, with symlink/reparse and hardlink checks.
-  Windows API tests must run on Windows; Linux fixtures do not establish native
-  Windows filesystem safety.
+  Windows API tests must run on Windows; Linux fixtures and C# compilation do
+  not establish native Windows filesystem safety.
+- **Artifact delivery:** ZIPs are exclusively created in private storage and
+  fully flushed before a SQLite row publishes them. Recovery reuses an
+  unindexed archive only when its exact bytes match the authorized export.
+  Changed/partial orphans are preserved. Retrieval checks owner task/device,
+  canonical filename, type, size and checksum. Expired rows are hidden even
+  after deletion fails; retaining those rows permits a later cleanup retry.
+  Windows deletion uses the original exclusive handle and refuses unexpected
+  NTFS streams; POSIX deletion rechecks the held file/name identity.
 - **Durability:** grants, write receipts, dependencies, candidate hashes, verifier
   receipts, and delivery state are durable. Unpublished orphan delegation fails
   on recovery. Ambiguous delivery is not automatically replayed. Host edits
@@ -200,10 +266,15 @@ unchanged. The new schema adds `development_child_grants`,
 The fixture contained two tasks, one Link run, ten events, and one pending
 unexecuted approval. Recovery was disabled and no production data was used.
 
-The script is `scripts/cloud/rehearse_supervisor_schema.py`; the result is
+The script is `scripts/cloud/rehearse_supervisor_schema.py`; its fresh result
+at `116a87e` is
 [cloud-migration-rehearsal.json](evidence/cloud-migration-rehearsal.json).
-This proves a synthetic baseline-schema upgrade, not migration/restoration of
-Vijay's unavailable production state. Backup, restore, reconciliation, and
+Separate worker-profile regression cases construct both older workspace schema
+shapes, verify migration to versioned binding columns without losing records,
+and prove that unbound staged work cannot contact a newly configured worker.
+The Supervisor rehearsal itself does not test that separate workspace schema.
+These are synthetic upgrades, not migration/restoration of Vijay's unavailable
+production state. Backup, restore, reconciliation, and
 rollback procedures are in [CLOUD_LOCAL_ACCEPTANCE.md](CLOUD_LOCAL_ACCEPTANCE.md).
 
 ## Measured performance
@@ -213,12 +284,12 @@ zero model calls, zero network requests, and zero native input actions.
 
 | Operation | Samples | Median | p95 |
 | --- | ---: | ---: | ---: |
-| Create and claim task | 100 | 0.4559 ms | 0.8306 ms |
-| Write durable activity event | 300 | 0.0225 ms | 0.0670 ms |
-| Read 200 activity records | 200 | 0.4063 ms | 0.5779 ms |
-| Project/JSON-encode 200 activity records | 200 | 0.3219 ms | 0.4282 ms |
-| Create private analysis workspace | 100 | 0.0633 ms | 0.0911 ms |
-| Generate deterministic conversation title | 1,000 | 0.0088 ms | 0.0093 ms |
+| Create and claim task | 100 | 0.3018 ms | 0.4033 ms |
+| Write durable activity event | 300 | 0.0202 ms | 0.0434 ms |
+| Read 200 activity records | 200 | 0.3984 ms | 0.5007 ms |
+| Project/JSON-encode 200 activity records | 200 | 0.3226 ms | 0.3932 ms |
+| Create private analysis workspace | 100 | 0.0623 ms | 0.1022 ms |
+| Generate deterministic conversation title | 1,000 | 0.0089 ms | 0.0092 ms |
 
 These are local overhead measurements, not comparative optimization claims.
 Model initialization, time to first token, HTTP/SSE latency, remote worker
@@ -239,11 +310,90 @@ compatibility/native builds, and Android production-contract tests. It has no
 deployment job or provider credentials. PR checks and integration pushes avoid
 duplicate development-branch push jobs.
 
-The Android APK/unit/lint lane is conditional on real native inputs, including
-the missing `arm64-v8a/libtdjni.so`. Missing inputs produce an explicit blocked
-packaging summary; they are not replaced with a fake binary. JVM contract tests
-remain separate. Gradle download was blocked locally; no fresh Android
-compilation or JVM execution is claimed in this environment.
+The standalone Android JVM project compiles selected real production sources,
+including the Link runtime, without Android stubs or copied logic. Its final
+focused run passed **25 JUnit tests** (15 notification, seven goal-parser and
+three goal-presentation tests), with no failures, errors or skips, in a
+23-second Gradle invocation. Separate executable harnesses passed the real
+Link protocol checks, including identity-change/no-ACK and retained-origin
+recovery; 16 development assertions; 13 task-notification assertions; and the
+existing server-profile checks. These harness counts are distinct from JUnit
+counts and are not added to the backend test total.
+
+Notification taps now preserve an opaque source/profile-bound exact task or
+approval through cold start, `onNewIntent`, and rotation. Missing recent-list
+records have bounded authenticated exact lookups; later task progress cannot
+be hidden by a stale lookup snapshot. Stale/foreign targets do not switch a
+profile, trigger a decision, or open an unrelated approval prompt. Original
+Link origins survive re-enrollment and history eviction, and in-flight receives
+from a replaced identity cannot persist or ACK. Terminal task states retain
+their actual meaning and notification selection uses the latest lifecycle state.
+Cloud push is default-off; token registration is fenced by captured profile,
+token and consent, while push payloads only trigger authenticated pending and
+unexpired approval retrieval. See
+[NOTIFICATIONS.md](../android-companion/NOTIFICATIONS.md) for the source contract.
+
+The real ARM64 TDLib JNI dependency built successfully from the exact revision
+in the tracked Java API and supported OpenSSL 3.5.10, after verifying the
+release checksum and signature. The two-job build completed in **768.91
+seconds**. Strict generated/checked-in Java comparisons, AArch64 ELF64 format,
+defined `JNI_OnLoad`, five native registration names and 16 KiB LOAD alignment
+checks passed. The output is **20,519,392 bytes**, SHA-256
+`f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b`.
+An earlier discontinued OpenSSL 1.1.1 attempt was stopped before JNI completion
+and contributed no app dependency.
+
+The actual build used task-local orchestration with separately provisioned
+sources, tools and signature verification. Independent review matched its native
+commands and flags to the new repository recipe. The repository recipe's strict
+binding/ELF checks and `--verify-existing` CLI passed on the actual output; its
+fresh build path has not itself run end to end. This distinction is retained in
+[cloud-android-native-build.json](evidence/cloud-android-native-build.json),
+along with sources, hashes, signing authority, tool versions and build origin.
+The source/cache validator passed nine offline unit tests. The pinned source
+recipe and exact cache verification flow are in
+[ANDROID_TDLIB_BUILD.md](ANDROID_TDLIB_BUILD.md). The ordinary native packaging
+guard stays enabled, and generated native binaries are excluded from Git.
+
+The normal Android app gate completed successfully in **308 seconds**, with
+**69 tasks executed** using Java 17, Gradle 9.3.1, AGP 9.1.1, platform
+`android-37.0`, Build Tools 36.0.0 and two Gradle workers. It ran actual
+`:app:assembleDebug`, **60 JUnit tests across 11 suites** (zero failures,
+errors or skips), seven selected executable harnesses, lint and instrumentation
+source compilation. The harnesses include seven local-AI lifecycle cases with
+a fake backend, 29 voice-policy assertions, 13 task-notification assertions,
+and pairing/profile/WSS/UTF-8 payload checks. The standalone 25 JUnit cases
+overlap these 60; the two runs do not represent 85 unique tests.
+
+Lint completed with **zero errors, 111 warnings and five hints**. The most
+common categories were UseKtx (51), SetTextI18n (28) and UnusedResources (8).
+No blanket suppression or disabled lint check was added. Three new
+notification-intent instrumentation cases compiled; no emulator/device tests
+ran. The separate optional FCM source compile passed against real Firebase
+Messaging 26.0.2 in **51 seconds**, with no Firebase project configuration.
+Existing token APIs emit deprecation warnings but still compile without
+suppression. The default APK bytes remained unchanged afterward.
+
+The identified debug APK is **95,239,828 bytes**, package
+`com.jarvis.companion.debug`, version **0.1.4 / code 5**, minimum API **26**,
+target **37**, and **arm64-v8a only**. Its SHA-256 is
+`c74cebff6ad62e10a1ef01bc1947cc484260717dcc509d532ae90b49eb8590ec`.
+`apksigner` verification passed for its debug signature; public signer
+certificate SHA-256 is
+`160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091`.
+The APK's actual DEX has `FCM_CONFIGURED=false` and its messaging service is
+disabled. Its packaged TDLib bytes exactly match the verified native output;
+SDK `zipalign -c -P 16 -v 4` passes. APK ZIP-entry alignment and the TDLib ELF
+alignment do not establish runtime acceptance on a 16 KiB device.
+
+Full invocations, suite counts, warning categories, artifact metadata and
+remaining device boundaries are in
+[cloud-android-app-build.json](evidence/cloud-android-app-build.json).
+The APK was neither installed nor launched, and its signer was not compared
+with any installed companion. Preserve the existing signer and app data when
+accepting an update. Actual Keystore behavior, TDLib initialization, microphone,
+notification permissions/delivery, pairing and approval/rejection/cancellation
+remain physical-device acceptance.
 
 Remote publication is **blocked**. A Git push dry run failed because this
 session has no GitHub write credential; the connected GitHub repository
@@ -254,8 +404,16 @@ format-patch series, and a prepared draft PR description targeting
 `codex/production-integration`. Publishing requires a write-enabled local
 GitHub session; no credentials were requested or imported into this environment.
 
-Windows helper compilation/headless checks, handle/DACL/journal/process tests,
-and macOS Swift/native builds still need their platform runners. Real UIA,
+Both unchanged Windows C# sources cross-compiled successfully on Linux using
+Microsoft's Roslyn 4.12.0, explicit C# 5, x64 and the official .NET Framework
+4.0 reference assemblies. `WindowsControl.cs` completed in 1.686 seconds and
+`WindowsFixture.cs` in 1.544 seconds, both exit 0 with no diagnostics. Package,
+source, manifest, reference and output hashes, exact flags and reproduction
+commands are recorded in
+[cloud-windows-source-compile.json](evidence/cloud-windows-source-compile.json).
+The cross-compiled executables were not published or executed. `build.ps1`,
+the helper self-test, handle/DACL/journal/process tests, and macOS Swift/native
+builds still need their platform runners. Real UIA,
 PrintWindow, SendInput, visible click-through ghost/target overlay, mixed DPI,
 human interruption, and physical Vivo V2514 pairing/approval/notification need
 local acceptance. A blank/protected Windows capture is not a valid observation;

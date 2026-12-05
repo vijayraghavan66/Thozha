@@ -1,0 +1,163 @@
+{
+  "schema": "thozha.windows_source_compile.v1",
+  "verification": "Linux cross-compilation and source type-check only",
+  "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+  "host": {
+    "os": "Linux",
+    "architecture": "x64"
+  },
+  "compiler_reported_version": "4.12.0-3.24572.7 (dfa7fc6b)",
+  "packages": [
+    {
+      "package": "Microsoft.NETCore.App",
+      "version": "8.0.34",
+      "official_url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.34/dotnet-runtime-8.0.34-linux-x64.tar.gz",
+      "download_bytes": 31312594,
+      "sha256": "eeeccf584ed7f114294eb8feec068f995573c9c2fe058294b5f46df46bbbd10c",
+      "sha512": "3949c533b04b0f2b8ed7f6a595409806857891de07eca5ff2795c3ffecc5c373c8977ce296ea1124cef0890f8afeb3365a3bb8514d11a91ba79adb5c47c27ddb",
+      "publisher_sha512_verified": true
+    },
+    {
+      "package": "Microsoft.Net.Compilers.Toolset",
+      "version": "4.12.0",
+      "official_url": "https://api.nuget.org/v3-flatcontainer/microsoft.net.compilers.toolset/4.12.0/microsoft.net.compilers.toolset.4.12.0.nupkg",
+      "download_bytes": 21775071,
+      "sha256": "fe24ef31a6ffcb7c49383d2fd362763dee291ad9b9d98cc0c19ef80203b99ebc",
+      "sha512": "d41651751e040facc5e283f9e8304ea564c131344cbbb98c24db76a545d60077a76ee9fe287f5805367ce70a7302f42a1b9ed2c757229fb9863d3f36ac000465",
+      "publisher_sha512_verified": false
+    },
+    {
+      "package": "Microsoft.NETFramework.ReferenceAssemblies.net40",
+      "version": "1.0.3",
+      "official_url": "https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net40/1.0.3/microsoft.netframework.referenceassemblies.net40.1.0.3.nupkg",
+      "download_bytes": 30664629,
+      "sha256": "54d6e20a1b61caf79395d6d71d091265e81f5a5705ac4ae52af45ca143c3c694",
+      "sha512": "bd45e6c0fc62ee56350c49b19eb9ef7bf6b826037f6755c4e916a8cdc9a5aab7f6399c6cf6c99705bdd0f72d9d6769423ed54cc990513388d03c15f3d38227a5",
+      "publisher_sha512_verified": false
+    }
+  ],
+  "target": {
+    "language": "C# 5",
+    "reference_framework": ".NET Framework 4.0 full profile",
+    "platform": "x64",
+    "flags": [
+      "/noconfig",
+      "/nostdlib+",
+      "/langversion:5",
+      "/platform:x64",
+      "/optimize+",
+      "/codepage:65001"
+    ],
+    "manifest": {
+      "path": "openjarvis/src/openjarvis/windows_control/WindowsControl.manifest",
+      "sha256": "f2d6fc56956f3751ce338fe5d1daa5bcb1e2d725f53eb2fed0226fc193aa5cc5"
+    },
+    "references": {
+      "mscorlib.dll": "f7a62c9392d6762f5b46c76149173e2f265d6ad05aae54290ff40573ab32190e",
+      "System.dll": "b6dc62e2437b39f48b5c3368e0d14f86cf00fbf0c76d2685026aafca7e9b50f7",
+      "System.Core.dll": "152e1f68ef7c982795faa5a68b1f087750b05bcbac2603442a3b23bac43e69c3",
+      "System.Drawing.dll": "a8a134b773bdb25be802c76e3f4990b87c663748e8a71a596de62cd197aaab33",
+      "System.Windows.Forms.dll": "204e5165c79151c134121b602cf47d0009e3763de92f88b07896ca67fd5c83af",
+      "System.Web.Extensions.dll": "9b29b1b27a22afafe17f01d89997d084cd0ebc9385ce5e577de6bf50719e838c",
+      "WindowsBase.dll": "7301c9d3a8366bbc482732c37b66c423873b74ac029f0bb0c8ffb98053091e7e",
+      "UIAutomationClient.dll": "9d5a4bad48b47afd2faa13a7f370efa9d4e2bdd9acea6a209695b010d725dcc5",
+      "UIAutomationTypes.dll": "846d26472c3f6dc79412995caf2db94d647e035316099330ce1da6e868aab1ad"
+    }
+  },
+  "reproduction": {
+    "working_directory": "repository root",
+    "toolchain_layout": {
+      "toolchain/runtime": "Extract the official Linux .NET runtime archive here.",
+      "toolchain/compiler": "Extract Microsoft.Net.Compilers.Toolset here.",
+      "toolchain/refs": "Extract Microsoft.NETFramework.ReferenceAssemblies.net40 here.",
+      "toolchain/out": "Create this directory for compiler output; do not execute output on Linux."
+    },
+    "environment": {
+      "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+      "DOTNET_NOLOGO": "1",
+      "DOTNET_MULTILEVEL_LOOKUP": "0"
+    }
+  },
+  "compilations": [
+    {
+      "source": "openjarvis/src/openjarvis/windows_control/WindowsControl.cs",
+      "source_sha256": "d9ca7427ac29ad4c42ffd9b4ddeb2f9f9d881ca5c2f5dd941f3d506e5315e4de",
+      "command": [
+        "toolchain/runtime/dotnet",
+        "toolchain/compiler/tasks/netcore/bincore/csc.dll",
+        "/nologo",
+        "/noconfig",
+        "/nostdlib+",
+        "/langversion:5",
+        "/target:exe",
+        "/platform:x64",
+        "/optimize+",
+        "/codepage:65001",
+        "/out:toolchain/out/Thozha.WindowsControl.exe",
+        "/win32manifest:openjarvis/src/openjarvis/windows_control/WindowsControl.manifest",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/mscorlib.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Core.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Drawing.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Windows.Forms.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Web.Extensions.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/WindowsBase.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/UIAutomationClient.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/UIAutomationTypes.dll",
+        "openjarvis/src/openjarvis/windows_control/WindowsControl.cs"
+      ],
+      "output": "toolchain/out/Thozha.WindowsControl.exe",
+      "output_sha256": "898bbf98059a5cc0dc18d6d64a901377e7b95d8a2f13676e9193b13c7ae1954d",
+      "exit_code": 0,
+      "seconds": 1.686,
+      "diagnostics": []
+    },
+    {
+      "source": "openjarvis/src/openjarvis/windows_control/WindowsFixture.cs",
+      "source_sha256": "c2efbe896a1a64e96b1864a0c596643670aae5d3f39be6bdeead692299e6ca16",
+      "command": [
+        "toolchain/runtime/dotnet",
+        "toolchain/compiler/tasks/netcore/bincore/csc.dll",
+        "/nologo",
+        "/noconfig",
+        "/nostdlib+",
+        "/langversion:5",
+        "/target:winexe",
+        "/platform:x64",
+        "/optimize+",
+        "/codepage:65001",
+        "/out:toolchain/out/Thozha.WindowsFixture.exe",
+        "/win32manifest:openjarvis/src/openjarvis/windows_control/WindowsControl.manifest",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/mscorlib.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Core.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Drawing.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Windows.Forms.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/System.Web.Extensions.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/WindowsBase.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/UIAutomationClient.dll",
+        "/reference:toolchain/refs/build/.NETFramework/v4.0/UIAutomationTypes.dll",
+        "openjarvis/src/openjarvis/windows_control/WindowsFixture.cs"
+      ],
+      "output": "toolchain/out/Thozha.WindowsFixture.exe",
+      "output_sha256": "ac4670b855c903bf85d8b1a6cc10d80658cbee757751563d98bc21e223107bc6",
+      "exit_code": 0,
+      "seconds": 1.544,
+      "diagnostics": []
+    }
+  ],
+  "provisioned_disk_usage_bytes": 405885991,
+  "native_executed": false,
+  "build_ps1_executed": false,
+  "native_source_modified": false,
+  "outputs_published": false,
+  "pending_acceptance": [
+    "Windows build.ps1 compilation and deterministic self-test",
+    "Windows disposable fixture launch and UI Automation behavior",
+    "Native input, screenshot, DPI and transparent-overlay behavior"
+  ],
+  "limits": [
+    "Roslyn language-version checks do not execute the legacy Windows Framework64 compiler.",
+    "Successful compilation does not validate P/Invoke bindings, Windows API permissions or desktop behavior."
+  ]
+}

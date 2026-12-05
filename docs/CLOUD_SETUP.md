@@ -212,7 +212,20 @@ later targeted repairs, and a fresh full run must establish the new result.
 The Ollama-dependent skill cases are already marked `live`.
 
 For a Linux diagnostic run that must not contact any IP network, use the
-fail-closed kernel guard after installing dependencies:
+fail-closed kernel guard after installing dependencies. The packaging regression
+also builds a genuine sdist and wheel in an isolated build environment, so uv's
+cache must contain the declared Hatch build requirements before networking is
+disabled. Seed the recorded build tools into a separate disposable environment
+without changing the backend's installed runtime:
+
+```sh
+uv venv /tmp/thozha-build-tools --python 3.12
+uv pip install --python /tmp/thozha-build-tools/bin/python \
+  --index-url https://pypi.org/simple \
+  -r ../scripts/cloud/build-tools-requirements.txt
+```
+
+Then run the unchanged network guard:
 
 ```sh
 .venv/bin/python ../scripts/cloud/offline_backend.py --self-test
@@ -229,6 +242,21 @@ environment-dependent integration failures. Record those separately; do not
 weaken an assertion or count that run as localhost acceptance. Normal CI uses
 the declared marker selection with mocked external boundaries and no secrets;
 it is not a claim of kernel-enforced network isolation.
+
+The nine reviewed localhost-only diagnostic fixtures can be checked separately
+from the monorepo root:
+
+```sh
+openjarvis/.venv/bin/python -I scripts/cloud/reviewed_loopback_checks.py
+```
+
+This fixed-selection script allows literal loopback TCP only, rejects DNS and
+program launches, clears ambient credentials, and verifies its exact collected
+test IDs. It uses standard Python networking and explicitly leaves the unrelated
+optional Codex engine unavailable; no real provider, browser, npm, or OpenCode
+process is launched. Its CPython audit checks are not a kernel sandbox for
+arbitrary code and do not weaken `offline_backend.py`. Run the ordinary CI
+command on a suitable host for general transport and native Unix IPC acceptance.
 
 Web verification from `web/`:
 
@@ -265,7 +293,7 @@ build retains its local ad-hoc signature; CI receives no signing certificate.
 | Web | Locked Node packages, lint/typecheck/unit/build, Chromium fixture acceptance with real OCR runtime | Real model inference or desktop input |
 | Windows backend | Native Rust/helper compilation; portable core, launcher, worker profile and plan binding; current-user ACLs; parent-relative reparse refusal; bounded snapshots; journal crash/recovery tests; supervised child and cancellation tests | Real app capture/input, physical DPI/focus/ghost-overlay acceptance, authenticated model execution |
 | macOS source | Swift overlay/installer tests, native helper compilation, selector tests, bounded Python private-storage/worker-plan/child/launcher compatibility selection | Displayed overlay, mouse input, permissions, focus preservation, personal apps |
-| Android contracts and conditional packaging | Actual selected Kotlin contracts always; SDK 37 debug assembly, app JVM tasks, existing assertion harnesses and lint only when genuine native inputs exist | APK success when native inputs are missing, Keystore/device behavior, running TDLib on a phone, approval taps |
+| Android contracts and native packaging | Real production Kotlin contracts; pinned ARM64 JNI source build or verified exact cache; SDK 37 debug assembly, app JVM tests, existing assertion harnesses, instrumentation-source compilation and lint; optional FCM source validation without credentials | Keystore/device behavior, running TDLib on a phone, physical approval taps, or FCM delivery |
 
 Path selection avoids rebuilding unrelated platforms for a small edit. An
 unresolvable comparison, a new branch, or manual workflow dispatch runs all
@@ -285,6 +313,26 @@ retries without that flag. Directory handles request `FILE_TRAVERSE` and deny
 deletion sharing; metadata-only handles are not treated as rename guards.
 POSIX storage likewise walks ancestors through `O_DIRECTORY | O_NOFOLLOW`
 descriptors and performs leaf creation through the held parent.
+
+Project ZIP delivery uses the same private-file boundary on each platform.
+The archive is created exclusively, flushed, and only then published by its
+SQLite metadata transaction. It does not require POSIX `fchmod` or directory
+handles on Windows. A complete archive left by an interrupted publication can
+be reused only when its bytes exactly match the authorized export. An incomplete
+or changed unindexed archive is preserved and reported for review, never
+overwritten. Existing unsafe storage permissions are refused rather than reset.
+
+Every download rechecks the task/device binding, private file type, size, and
+checksum. Expired archives are hidden even when a process holds a file open.
+Cleanup retains the metadata until the exact recorded file has been deleted or
+is already missing, allowing later retries after a restart. Changed bytes,
+hardlinks, reparse paths, or additional NTFS streams are preserved. Windows
+cleanup uses the original held handle with `DELETE` access and
+[`FILE_DISPOSITION_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info);
+stream checks use
+[`FILE_STREAM_INFO`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_stream_info).
+Native creation, reopen, expiry, sharing-conflict, and stream-preservation cases
+are included in Windows CI; Linux results do not establish those native results.
 
 Windows project snapshots, bounded artifact reads, process locks, and approved
 imports now have a native implementation. **Project workspaces are restricted
@@ -324,41 +372,87 @@ API contracts are Microsoft's [OBJECT_ATTRIBUTES](https://learn.microsoft.com/en
 [FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info),
 and [file identity limitations](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information).
 
-## Android packaging remains a separate dependency gate
+## Android source build and packaging
 
 The app targets SDK 37, uses AGP 9.1.1 and Gradle 9.3.1, and compiles with Java
-17. Its existing `preBuild` correctly refuses a missing local
-`app/src/main/jniLibs/arm64-v8a/libtdjni.so`. The official TDLib Java bindings
-and the Sherpa AAR are tracked, but a missing TDLib native runtime must not be
-replaced by an empty file to obtain a seemingly successful APK.
+17. Its ordinary `preBuild` refuses a missing
+`app/src/main/jniLibs/arm64-v8a/libtdjni.so`. The checked-in Java bindings must
+match the native TDLib revision; a nonempty but incompatible library is not a
+valid substitute. The Sherpa AAR is already tracked. No model weights or
+Firebase project configuration are required by the default build.
 
-The independent JVM project in `scripts/cloud/android-contracts` compiles
-selected source files in place; it contains no Android stubs or copied logic.
-It runs the existing goal parser, safe error presentation, encrypted profile
-record, and explicit `/task` scope checks without loading TDLib or invoking
-Android packaging. Run it with the repository's Gradle wrapper:
+The pinned Linux build recipe is
+[ANDROID_TDLIB_BUILD.md](ANDROID_TDLIB_BUILD.md). Install its official SDK/NDK/
+CMake and host prerequisites, then build and independently verify the real
+native input from the repository root:
 
 ```sh
-bash android-companion/gradlew --no-daemon -p scripts/cloud/android-contracts check
+python3 scripts/cloud/build_android_tdlib.py \
+  --sdk-root "$ANDROID_SDK_ROOT" \
+  --work-dir /absolute/disposable/thozha-tdlib-build --jobs 2
+python3 scripts/cloud/build_android_tdlib.py \
+  --sdk-root "$ANDROID_SDK_ROOT" \
+  --work-dir /absolute/disposable/thozha-tdlib-build --verify-existing
+```
+
+The recipe pins TDLib to the revision embedded in the tracked Java API and uses
+OpenSSL 3.5.10. It verifies source hashes, the OpenSSL release signature and
+expected primary fingerprint, exact generated Java bindings, AArch64/JNI
+output, and a completed build manifest. Native binaries and toolchain caches
+are generated outside version control. A cache hit must match the recipe,
+bindings, target and actual binary bytes. Missing or stale provenance is a
+failure, not permission to bypass `preBuild`.
+
+The independent JVM project compiles selected production source files in place,
+including the Link runtime, with no Android stubs or copied logic. It runs the
+JUnit goal/notification cases and executable development, task-notification,
+server-profile and Link protocol assertion harnesses:
+
+```sh
+bash android-companion/gradlew --no-daemon --max-workers=2 \
+  -p scripts/cloud/android-contracts check
+python3 -m unittest discover -s scripts/cloud/tests -p test_build_android_tdlib.py -v
 python3 scripts/cloud/android_artifacts.py
 ```
 
-The inventory prints `apk_built: false` even if required files exist because it
-is only a prerequisite check. It exports `packaging_ready` to CI and writes an
-explicit blocked/not-built summary when inputs are missing. When real inputs
-exist, the same lane installs SDK 37 and executes `:app:assembleDebug`,
-`:app:testDebugUnitTest`, `:app:lintDebug`, and the existing local-AI, voice,
-pairing, profile, WSS and task-payload assertion harnesses. Successful assembly
-must also produce a nonempty `app-debug.apk`; the actual APK and test/lint
-reports are uploaded. A zero-test JUnit task alone does not count as the
-existing assertion harnesses. The app's packaging guard is unchanged.
+The inventory still prints `apk_built: false` because it checks prerequisites,
+not Gradle's outcome. Once genuine inputs pass verification, run the normal app
+tasks from `android-companion/`:
 
-No native artifact is fabricated, no release certificate is supplied, and no
-phone/emulator acceptance is implied by these build tasks. The current source
-checkout is missing `libtdjni.so`; an official reproducibly provisioned runtime
-and actual device acceptance remain separate prerequisites. Gradle bootstrap
-in this Linux workspace was blocked by network reachability, so neither the
-standalone JVM project nor a full Android build has a local execution result.
+```sh
+bash gradlew --no-daemon --max-workers=2 \
+  :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
+  :app:verifyLocalAi :app:verifyVoicePolicy \
+  :app:verifyPairingInvitationProtocol :app:verifyServerProfiles \
+  :app:verifyTaskEventWssProtocol :app:verifyDebugTaskPayload \
+  :app:verifyTaskNotifications :app:compileDebugAndroidTestKotlin
+bash gradlew --no-daemon --max-workers=2 \
+  :app:compileDebugKotlin -PthozhaValidateFcmSources=true
+```
+
+The second command only compiles the optional messaging source against the real
+Firebase SDK. Without an actual local Firebase configuration,
+`FCM_CONFIGURED` and the messaging service remain disabled. It neither creates
+a Firebase project nor proves push delivery. Normal push use requires explicit
+owner configuration and consent; see
+[NOTIFICATIONS.md](../android-companion/NOTIFICATIONS.md).
+
+CI runs the inexpensive contract and recipe tests first, installs the pinned
+SDK toolchain, and builds JNI on an exact cache miss. Every restored output is
+verified before packaging; there are no broad cache fallback prefixes. Missing
+other required inputs explicitly fail the job. Its native build uses two jobs
+and a bounded workflow timeout. APK/test/lint/native-provenance evidence is
+uploaded after actual tasks, while the normal packaging guard remains enabled.
+A zero-test JUnit task is not a substitute for the executable assertion
+harnesses. Compiling instrumentation sources does not execute device tests.
+
+The cloud session's current build/test outcomes are recorded separately in
+[CLOUD_DEVELOPMENT_EVIDENCE.md](CLOUD_DEVELOPMENT_EVIDENCE.md). A debug APK uses
+`com.jarvis.companion.debug`; it is not a release signed with Vijay's existing
+installation identity. Preserve the installed companion's signer and data
+when accepting an update. Native source compilation, JVM tests, lint and APK
+assembly do not establish Android Keystore, microphone, TDLib startup,
+notification delivery, pairing or physical approval behavior.
 
 ## Worker and secret-free handoff
 

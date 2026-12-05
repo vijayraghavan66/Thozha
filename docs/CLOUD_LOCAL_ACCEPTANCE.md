@@ -21,8 +21,11 @@ and project fixtures separate from the existing production installation.
    Confirm the conversation survives refresh, a follow-up receives the right
    context, and deleting the selected conversation returns keyboard focus to
    the composer. Check offline/error recovery without creating duplicate tasks.
-4. Use only a disposable image/PDF to check attachment extraction. Inspect the
-   extracted text, including an OCR failure case. Verify explicit microphone
+4. Use only disposable images/PDFs to check attachments. With the configured
+   image-capable Codex adapter, submit a photo or diagram without text and
+   verify the real model uses its pixels in both streamed and buffered turns.
+   Check an image follow-up and a text-only engine's explicit unsupported-image
+   error. Inspect extracted text, including an OCR failure case. Verify explicit microphone
    permission, editable dictation, Listen/Stop, and error states with the actual
    configured local speech engines. Record unsupported features rather than
    inferring success from a visible button.
@@ -60,6 +63,22 @@ patch import is reported for incomplete verification, that original owner edits
 are preserved, and that cleanup remains pending until confirmed. A cancellation
 after an authorized action starts must retain that fact. Do not replay an
 ambiguous import or native click to make a task appear successful.
+
+While a disposable worker task is active, change only the selected profile to
+a different fixture worker. Confirm that subsequent operations and cleanup
+report a binding mismatch and cannot mark the original workspace cleaned. Stop
+the task, restore its original profile/key/pin set, and verify cleanup against
+that original worker. A legacy snapshot without a durable binding must remain
+for review; changing its database fingerprint is not an acceptance procedure.
+
+For ZIP delivery, verify task/device ownership, download checksum, and reopen
+after a stopped/restarted source instance. Run the artifact/private-file tests
+on each platform. The Windows cases exercise actual private DACLs, exclusive
+creation, retention retry after a held file is released, and preservation of
+unaccounted alternate streams. A file retained after a cleanup conflict must
+stay unavailable once expired. Interrupted publication may leave a complete
+ZIP that a retry can verify and reuse; a differing orphan is preserved for
+owner review, never overwritten automatically.
 
 ## 3. Windows: ASUS TUF F15
 
@@ -112,11 +131,13 @@ checkout without restarting or modifying the divergent production service.
 
 ## 5. Android: Vivo V2514
 
-Use the existing companion protocol and application. The cloud checkout lacks
-the required `arm64-v8a/libtdjni.so`; provision the real pinned native dependency
-before claiming an APK build. Do not bypass the existing packaging gate with an
-empty library. CI's JVM contract lane is distinct from its conditional APK
-assembly/unit/lint lane and from physical-device tests.
+Use the existing companion protocol and application. A fresh source checkout
+requires the real pinned `arm64-v8a/libtdjni.so`, whose build and interface checks
+are documented in [ANDROID_TDLIB_BUILD.md](ANDROID_TDLIB_BUILD.md). The native
+binary is generated rather than committed. Keep the ordinary packaging guard
+enabled. Pure JVM contracts, app assembly/JVM/lint, optional FCM source
+compilation and physical-device acceptance are separate results; consult the
+current [evidence ledger](CLOUD_DEVELOPMENT_EVIDENCE.md) for which actually ran.
 
 On the Vivo device, record the actual Android version, APK package ID, version,
 hash, and signer. Preserve the existing signing identity and app data when
@@ -141,8 +162,26 @@ Wi-Fi gateway disabled by default.
 4. Disconnect and reconnect the transport, background the app, turn the display
    off, and restart it. Verify retained pairing/history, accurate reachability,
    and actual notification delivery under the device's configured permissions
-   and battery settings. Record a failed notification as a failure.
-5. Revoke the disposable pairing and verify further access is refused. Remove
+   and battery settings. Confirm that terminal REJECTED, EXPIRED,
+   INDETERMINATE and NEEDS_REVIEW states retain their actual meaning.
+5. Open notifications while the app is stopped, already open, and after screen
+   rotation. Confirm the exact task/approval appears even when absent from the
+   recent list; later task progress must replace an older fetched snapshot.
+   A tap navigates to review and must not approve, reject, cancel, switch server,
+   or open an unrelated approval automatically. Expired and wrong-profile
+   notifications must show a blocked/stale route. Test a Link identity change
+   while an old receive is in flight; it must not persist or acknowledge the
+   old message as if it belonged to the replacement identity.
+6. Cloud push is an explicit default-off preference. If using it, provide the
+   intended Firebase configuration locally and deliberately enable the app's
+   preference and Android notification permission. Check token rotation,
+   profile switching during registration, independent server/relay retries,
+   and delivery while backgrounded. A data message is only a pointer: the app
+   must retrieve a pending, unexpired approval from the captured authenticated
+   server before displaying it. Validate denial of permission and disabled-push
+   behavior as well. Source compilation without Firebase configuration does
+   not prove push delivery. Record a failed notification as a failure.
+7. Revoke the disposable pairing and verify further access is refused. Remove
    only the test forwarding/fixtures after acceptance.
 
 ## 6. Schema migration rehearsal
@@ -151,6 +190,15 @@ The Supervisor adds `development_child_grants`, `development_child_writes`,
 and `development_child_deliveries` through its existing schema initialization.
 It does not rewrite historical prompts or automatically replay interrupted
 actions. Normal runtime recovery remains separate from a schema-only check.
+
+Workspace initialization also adds `worker_binding_version` and
+`worker_profile_sha256` to `workspace_task_snapshots`. Existing rows migrate as
+version 0/unbound because their original transport identity is unknown. Their
+source bytes and historical records are retained. They cannot adopt the current
+worker configuration or claim remote cleanup; inspect them against the original
+worker before any later cutover. New version 1 rows bind before the first remote
+operation. The migration and refusal cases are executable in
+`tests/tasks/test_worker_profile_binding.py`; they use synthetic old-schema data.
 
 The reproducible synthetic rehearsal uses a separate checkout at the starting
 commit and accepts no existing runtime database as input:

@@ -11,39 +11,39 @@
   "measurements": {
     "task_create_and_claim": {
       "samples": 100,
-      "median_ms": 0.4559,
-      "p95_ms": 0.8306,
-      "maximum_ms": 5.398
+      "median_ms": 0.3018,
+      "p95_ms": 0.4033,
+      "maximum_ms": 4.9467
     },
     "durable_activity_write": {
       "samples": 300,
-      "median_ms": 0.0225,
-      "p95_ms": 0.067,
-      "maximum_ms": 0.7017
+      "median_ms": 0.0202,
+      "p95_ms": 0.0434,
+      "maximum_ms": 0.2744
     },
     "activity_read_200_records": {
       "samples": 200,
-      "median_ms": 0.4063,
-      "p95_ms": 0.5779,
-      "maximum_ms": 1.4664
+      "median_ms": 0.3984,
+      "p95_ms": 0.5007,
+      "maximum_ms": 0.6759
     },
     "activity_project_and_encode_200_records": {
       "samples": 200,
-      "median_ms": 0.3219,
-      "p95_ms": 0.4282,
-      "maximum_ms": 0.6637
+      "median_ms": 0.3226,
+      "p95_ms": 0.3932,
+      "maximum_ms": 0.4977
     },
     "private_analysis_workspace_create": {
       "samples": 100,
-      "median_ms": 0.0633,
-      "p95_ms": 0.0911,
-      "maximum_ms": 0.3343
+      "median_ms": 0.0623,
+      "p95_ms": 0.1022,
+      "maximum_ms": 0.3078
     },
     "deterministic_conversation_title": {
       "samples": 1000,
-      "median_ms": 0.0088,
-      "p95_ms": 0.0093,
-      "maximum_ms": 0.1022
+      "median_ms": 0.0089,
+      "p95_ms": 0.0092,
+      "maximum_ms": 0.0618
     }
   },
   "limitations": [
@@ -52,6 +52,6 @@
     "No desktop, Android, real-worker startup, or cross-platform comparison measured."
   ],
   "verification_date": "2026-12-05",
-  "network_guard": "Inherited libseccomp denial of non-Unix socket creation; self-test passed.",
-  "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439"
+  "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+  "network_guard": "Inherited libseccomp denial of non-Unix socket creation; self-test passed."
 }
