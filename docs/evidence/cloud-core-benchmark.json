@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic_local_core_overhead",
+  "platform": "Linux",
+  "architecture": "x86_64",
+  "python": "3.12.16",
+  "clock": "perf_counter_ns",
+  "model_calls": 0,
+  "network_requests": 0,
+  "native_input_actions": 0,
+  "measurements": {
+    "task_create_and_claim": {
+      "samples": 100,
+      "median_ms": 0.4559,
+      "p95_ms": 0.8306,
+      "maximum_ms": 5.398
+    },
+    "durable_activity_write": {
+      "samples": 300,
+      "median_ms": 0.0225,
+      "p95_ms": 0.067,
+      "maximum_ms": 0.7017
+    },
+    "activity_read_200_records": {
+      "samples": 200,
+      "median_ms": 0.4063,
+      "p95_ms": 0.5779,
+      "maximum_ms": 1.4664
+    },
+    "activity_project_and_encode_200_records": {
+      "samples": 200,
+      "median_ms": 0.3219,
+      "p95_ms": 0.4282,
+      "maximum_ms": 0.6637
+    },
+    "private_analysis_workspace_create": {
+      "samples": 100,
+      "median_ms": 0.0633,
+      "p95_ms": 0.0911,
+      "maximum_ms": 0.3343
+    },
+    "deterministic_conversation_title": {
+      "samples": 1000,
+      "median_ms": 0.0088,
+      "p95_ms": 0.0093,
+      "maximum_ms": 0.1022
+    }
+  },
+  "limitations": [
+    "Single-process local SQLite and filesystem microbenchmark.",
+    "No model initialization, inference, token latency, or HTTP/SSE transport measured.",
+    "No desktop, Android, real-worker startup, or cross-platform comparison measured."
+  ],
+  "verification_date": "2026-12-05",
+  "network_guard": "Inherited libseccomp denial of non-Unix socket creation; self-test passed.",
+  "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439"
+}

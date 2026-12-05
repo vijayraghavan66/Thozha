@@ -1,10 +1,47 @@
 # Thozha capability and parity matrix
 
 Last reviewed: 2026-12-05
-Branch: `codex/production-integration` (created from `feature/native-mac-computer-control` commit `966417699a9c129fa1481e33c73feacc2210efe2`).
-Evidence baseline: `966417699a9c129fa1481e33c73feacc2210efe2`, with the historical native-control, overlay, child-agent, chat-task, and event-stream acceptances below.
+Current branch: `codex/cloud-development`, based on verified integration commit
+`12f64d3a0d1d9e289bf9111a0b0354e5acc30f79`. The remote integration head matched
+that checkpoint when fetched. Historical native-control, overlay, Android,
+model, and browser acceptances below are inherited evidence; they were not
+repeated in this Linux cloud session.
 
 This is an evidence ledger, not a feature promise. Status labels describe the strongest verification available in the current checkout and prior isolated acceptance. Mocked or synthetic tests do not establish live OS, microphone, speaker, Android-device, or production acceptance.
+
+## Current cloud continuation
+
+The following entries supersede older statements below that coding, test
+verification, or computer children are unimplemented. Exact current test counts,
+environment failures, and measurements are recorded in
+[CLOUD_DEVELOPMENT_EVIDENCE.md](CLOUD_DEVELOPMENT_EVIDENCE.md). Setup is in
+[CLOUD_SETUP.md](CLOUD_SETUP.md); isolated worker provisioning is in
+[DEVELOPMENT_WORKER.md](DEVELOPMENT_WORKER.md).
+
+| Capability | Current implementation and evidence | Remaining acceptance |
+|---|---|---|
+| Coding children | Existing Supervisor now issues a separate child lease over an approved selected-file snapshot. A real broker enforces write/test/repair quotas, immutable original tests, and a sealed candidate. Host artifact/import integration runs against disposable files and explicit fake remote transport in tests. | Authenticated model plus provisioned isolated Linux worker. Test doubles do not establish live worker isolation. |
+| Independent code verification | A dependent child receives the sealed candidate in a separate task namespace with read-only source. Success requires a structured fixed-runner completion receipt, non-skipped tests, unchanged source hashes, an isolated namespace, and denied process access. Stdout cannot establish test success. Only the trusted parent can export/import. | Live worker mount/process-boundary acceptance and representative project tests. Current runner is Python unittest, not arbitrary language/build execution or attestation against hostile Python in the same interpreter. |
+| Computer children | One child per assistant parent, one inherited owner-authorized app, six native tools, no shell/files/descendants, exact approvals, active-parent validation, native observation/postcondition evidence, and tool-disabled parent synthesis. Unit and HTTP approval-resume tests exercise real Supervisor state. | Real Windows/macOS fixture input, ghost cursor, stop, DPI and human-interruption acceptance. No native input was performed in this cloud session. |
+| Research children | Optional bounded repository file reads now verify public repository metadata, pin a default-branch commit, walk regular tree entries, verify blob bytes, and retain content hash/provenance. README-only fallback is explicitly unpinned. Selected-file mode refuses fallback. | Live source-provider reliability and model-backed research. Offline HTTP fixtures verify protocol and rejection boundaries. |
+| Dependencies and recovery | Coding → verification dependency, existing bounded concurrency, parent synthesis, cancellation propagation, cleanup retries and unpublished-child recovery are durable. Child state changes are projected from real persisted events. | Authenticated worker restart/cancellation and stress acceptance. A synchronous inference thread is fenced and retains its slot until it actually exits. |
+| Windows native adapter | C# UI Automation/Win32/SendInput helper, per-monitor DPI manifest, exact executable/session/elevation policy, PrintWindow capture, ghost/target overlay, native input mutex, disposable fixture and build script. Python protocol tests run on Linux. | Windows compilation/self-test is configured in CI but has not run here; physical desktop behavior is unverified. |
+| Portable file privacy | Native current-user Windows DACL checks, fixed local ACL-supporting volumes, reparse/hardlink refusal, and private task directories; POSIX owner/mode checks remain. | Windows execution of the native ACL tests. |
+| Windows project I/O | Local-NTFS bounded snapshots, parent-relative no-reparse opens, interprocess locks, and recoverable journaled replacement preserve original access policy and concurrent owner edits. Originals remain backed up until durable commit. | Real Windows journal/ACL/reparse tests are configured but unexecuted here. Two no-replace renames leave a brief absent-target interval; multi-file import is not a filesystem-wide atomic transaction. ReFS, UNC and mapped aliases are refused. |
+| Image/document attachments | Shared bounded extraction retains macOS support and adds Linux/Windows PDFium/Tesseract helpers. Linux tests used real OCR for images/scanned PDFs and real embedded PDF text extraction. | Windows/macOS helper execution. This supplies extracted text to chat; it does not implement a general vision-model input pipeline. |
+| Response streaming | Existing Codex Web chat path streams final-answer deltas when tools are disabled. Supervisor tasks use durable activity events and parent-result publication; the fallback response path remains buffered. | Fresh live model time-to-first-token and browser transport measurement. |
+| Web continuity, memory and voice | Existing design, owner-bound conversations/titles, task/approval/cancellation controls, keyword-selected opt-in memory, explicit dictation and Listen/Stop remain. | Fresh Playwright execution is blocked by the Chromium download in this environment. Microphone, recognition, speaker and continuous-voice acceptance remain local. Memory is not embedding-based retrieval. |
+| Source setup and lifecycle | Cross-platform shell/PowerShell wrappers install locked dependencies, isolate state, configure owner authentication, start/status/stop owned runtime processes while preserving configured GUI app subtrees, and explicitly opt into native control and a selected-file worker profile. | Windows/macOS process execution and chosen model sign-in. |
+| Root CI | Path-selected Linux/Rust/backend/security, Web/Playwright, Windows helper/runtime, bounded macOS Python/helper/Swift, and Android JVM contract plus conditional genuine APK/unit/lint jobs. No production deployment job. | Remote branch publication and actual hosted-runner results; workflow source is not a green CI run. |
+| Android companion | Existing production Kotlin protocol is compiled by a dedicated JVM contract harness when Gradle is available; missing native packaging inputs are reported separately. Secure Vivo acceptance is documented. | Gradle download is blocked here; required TDLib native binary is absent. APK/device acceptance and notifications remain pending. |
+| Production reconciliation | Dedicated cloud branch and separate disposable state preserve the integration baseline. | Dirty/divergent Mac-only source and production databases must be reviewed locally before promotion. |
+
+## Inherited capability and acceptance history
+
+The entries and dated snapshots in this section preserve the integration
+branch's earlier evidence. Their hardware/model/browser outcomes are historical,
+not measurements from this cloud session. Use the current table above for the
+new child roles and portable implementations.
 
 | Capability | Status | Implementation | Verification / remaining work |
 |---|---|---|---|

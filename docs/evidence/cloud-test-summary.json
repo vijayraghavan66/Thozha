@@ -1,0 +1,115 @@
+{
+  "verification_date": "2026-12-05",
+  "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+  "source_commit": "53e505746e3f12916c97b16c9d65cbcd15609439",
+  "baseline": {
+    "tests": 10163,
+    "failures": 28,
+    "errors": 0,
+    "skipped": 76,
+    "passed": 10059,
+    "console_wall_seconds": 240.33,
+    "deselected": 71,
+    "parallel_workers": 0
+  },
+  "final_guarded_backend": {
+    "tests": 10519,
+    "failures": 17,
+    "errors": 0,
+    "skipped": 113,
+    "passed": 10389,
+    "console_wall_seconds": 119.99,
+    "parallel_workers": 2,
+    "additional_failure_ids_vs_classified_baseline": []
+  },
+  "failure_classification": {
+    "loopback_blocked_by_inherited_kernel_guard": [
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+      "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+      "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+      "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+      "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+      "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]"
+    ],
+    "unix_ipc_denied_by_cloud_host": [
+      "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+      "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+      "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+      "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+      "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+      "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping"
+    ]
+  },
+  "separate_reviewed_loopback_checks": {
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 9,
+    "console_wall_seconds": 2.12,
+    "external_network": "Not permitted by the scoped Python audit policy; no external subprocess/network fixtures selected."
+  },
+  "baseline_failures_resolved_or_platform_scoped": [
+    "tests.channels.test_channel_contract::test_connect_no_credentials_no_crash[whatsapp_baileys]",
+    "tests.engine.test_codex_sdk_web_tools::test_configured_codex_python_without_dependencies_falls_back_to_working_runtime",
+    "tests.engine.test_codex_sdk_web_tools::test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task",
+    "tests.security.test_authorization_policy::test_unquoted_temp_path_stops_before_following_sentence",
+    "tests.security.test_authorization_policy::test_finder_and_intellij_scopes_are_bound_to_owner_named_directories",
+    "tests.security.test_authorization_policy::test_public_research_scope_binds_exact_topic_source_count_and_workspace",
+    "tests.security.test_authorization_policy::test_finder_and_intellij_tools_are_limited_to_authorized_project_paths",
+    "tests.server.test_connectors_router::test_connect_granola_invalid_key_returns_400_keeps_existing",
+    "tests.server.test_connectors_router::test_connect_news_rss_requires_and_persists_feeds",
+    "tests.server.test_goal_routes::test_default_goal_adapter_requires_supervisor_finder_evidence_before_completion",
+    "tests.server.test_link_task_runner::test_plan_decision_closes_runner_wait_race_before_consuming_approval"
+  ],
+  "web": {
+    "unit_tests_passed": 70,
+    "test_files_passed": 19,
+    "duration_seconds": 5.13,
+    "eslint": "passed",
+    "typescript": "passed",
+    "production_build": "passed",
+    "build_seconds": 3.05,
+    "fresh_playwright": "blocked: official Chromium CDN returned HTTP 403"
+  },
+  "static": {
+    "critical_ruff_full_source_tests_scripts": "passed",
+    "git_diff_check": "passed"
+  },
+  "focused_nonadditive": {
+    "worker_sdk_research_broker": {
+      "passed": 268,
+      "skipped": 8
+    },
+    "native_mcp": {
+      "passed": 92,
+      "skipped": 2
+    },
+    "private_workspace_platform": {
+      "passed": 45,
+      "skipped": 28
+    },
+    "launcher_and_plan_binding": {
+      "passed": 26,
+      "skipped": 0
+    },
+    "goals": {
+      "passed": 28,
+      "skipped": 0
+    }
+  },
+  "hosted_ci": "not_run: branch publication blocked by unavailable write credentials",
+  "live_acceptance": {
+    "authenticated_model": "not_run",
+    "ssh_worker_isolation": "not_run",
+    "windows_native": "not_run",
+    "macos_native": "not_run",
+    "android_device": "not_run",
+    "production_cutover": "not_run"
+  }
+}
