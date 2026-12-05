@@ -1,0 +1,12 @@
+# Isolated archive-verification tools observed on 2026-12-05.
+# These warm uv's build cache; they are not backend runtime dependencies.
+hatch-vcs==0.5.0
+hatchling==1.33.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+setuptools==84.2.1
+setuptools-scm==10.3.4
+tomlkit==0.15.3
+trove-classifiers==2026.9.21.13
+vcs-versioning==2.6.0
