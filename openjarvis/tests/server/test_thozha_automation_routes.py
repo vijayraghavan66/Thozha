@@ -260,11 +260,12 @@ def test_request_cannot_choose_owner_and_idempotency_key_is_required(harness):
         ("interval", "2"),
         ("interval", "not-seconds"),
         ("once", "2020-01-01T00:00:00Z"),
-        (
+        pytest.param(
             "once",
             (datetime.now(timezone.utc) + timedelta(minutes=2))
             .replace(tzinfo=None)
             .isoformat(),
+            id="once-without-timezone",
         ),
         ("cron", "not a cron"),
     ],

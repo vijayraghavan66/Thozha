@@ -428,6 +428,43 @@ def test_engine_runs_one_finite_step_and_persists_retry_after(tmp_path):
         store.close()
 
 
+def test_engine_handles_lease_lost_during_planning_and_continues_due_batch(tmp_path):
+    store = _store(tmp_path)
+    executed = []
+    try:
+        cancelled_goal, _ = _create(store, key="goal-lease-cancel-0001")
+        next_goal, now = _create(store, key="goal-after-cancel-0001")
+
+        async def planner(view):
+            if view.goal_id == cancelled_goal.goal_id:
+                # Another owner request invalidates the claimed lease before
+                # prepare_step. Exercise the real store exception, not a mock.
+                store.cancel_goal(cancelled_goal.goal_id, OWNER, now=now)
+            return _plan()
+
+        async def executor(context):
+            executed.append(context.goal.goal_id)
+            return GoalStepResult(GoalDisposition.COMPLETED, "Read completed.")
+
+        engine = GoalEngine(
+            store, planner=planner, executor=executor, worker_id="lease-race-worker"
+        )
+        reports = asyncio.run(engine.run_due_once(now=now, limit=2))
+        by_goal = {report.goal_id: report for report in reports}
+        assert by_goal[cancelled_goal.goal_id].status == GoalStatus.CANCELLED
+        assert by_goal[cancelled_goal.goal_id].step_key is None
+        assert "superseded" in by_goal[cancelled_goal.goal_id].summary
+        assert executed == [next_goal.goal_id]
+        assert by_goal[next_goal.goal_id].status == GoalStatus.COMPLETED
+        assert store.get_goal(cancelled_goal.goal_id, OWNER).status == GoalStatus.CANCELLED
+        assert store._db.execute(
+            "SELECT COUNT(*) FROM goal_step_runs WHERE goal_id=?",
+            (cancelled_goal.goal_id,),
+        ).fetchone()[0] == 0
+    finally:
+        store.close()
+
+
 def test_engine_waits_full_retry_after_when_provider_delay_exceeds_retry_budget(tmp_path):
     store = _store(tmp_path)
 

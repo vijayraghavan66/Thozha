@@ -77,6 +77,34 @@ class CapabilityError(Exception):
         self.message = message
 
 
+def workspace_io_supported() -> bool:
+    """Whether the currently implemented project-file boundary is available.
+
+    Windows task-private evidence has a separate native ACL implementation.
+    Windows uses native handle reads and journaled replacement. Replacing
+    missing POSIX flags with zero is forbidden.
+    """
+    return (
+        sys.platform == "win32"
+        or os.name == "posix"
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in os.supports_dir_fd
+    )
+
+
+def require_workspace_io() -> None:
+    if not workspace_io_supported():
+        raise CapabilityError(
+            "WORKSPACE_PLATFORM_UNSUPPORTED",
+            "guarded project snapshots and atomic patch import are unavailable on this platform",
+        )
+
+
+def require_workspace_patch_io() -> None:
+    require_workspace_io()
+
+
 @dataclass(frozen=True)
 class CapabilitySpec:
     plan_id: str
@@ -139,6 +167,10 @@ def _check_relative(rel: str, allow_empty: bool = False) -> list[str]:
 
 
 def canonical_workspace(path: str) -> str:
+    require_workspace_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import canonical_workspace as windows_root
+        return windows_root(path)
     candidate = Path(os.path.abspath(os.path.expanduser(path)))
     _reject_workspace_symlinks(candidate)
     root = os.path.realpath(candidate)
@@ -193,6 +225,10 @@ def _resolve_inside(root: str, rel: str, *, for_write: bool) -> str:
 
 def _read_regular_file_nofollow(root: str, rel: str, max_bytes: int) -> bytes:
     """Read one bounded workspace file by walking directory FDs without following symlinks."""
+    require_workspace_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import read_file
+        return read_file(root, rel, max_bytes)
     parts = _check_relative(rel)
     directory_flag = getattr(os, "O_DIRECTORY", 0)
     nofollow_flag = getattr(os, "O_NOFOLLOW", 0)

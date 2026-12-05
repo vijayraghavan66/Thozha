@@ -33,6 +33,7 @@ from openjarvis.goals.models import (
     GoalStepResult,
     GoalValidationError,
     GoalWakeReason,
+    LeaseLost,
     ProviderPollDecision,
     SupervisorApprovalOutcome,
     normalize_datetime,

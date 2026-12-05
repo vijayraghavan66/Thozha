@@ -270,6 +270,7 @@ def test_terminal_child_state_emits_sanitized_persisted_parent_event(
         item
         for item in store.events(parent_id)
         if item["event_type"] == "agent.child_task.updated"
+        and item["payload"].get("state") == "COMPLETED"
     )
     assert event["payload"] == {
         "child_task_id": child_id,
@@ -277,6 +278,31 @@ def test_terminal_child_state_emits_sanitized_persisted_parent_event(
         "result_digest": child_digest,
     }
     assert "private child response" not in json.dumps(event["payload"])
+    states = [item["payload"]["state"] for item in store.events(parent_id)
+              if item["event_type"] == "agent.child_task.updated"]
+    assert states == ["RUNNING", "VERIFYING", "COMPLETED"]
+
+
+@pytest.mark.parametrize("tamper", ["owner", "parent", "capabilities"])
+def test_child_lifecycle_projection_revalidates_persisted_relationship(tmp_path, monkeypatch, tamper):
+    store = SupervisorStore(str(tmp_path / "supervisor.db"), run_recovery=False)
+    _bind_canonical_store(monkeypatch, store)
+    parent_id = _active_parent(store)
+    with bind_task(parent_id, source="jarvis_link", scope="read_only",
+                   allowed_capabilities=frozenset({"file:read", "agent:spawn"})):
+        child_id = json.loads(AgentSpawnTool().execute(agent_type="link", query="Read supplied context").content)["task_id"]
+    child = store.get_task(child_id)
+    metadata = json.loads(child["recovery_json"])
+    with store._tx() as db:
+        if tamper == "capabilities":
+            db.execute("UPDATE tasks SET capabilities_json='[\"file:write\"]' WHERE id=?", (child_id,))
+        else:
+            metadata["owner_actor" if tamper == "owner" else "parent_task_id"] = "b" * 32
+            db.execute("UPDATE tasks SET recovery_json=? WHERE id=?", (json.dumps(metadata), child_id))
+    store.transition(child_id, "PLANNING", step="private task prompt")
+    assert not [event for event in store.events(parent_id)
+                if event["event_type"] == "agent.child_task.updated"]
+    store.close()
 
 
 def test_child_scope_is_not_a_public_task_creation_scope(tmp_path):

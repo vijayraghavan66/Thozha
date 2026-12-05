@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+
 from openjarvis.core.types import Message, Role
 from openjarvis.engine import codex_sdk
 from openjarvis.tasks.supervisor import SupervisorStore
@@ -26,6 +27,16 @@ def test_configured_codex_python_without_dependencies_falls_back_to_working_runt
     launcher.parent.mkdir(parents=True)
     launcher.symlink_to(sys.executable)
     monkeypatch.setenv("OPENJARVIS_PYTHON", str(launcher))
+    run = codex_sdk.subprocess.run
+    monkeypatch.setattr(
+        codex_sdk.subprocess,
+        "run",
+        lambda argv, **kwargs: (
+            SimpleNamespace(returncode=1)
+            if argv[0] == str(launcher)
+            else run(argv, **kwargs)
+        ),
+    )
 
     project_python = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
     expected = project_python if project_python.is_file() else Path(sys.executable)
@@ -49,7 +60,8 @@ def test_supervisor_delegation_is_dynamic_and_discloses_current_child_limits():
     assert "waits for terminal child states" in instructions
     assert "tool-disabled synthesis pass" in instructions
     assert "For repository research or independent public-source claim verification" in instructions
-    assert "Coding and computer child roles are not yet implemented" in instructions
+    assert "separate internal coding and code-verification children" in instructions
+    assert "jarvis_supervisor.delegate_computer_work" in instructions
     assert "code/test verification is not implemented by the public-source verifier" in instructions
 
 
@@ -171,16 +183,20 @@ def test_codex_startup_guard_refuses_cancelled_task(tmp_path):
     store.close()
 
 
-def test_development_mcp_child_inherits_isolated_openjarvis_home(
+def test_development_mcp_uses_authoritative_supervisor_database(
     tmp_path, monkeypatch
 ):
+    from openjarvis.tasks import supervisor
     from openjarvis.tasks.supervisor import bind_task
 
     home = tmp_path / "isolated-openjarvis"
     task_db = str(home / "supervisor.db")
     monkeypatch.setenv("OPENJARVIS_HOME", str(home))
-    monkeypatch.setenv("JARVIS_SUPERVISOR_DB", task_db)
+    monkeypatch.setenv("JARVIS_SUPERVISOR_DB", str(tmp_path / "stale-supervisor.db"))
     monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.setattr(
+        supervisor, "get_supervisor_store", lambda: SimpleNamespace(db_path=task_db)
+    )
 
     with bind_task("c" * 32, source="jarvis_link", scope="development"):
         overrides = set(codex_sdk._config_overrides("basic"))
@@ -362,8 +378,8 @@ def test_mac_read_scope_enables_only_fixed_mac_bridge_and_disables_shell(
     assert "features.unified_exec_tty=false" in overrides
     assert not any("JARVIS_SUPERVISOR_AUTO_AUTHORIZED" in value for value in overrides)
 
-    from openjarvis.tasks.supervisor import bind_task
     from openjarvis.tasks import supervisor
+    from openjarvis.tasks.supervisor import bind_task
 
     test_db = str(tmp_path / "supervisor.db")
     monkeypatch.setattr(
@@ -480,6 +496,7 @@ def test_read_only_link_scope_enables_only_fixed_disk_tool(tmp_path, monkeypatch
 
 def test_mac_mcp_uses_explicit_supervisor_db_path(monkeypatch, tmp_path):
     import importlib.util
+
     from openjarvis.tasks import supervisor
 
     module_path = (
@@ -786,7 +803,10 @@ def test_link_capability_sets_keep_mac_diagnostics_separate_from_read_only():
 
 
 def test_child_read_only_scope_disables_all_codex_tool_servers(tmp_path, monkeypatch):
-    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
+    from openjarvis.engine.codex_sdk import (
+        _config_overrides,
+        _working_directory_for_current_task,
+    )
     from openjarvis.tasks.supervisor import bind_task
     from openjarvis.tasks.task_workspace import TaskWorkspace
 
@@ -815,7 +835,10 @@ def test_child_read_only_scope_disables_all_codex_tool_servers(tmp_path, monkeyp
 
 
 def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monkeypatch):
-    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
+    from openjarvis.engine.codex_sdk import (
+        _config_overrides,
+        _working_directory_for_current_task,
+    )
     from openjarvis.tasks import supervisor
     from openjarvis.tasks.task_workspace import TaskWorkspace
 
@@ -847,7 +870,10 @@ def test_research_child_codex_profile_exposes_only_public_reader(tmp_path, monke
 
 
 def test_verification_child_codex_profile_is_read_only_and_repository_scoped(tmp_path, monkeypatch):
-    from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
+    from openjarvis.engine.codex_sdk import (
+        _config_overrides,
+        _working_directory_for_current_task,
+    )
     from openjarvis.tasks import supervisor
     from openjarvis.tasks.task_workspace import TaskWorkspace
 
@@ -1109,6 +1135,7 @@ def test_supervised_desktop_observe_accepts_only_bounded_allowlisted_scope(
     store.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires real macOS system facts")
 def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
     tmp_path, monkeypatch
 ):
@@ -1165,6 +1192,7 @@ def test_mac_read_mcp_process_audits_fixed_tool_against_active_scoped_task(
 def test_development_mcp_child_inherits_isolated_openjarvis_home(
     tmp_path, monkeypatch
 ):
+    from openjarvis.tasks import supervisor
     from openjarvis.tasks.supervisor import bind_task
 
     home = tmp_path / "isolated-openjarvis"
@@ -1173,11 +1201,16 @@ def test_development_mcp_child_inherits_isolated_openjarvis_home(
     monkeypatch.setenv("JARVIS_SUPERVISOR_DB", task_db)
     monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(tmp_path / "workspace"))
 
-    with bind_task("c" * 32, source="jarvis_link", scope="development"):
-        overrides = set(codex_sdk._config_overrides("basic"))
+    store = SupervisorStore(task_db, run_recovery=False)
+    monkeypatch.setattr(supervisor, "get_supervisor_store", lambda: store)
+    try:
+        with bind_task("c" * 32, source="jarvis_link", scope="development"):
+            overrides = set(codex_sdk._config_overrides("basic"))
 
-    assert f"mcp_servers.jarvis_dev.env.OPENJARVIS_HOME={json.dumps(str(home))}" in overrides
-    assert f"mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB={json.dumps(task_db)}" in overrides
+        assert f"mcp_servers.jarvis_dev.env.OPENJARVIS_HOME={json.dumps(str(home))}" in overrides
+        assert f"mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB={json.dumps(task_db)}" in overrides
+    finally:
+        store.close()
 
 
 def test_mac_read_mcp_refuses_missing_supervisor_task_context(monkeypatch):

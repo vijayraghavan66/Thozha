@@ -1,0 +1,5 @@
+{
+  "identity_file": "/absolute/private/path/dedicated-worker-identity",
+  "known_hosts_file": "/absolute/private/path/pinned-worker-known-hosts",
+  "workspace_root": "/absolute/owner/home/Documents/Jarvis-Lab/agent-evaluation/taskflow"
+}

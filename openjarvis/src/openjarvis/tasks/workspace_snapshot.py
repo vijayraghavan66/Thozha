@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import sys
 
 from openjarvis.tasks.dev_capability import (
     CapabilityError,
@@ -29,6 +30,10 @@ def snapshot_files(
         raise CapabilityError(
             "INVALID_SNAPSHOT", "file selection must be nonempty and unique"
         )
+    if sys.platform == "win32" and len({path.casefold() for path in paths}) != len(paths):
+        raise CapabilityError(
+            "INVALID_SNAPSHOT", "Windows file selections must be case-insensitively unique"
+        )
     if not 0 < max_bytes <= 4 * 1024 * 1024:
         raise CapabilityError("INVALID_SNAPSHOT", "invalid snapshot size limit")
     result: dict[str, bytes] = {}
@@ -41,6 +46,13 @@ def snapshot_files(
             raise CapabilityError(
                 "PATH_DENIED", "hidden paths, Git metadata, and VM marker are excluded"
             )
+        if sys.platform == "win32":
+            from openjarvis.tasks.windows_workspace_io import read_file
+
+            data = read_file(root, rel, max_bytes - total, limit_code="SNAPSHOT_LIMIT")
+            result[rel] = data
+            total += len(data)
+            continue
         fds: list[int] = []
         try:
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

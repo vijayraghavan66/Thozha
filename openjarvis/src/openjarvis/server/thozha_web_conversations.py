@@ -20,10 +20,7 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sqlite3
-import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -39,6 +36,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from openjarvis.core.paths import get_config_dir
+from openjarvis.server.document_extraction import (
+    AttachmentProcessingError,
+    extract_document_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,14 +58,6 @@ _ALLOWED_ATTACHMENT_TYPES = {
     "image/jpeg": ".jpg",
     "application/pdf": ".pdf",
 }
-
-
-class AttachmentProcessingError(RuntimeError):
-    """Safe attachment parser failure; never includes OCR text or file path."""
-
-    def __init__(self, code: str):
-        self.code = code
-        super().__init__(code)
 
 
 def _validate_attachment_bytes(data: bytes, content_type: str) -> None:
@@ -97,61 +90,6 @@ def _safe_attachment_name(value: str | None, content_type: str) -> str:
         bounded.append(char)
         used_bytes += char_bytes
     return ("".join(bounded) or "attachment") + suffix
-
-
-def extract_document_text(data: bytes, content_type: str) -> tuple[str, int]:
-    """Extract text with macOS Vision/PDFKit; never executes document contents."""
-    if sys.platform != "darwin":
-        raise AttachmentProcessingError("ocr_runtime_unavailable")
-    swift = Path("/usr/bin/swift")
-    script = Path(__file__).with_name("thozha_document_ocr.swift")
-    if not swift.is_file() or not script.is_file():
-        raise AttachmentProcessingError("ocr_runtime_unavailable")
-    with tempfile.TemporaryDirectory(prefix="thozha-ocr-") as temp_dir:
-        os.chmod(temp_dir, 0o700)
-        suffix = _ALLOWED_ATTACHMENT_TYPES.get(content_type)
-        if suffix is None:
-            raise AttachmentProcessingError("unsupported_media_type")
-        path = Path(temp_dir) / (uuid.uuid4().hex + suffix)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-        environment = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(Path.home()),
-            "TMPDIR": temp_dir,
-        }
-        try:
-            result = subprocess.run(
-                [str(swift), str(script), str(path), content_type],
-                cwd="/",
-                env=environment,
-                capture_output=True,
-                timeout=45,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise AttachmentProcessingError("ocr_timeout") from exc
-        except OSError as exc:
-            raise AttachmentProcessingError("ocr_runtime_unavailable") from exc
-        if result.returncode != 0:
-            error = result.stderr.decode("utf-8", errors="replace")[-256:]
-            if "noText" in error:
-                raise AttachmentProcessingError("no_readable_text")
-            if "pageLimit" in error or "imageLimit" in error or "outputLimit" in error:
-                raise AttachmentProcessingError("document_limit_exceeded")
-            raise AttachmentProcessingError("document_decode_failed")
-        try:
-            parsed = json.loads(result.stdout)
-            text = parsed["text"]
-            pages = parsed["page_count"]
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise AttachmentProcessingError("ocr_output_invalid") from exc
-        if not isinstance(text, str) or not text.strip() or len(text) > _MAX_ATTACHMENT_TEXT_CHARS:
-            raise AttachmentProcessingError("no_readable_text")
-        if isinstance(pages, bool) or not isinstance(pages, int) or not 1 <= pages <= 10:
-            raise AttachmentProcessingError("document_limit_exceeded")
-        return text, pages
 
 
 class ConversationCreate(BaseModel):

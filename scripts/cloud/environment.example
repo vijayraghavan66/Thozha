@@ -1,0 +1,13 @@
+# Documentation only. Do not store secrets here or source it without replacing
+# the paths for a disposable test checkout. The launcher builds its own env.
+OPENJARVIS_NO_UPDATE_CHECK=1
+PYTHONPATH=/absolute/checkout/jarvis-link/host/src
+THOZHA_E2E_PYTHON=/absolute/checkout/openjarvis/.venv/bin/python
+THOZHA_E2E_WORKSPACE_PORT=45837
+THOZHA_E2E_API_PORT=45838
+THOZHA_E2E_CONTROL_PORT=45933
+THOZHA_E2E_CONTROL_API_PORT=45934
+
+# No passwords, tokens, signed-in profile contents, or real paired-device IDs.
+# No JARVIS_DEV_WORKER_CONFIG is set until worker preflight is independently
+# validated for the current adapter and host.

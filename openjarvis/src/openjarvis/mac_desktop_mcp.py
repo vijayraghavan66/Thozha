@@ -31,6 +31,12 @@ from openjarvis.security.mac_mcp_policy import (
     open_app_mcp_enabled,
     record_open_app_event,
 )
+from openjarvis.security.private_files import (
+    check_private_file,
+    ensure_private_directory,
+    read_private_bytes,
+    write_private_bytes,
+)
 from openjarvis.tasks.task_workspace import TaskWorkspace
 
 MODE = os.environ.get("JARVIS_DESKTOP_MODE", "basic").lower()
@@ -52,6 +58,10 @@ _PERSISTENT_COMPUTER_BRIDGE = None
 _PERSISTENT_COMPUTER_BRIDGE_LOCK = threading.Lock()
 MAC_CONTROL_VENDOR = Path(__file__).resolve().parent / "mac_control_vendor" / "opencomputer"
 MAC_CONTROL_BRIDGE = MAC_CONTROL_VENDOR / "thozha-bridge.mjs"
+COMPUTER_CHILD_TOOLS = frozenset({
+    "desktop_status", "desktop_apps", "desktop_observe", "computer_use_observe",
+    "desktop_action", "computer_use_action",
+})
 
 
 class _PersistentComputerBridge:
@@ -68,6 +78,7 @@ class _PersistentComputerBridge:
             encoding="utf-8",
             bufsize=1,
             env=env,
+            creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0),
         )
         self.responses: queue.Queue[str | None] = queue.Queue()
         self.lock = threading.Lock()
@@ -119,6 +130,7 @@ class _PersistentComputerBridge:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait(timeout=2)
 
 
 def _close_persistent_computer_bridge() -> None:
@@ -132,11 +144,26 @@ atexit.register(_close_persistent_computer_bridge)
 
 def _mac_control_allowed_apps() -> frozenset[str]:
     """Return the administrator-configured exact bundle IDs; wildcard is never accepted."""
-    raw = os.environ.get("THOZHA_MAC_CONTROL_ALLOWED_APPS", "")
-    values = [item.strip() for item in raw.split(",") if item.strip()]
-    if any(not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", item) for item in values):
-        return frozenset()
-    return frozenset(values)
+    if sys.platform == "win32":
+        from openjarvis.windows_desktop import configured_apps
+
+        allowed = frozenset(configured_apps())
+    else:
+        raw = os.environ.get("THOZHA_MAC_CONTROL_ALLOWED_APPS", "")
+        values = [item.strip() for item in raw.split(",") if item.strip()]
+        if any(not re.fullmatch(r"[A-Za-z0-9._-]{3,255}", item) for item in values):
+            return frozenset()
+        allowed = frozenset(values)
+    if MODE == "computer_child":
+        from openjarvis.tasks.computer_children import validate_computer_child
+
+        try:
+            task = validate_computer_child(_supervisor_store(), _SUPERVISOR_TASK_ID)
+            app = json.loads(task.get("recovery_json") or "{}").get("computer_app")
+        except (PermissionError, ValueError):
+            return frozenset()
+        allowed &= {app}
+    return allowed
 
 def _mac_control_background_apps() -> frozenset[str]:
     """Apps explicitly reviewed for background AXPress-only actions."""
@@ -181,10 +208,17 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
         return "Unexpected desktop action fields are not accepted."
     app = args.get("app")
     if not isinstance(app, str) or app not in _mac_control_allowed_apps():
-        return "This exact application is not in the administrator's native Mac allowlist."
+        platform_name = "Windows" if sys.platform == "win32" else "Mac"
+        return f"This exact application is not in the administrator's native {platform_name} allowlist."
     action = args.get("action")
     if action not in {"launch", "click", "type_text", "press_key"}:
         return "Unsupported native desktop action."
+    if sys.platform == "win32":
+        from openjarvis.windows_desktop import action_validation_error
+
+        windows_error = action_validation_error(args)
+        if windows_error:
+            return windows_error
     interaction_mode = args.get("interactionMode")
     if interaction_mode not in {"foreground", "non_interrupting"}:
         return "Choose an explicit foreground or non-interrupting interaction mode."
@@ -250,7 +284,9 @@ def _desktop_action_validation_error(args: dict[str, Any]) -> str | None:
     if action == "press_key":
         if set(args) - {"app", "pid", "action", "selector", "precondition", "expected", "windowTitle", "key", "interactionMode"}:
             return "Key press accepts only a bounded key and selector."
-        if args.get("key") not in {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right", "PageDown", "PageUp", "Home", "End", "F12", "cmd+alt+i", "cmd+l", "cmd+f"}:
+        keys = {"Return", "Tab", "Escape", "Space", "Delete", "Up", "Down", "Left", "Right", "PageDown", "PageUp", "Home", "End", "F12"}
+        keys |= {"ctrl+shift+i", "ctrl+l", "ctrl+f"} if sys.platform == "win32" else {"cmd+alt+i", "cmd+l", "cmd+f"}
+        if args.get("key") not in keys:
             return "Key is outside the supported bounded key set."
     return None
 
@@ -528,6 +564,24 @@ def _desktop_action_approval_reason(args: dict[str, Any]) -> str:
 
 def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the pinned local accessibility bridge with a fixed allowlist and no shell."""
+    if MODE == "computer_child":
+        tool = {
+            "status": "desktop_status", "apps": "desktop_apps",
+            "observe": "desktop_observe", "visual_observe": "computer_use_observe",
+            "action": "desktop_action", "visual_action": "computer_use_action",
+        }.get(operation)
+        error = _computer_child_context_error(tool, args or {})
+        if error or operation not in {"status", "apps", "observe", "visual_observe", "action", "visual_action"}:
+            raise PermissionError("COMPUTER_CHILD_CONTEXT_INVALID")
+    if sys.platform == "win32":
+        from openjarvis.windows_desktop import run_windows
+
+        result = run_windows(
+            operation, args or {}, task_id=_SUPERVISOR_TASK_ID,
+            bridge_factory=_PersistentComputerBridge,
+            allowed_apps=_mac_control_allowed_apps() if MODE == "computer_child" else None,
+        )
+        return _native_result_for_task(result)
     if sys.platform != "darwin":
         raise RuntimeError("NATIVE_MACOS_REQUIRED")
     if operation not in {"status", "apps", "observe", "action", "browser", "visual_observe", "visual_action", "open_project", "finder_file"}:
@@ -598,6 +652,15 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
         "THOZHA_OVERLAY_GUIDANCE_ONLY": "1" if _SUPERVISOR_TASK_ID else "0",
         "OPENCOMPUTER_LOG": "0",
     })
+    if MODE == "computer_child":
+        child_env["THOZHA_MAC_CONTROL_ALLOWED_APPS"] = ",".join(sorted(allowed))
+        child_env["THOZHA_NATIVE_COMPUTER_CHILD"] = "1"
+        child_env["OPENCOMPUTER_BACKGROUND_APPS"] = ",".join(sorted(_mac_control_background_apps() & allowed))
+        child_env["OPENCOMPUTER_BACKGROUND_APP_PATHS"] = json.dumps({
+            app: path for app, path in _mac_control_background_app_paths().items() if app in allowed
+        })
+    else:
+        child_env.pop("THOZHA_NATIVE_COMPUTER_CHILD", None)
     if operation == "browser" or bundle == "agent-browser":
         if operation != "browser":
             profile = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_browser_profile()
@@ -617,7 +680,7 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
         child_env["THOZHA_OVERLAY_GUIDANCE_ONLY"] = "1"
         child_env["THOZHA_NATIVE_OVERLAY_PERSISTENT"] = "1"
         child_env["OPENCOMPUTER_OVERLAY"] = "1"
-        child_env["OPENCOMPUTER_APPS"] = ",".join(sorted(allowed | {"agent-browser"}))
+        child_env["OPENCOMPUTER_APPS"] = ",".join(sorted(allowed if MODE == "computer_child" else allowed | {"agent-browser"}))
         signature = (
             node,
             str(helper),
@@ -661,7 +724,20 @@ def _run_opencomputer(operation: str, args: dict[str, Any] | None = None) -> dic
         elif code == "SCREEN_RECORDING_REQUIRED":
             message = "macOS Screen Recording permission is required for this operation. Grant it in System Settings → Privacy & Security → Screen Recording, then restart the Thozha host."
         raise RuntimeError(f"{code}: {message}")
-    return response["result"]
+    return _native_result_for_task(response["result"])
+
+
+def _native_result_for_task(result: dict[str, Any]) -> dict[str, Any]:
+    """Do not reveal another application's foreground identity to a child."""
+    if MODE != "computer_child":
+        return result
+    if _computer_child_context_error():
+        raise PermissionError("COMPUTER_CHILD_CONTEXT_INVALID")
+    allowed = _mac_control_allowed_apps()
+    for state in [result, *(result.get(key) for key in ("state", "beforeSnapshot", "afterSnapshot"))]:
+        if isinstance(state, dict) and "frontmostApp" in state and state["frontmostApp"] not in allowed:
+            state["frontmostApp"] = "outside task scope"
+    return result
 
 
 def _desktop_action_preflight_error(args: dict[str, Any]) -> str | None:
@@ -835,9 +911,7 @@ def _store_computer_use_observation(app: str, pid: int, picture: dict[str, Any])
         or not isinstance(record["scale"], (int, float))
     ):
         raise RuntimeError("COMPUTER_USE_OBSERVATION_INCOMPLETE")
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(record, handle, separators=(",", ":"))
+    write_private_bytes(target, json.dumps(record, separators=(",", ":")).encode("utf-8"))
     return observation_id
 
 
@@ -847,24 +921,21 @@ def _store_computer_use_screenshot(data: bytes, *, phase: str) -> tuple[str, str
     digest = hashlib.sha256(data).hexdigest()
     root = TaskWorkspace(_SUPERVISOR_TASK_ID).ensure_computer_use_dir()
     evidence = root / "Evidence"
-    evidence.mkdir(mode=0o700, exist_ok=True)
-    TaskWorkspace._check_private_directory(evidence)
+    ensure_private_directory(evidence)
     target = evidence / f"{phase}-{digest[:24]}.png"
     try:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        write_private_bytes(target, data)
     except FileExistsError:
-        info = target.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+        existing = read_private_bytes(target, max_bytes=16 * 1024 * 1024)
+        if hashlib.sha256(existing).hexdigest() != digest:
             raise PermissionError("COMPUTER_USE_EVIDENCE_COLLISION")
-    else:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
     cutoff = time.time() - 30 * 24 * 60 * 60
     artifacts: list[tuple[float, Path]] = []
     for item in evidence.iterdir():
         try:
+            check_private_file(item)
             info = item.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and item.suffix == ".png":
+            if item.suffix == ".png":
                 if info.st_mtime < cutoff:
                     item.unlink()
                 else:
@@ -878,18 +949,12 @@ def _store_computer_use_screenshot(data: bytes, *, phase: str) -> tuple[str, str
 
 def _consume_computer_use_observation(observation_id: str, app: str) -> dict[str, Any]:
     target = _computer_use_observation_file(observation_id)
-    fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        os.close(fd)
-        raise PermissionError("COMPUTER_USE_OBSERVATION_UNSAFE")
-    with os.fdopen(fd, "r", encoding="utf-8") as handle:
-        record = json.load(handle)
+    record = json.loads(read_private_bytes(target, max_bytes=16 * 1024))
     if (
         record.get("task_id") != _SUPERVISOR_TASK_ID
         or record.get("app") != app
         or not isinstance(record.get("created_at"), (int, float))
-        or time.time() - float(record["created_at"]) > 12
+        or not 0 <= time.time() - float(record["created_at"]) <= 12
     ):
         raise PermissionError("STALE_OBSERVATION")
     target.unlink()
@@ -1303,6 +1368,25 @@ def _record_desktop_event(stage: str, *, tool: str, app: str = "", success: bool
     return True
 
 
+def _computer_child_context_error(name: str | None = None, args: dict[str, Any] | None = None) -> str | None:
+    """Recheck the active owner-bound child and parent before every operation."""
+    if MODE != "computer_child":
+        return None
+    if not _SUPERVISOR_TASK_ID:
+        return "A native computer child requires a bound Supervisor task."
+    from openjarvis.tasks.computer_children import validate_computer_child
+
+    try:
+        task = validate_computer_child(_supervisor_store(), _SUPERVISOR_TASK_ID)
+        if name in COMPUTER_CHILD_TOOLS - {"desktop_status", "desktop_apps"}:
+            metadata = json.loads(task.get("recovery_json") or "{}")
+            if not isinstance(args, dict) or args.get("app") != metadata.get("computer_app"):
+                return "This computer child can operate only its one inherited application; scope expansion requires the parent."
+    except (PermissionError, ValueError):
+        return "The computer child or its owner-bound parent is no longer authorized."
+    return None
+
+
 def _authorization_decision(name: str, args: dict[str, Any], *, stage: str):
     from openjarvis.security.authorization_policy import (
         PolicyDecision,
@@ -1313,6 +1397,10 @@ def _authorization_decision(name: str, args: dict[str, Any], *, stage: str):
 
     if not _SUPERVISOR_TASK_ID:
         return PolicyDecision("DENIED", "no Supervisor task is bound to this operation")
+    if MODE == "computer_child":
+        child_error = _computer_child_context_error(name, args)
+        if child_error or name not in COMPUTER_CHILD_TOOLS:
+            return PolicyDecision("DENIED", child_error or "this computer child allows only scoped native operations")
     store = _supervisor_store()
     task = store.get_task(_SUPERVISOR_TASK_ID)
     if task is None:
@@ -1347,6 +1435,10 @@ def _risk_decision(name: str, args: dict[str, Any], *, stage: str):
 
     if not _SUPERVISOR_TASK_ID:
         return PolicyDecision("DENIED", "no Supervisor task is bound to the operation")
+    if MODE == "computer_child":
+        child_error = _computer_child_context_error(name, args)
+        if child_error or name not in COMPUTER_CHILD_TOOLS:
+            return PolicyDecision("DENIED", child_error or "this computer child allows only scoped native operations")
     store = _supervisor_store()
     task = store.get_task(_SUPERVISOR_TASK_ID)
     operation = f"mcp:jarvis_mac:{name}"
@@ -1637,19 +1729,27 @@ def _begin_mac_read_audit(operation: str):
         raise
 
 def tool_list():
+    if MODE == "computer_child" and _computer_child_context_error():
+        return []
     if MODE in {"research", "verification"}:
         role_label = "verification" if MODE == "verification" else "research"
         return [
             {
                 "name": "background_research_read_repository",
                 "description": (
-                    "Read metadata and a bounded README excerpt from one exact public GitHub "
-                    f"repository URL in the owner-authorized {role_label} scope. No other network "
+                    "Read metadata and a bounded README excerpt, or one exact repository-relative "
+                    "text file selected with path, from a public GitHub "
+                    f"repository URL in the owner-authorized {role_label} scope. "
+                    "Return commit/path/content-hash provenance when the source is pinned. "
+                    "README-only or unpinned evidence does not establish implementation behavior. No other network "
                     f"or file operation is available to a {role_label} child."
                 ),
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"url": {"type": "string", "maxLength": 512}},
+                    "properties": {
+                        "url": {"type": "string", "maxLength": 512},
+                        "path": {"type": "string", "minLength": 1, "maxLength": 512},
+                    },
                     "required": ["url"],
                     "additionalProperties": False,
                 },
@@ -1666,7 +1766,7 @@ def tool_list():
     ]
     if MODE in {"mac_read", "read", "control", "workspace"}:
         common.append({"name":"get_system_info","description":"Read the macOS product version and uptime seconds. This is read-only and accepts no arguments.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}})
-    if MODE in {"read","control","workspace"}:
+    if MODE in {"read","control","workspace","computer_child"}:
         common += [
           {"name":"desktop_status","description":"Read macOS Accessibility/Screen Recording permission status and the foreground app only when it is in the administrator allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"desktop_apps","description":"List only running applications explicitly allowed by the administrator's exact bundle-ID allowlist.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
@@ -1675,7 +1775,7 @@ def tool_list():
           {"name":"get_active_app","description":"Read only the foreground app identity when it is in the administrator and owner task allowlists; unrelated app names and window titles are redacted.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
           {"name":"capture_screen","description":"Capture the current screen for visual analysis; screenshot is sent to GPT-6 Luna.","inputSchema":{"type":"object","properties":{},"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False,"idempotentHint":True,"openWorldHint":False}},
         ]
-    if MODE in {"control","workspace"}:
+    if MODE in {"control","workspace","computer_child"}:
         common += [
           {
             "name": "desktop_action",
@@ -1724,9 +1824,12 @@ def tool_list():
             },
             {
                 "name": "background_research_read_repository",
-                "description": "Read metadata and a README excerpt from one public GitHub repository explicitly named by the owner.",
+                "description": "Read metadata and a bounded README excerpt, or one exact repository-relative text file selected with path, from a public GitHub repository explicitly named by the owner. Return source path, commit and content-hash provenance when pinned. Reading a README alone does not verify the implementation.",
                 "inputSchema": {
-                    "type": "object", "properties": {"url": {"type": "string"}},
+                    "type": "object", "properties": {
+                        "url": {"type": "string", "maxLength": 512},
+                        "path": {"type": "string", "minLength": 1, "maxLength": 512},
+                    },
                     "required": ["url"], "additionalProperties": False,
                 },
             },
@@ -1783,6 +1886,12 @@ def tool_list():
         })
     if not open_app_mcp_enabled():
         common = [tool for tool in common if tool.get("name") != "open_app"]
+    if MODE == "computer_child":
+        common = [tool for tool in common if tool["name"] in COMPUTER_CHILD_TOOLS]
+    if sys.platform == "win32":
+        from openjarvis.windows_desktop import tools_for_windows
+
+        common = tools_for_windows(common)
     return common
 
 def _run_background_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1864,13 +1973,32 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
     try:
         if name == "background_research_read_repository":
             url = args["url"]
-            store.record_event(task_id, "research.repository_started", {"url": url})
-            result = read_public_repository(url)
+            source_kind = "file" if "path" in args else "readme"
+            store.record_event(task_id, "research.repository_started", {
+                "url": url,
+                "source_kind": source_kind,
+                **({"source_path": args["path"]} if "path" in args else {}),
+            })
+            result = read_public_repository(url, path=args["path"]) if "path" in args else read_public_repository(url)
             current = store.get_task(task_id)
             if current is None or current["state"] != "RUNNING":
                 return text_result("The task ended during research.", True)
             event_type = "research.repository_read"
-            evidence = {"url": url, "readme_sha256": result["readme_sha256"]}
+            evidence = {"url": url, "source_kind": source_kind}
+            for key in ("readme_sha256", "source_sha256"):
+                value = result.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+                    evidence[key] = value
+            source_path = result.get("source_path")
+            if isinstance(source_path, str) and 1 <= len(source_path) <= 512:
+                evidence["source_path"] = source_path
+            commit = result.get("commit")
+            if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit):
+                evidence["commit"] = commit
+            evidence["source_pinned"] = result.get("source_pinned") is True and "commit" in evidence
+            representation = result.get("source_representation")
+            if representation in {"git_blob_utf8", "rendered_html_text"}:
+                evidence["source_representation"] = representation
         else:
             projects = set(scoped[0]["repository_research"]["projects"])
             retrieved = {
@@ -1928,6 +2056,10 @@ def _run_background_research_tool(name: str, args: dict[str, Any]) -> dict[str, 
 
 
 def call_tool(name,args):
+    if MODE == "computer_child":
+        child_error = _computer_child_context_error(name, args)
+        if child_error or name not in COMPUTER_CHILD_TOOLS:
+            return text_result(child_error or "This child allows only six scoped native computer tools.", True)
     if MODE in {"research", "verification"} and name != "background_research_read_repository":
         return text_result("This child role allows only the fixed owner-scoped GitHub reader.", True)
     if name in {"click", "type_text", "press_key", "scroll"}:
@@ -1937,6 +2069,8 @@ def call_tool(name,args):
             True,
         )
     if not isinstance(args, dict): return text_result("Mac tool arguments must be an object.", True)
+    if sys.platform == "win32" and name not in {tool["name"] for tool in tool_list()}:
+        return text_result("This operation is not implemented by the Windows desktop adapter.", True)
     from openjarvis.security.authorization_policy import requires_interactive_session
 
     if requires_interactive_session(name):
@@ -2041,9 +2175,9 @@ def call_tool(name,args):
             return text_result(f"{name} failed safely ({code}).", True)
     desktop_read_tools = {"desktop_status", "desktop_apps", "desktop_observe", "computer_use_observe"}
     if name in desktop_read_tools:
-        if MODE not in {"read", "control"}:
+        if MODE not in {"read", "control", "computer_child"}:
             return text_result("This task has no native desktop observation capability.", True)
-        if name != "desktop_observe" and args:
+        if name in {"desktop_status", "desktop_apps"} and args:
             return text_result("This read-only desktop tool does not accept arguments.", True)
         if name in {"desktop_observe", "computer_use_observe"}:
             allowed_fields = {"app", "pid", "windowTitle"}
@@ -2064,7 +2198,7 @@ def call_tool(name,args):
                 if not _SUPERVISOR_AUTO_AUTHORIZED:
                     return text_result("Automatic read was not authorized by the bound Supervisor task.", True)
             elif decision.outcome == "APPROVAL_REQUIRED":
-                if MODE == "control":
+                if MODE in {"control", "computer_child"}:
                     return _request_supervisor_approval(name, args)
                 return text_result(f"Mac observation requires owner approval: {decision.reason}", True)
             else:
@@ -2081,7 +2215,10 @@ def call_tool(name,args):
                 if result.get("frontmostApp") not in scoped_apps:
                     result["frontmostApp"] = "outside task scope"
             elif name == "desktop_apps":
-                result["apps"] = [item for item in result.get("apps", []) if item.get("bundleId") in scoped_apps]
+                result = {
+                    "apps": [item for item in result.get("apps", []) if isinstance(item, dict) and item.get("bundleId") in scoped_apps],
+                    "elapsedMs": result.get("elapsedMs", 0),
+                }
             if name == "computer_use_observe":
                 picture = result.get("picture") if isinstance(result, dict) else None
                 state = result.get("state") if isinstance(result, dict) else None
@@ -2130,7 +2267,15 @@ def call_tool(name,args):
                     {"type": "image", "mimeType": "image/png", "data": picture["data"]},
                 ]
                 return {"content": content, "isError": False}
-            _record_desktop_event("completed", tool=name, app=app, success=True, details={"elapsed_ms": int(result.get("elapsedMs", 0)) if isinstance(result, dict) else 0})
+            read_evidence = {"elapsed_ms": int(result.get("elapsedMs", 0)) if isinstance(result, dict) else 0}
+            if name == "desktop_observe" and isinstance(result, dict):
+                read_evidence.update({
+                    "accessibility_node_count": min(len(result.get("nodes", [])), 2000),
+                    "window_count": min(len(result.get("windows", [])), 100),
+                    "window_title": args.get("windowTitle", ""),
+                    "pid": result.get("pid"),
+                })
+            _record_desktop_event("completed", tool=name, app=app, success=True, details=read_evidence)
             return text_result(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         except Exception as exc:
             code = str(exc).split(":", 1)[0]
@@ -2195,7 +2340,7 @@ def call_tool(name,args):
             if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
                 if not _SUPERVISOR_AUTO_AUTHORIZED:
                     return text_result("Computer-use action is missing the bound Supervisor task authorization.", True)
-            elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+            elif decision.outcome == "APPROVAL_REQUIRED" and MODE in {"control", "computer_child"}:
                 return _request_supervisor_approval(name, args)
             else:
                 return text_result(f"Computer-use action was not authorized: {decision.reason}", True)
@@ -2326,7 +2471,7 @@ def call_tool(name,args):
             result="open_app_mcp_disabled",
         )
         return text_result("Approval-gated MCP app launching is temporarily disabled; no application was opened.", True)
-    if MODE not in {"control","workspace"}: return text_result("This task has read-only screen access.",True)
+    if MODE not in {"control","workspace","computer_child"}: return text_result("This task has read-only screen access.",True)
     if name == "safari_youtube_search":
         validation_error = _safari_youtube_search_validation_error(args)
         if validation_error:
@@ -2691,7 +2836,7 @@ def call_tool(name,args):
             if decision.outcome in {"ALLOWED_AUTOMATICALLY", "ALLOWED_WITH_TASK_SCOPE"}:
                 if not _SUPERVISOR_AUTO_AUTHORIZED:
                     return text_result("Automatic desktop action is missing the Supervisor task authorization context.", True)
-            elif decision.outcome == "APPROVAL_REQUIRED" and MODE == "control":
+            elif decision.outcome == "APPROVAL_REQUIRED" and MODE in {"control", "computer_child"}:
                 approval_required = True
             else:
                 return text_result(f"Desktop action denied by policy: {decision.reason}", True)

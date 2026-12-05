@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import base64
 import difflib
-import fcntl
 import hashlib
 import json
 import os
 import re
 import stat
+import sys
 import uuid
 from contextlib import contextmanager
 from typing import Any
@@ -22,6 +22,8 @@ from openjarvis.tasks.dev_capability import (
     CapabilityError,
     _check_relative,
     canonical_workspace,
+    require_workspace_io,
+    require_workspace_patch_io,
 )
 from openjarvis.tasks.supervisor import SupervisorStore, operation_digest
 from openjarvis.tasks.workspace_snapshot import snapshot_files, snapshot_manifest
@@ -62,11 +64,19 @@ def _ensure_schema(store: SupervisorStore) -> None:
 @contextmanager
 def _exclusive_patch_import(db_path: str, patch_id: str):
     """Serialize import and recovery across threads and server processes."""
+    require_workspace_io()
     if not re.fullmatch(r"[0-9a-f]{32}", patch_id):
         raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
     lock_path = os.path.join(
         os.path.dirname(os.path.abspath(db_path)), f".workspace-patch-{patch_id}.lock"
     )
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import exclusive_lock
+        with exclusive_lock(lock_path):
+            yield
+        return
+    import fcntl  # POSIX-only implementation, after the platform dispatch.
+
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
@@ -413,7 +423,9 @@ class WorkspaceRegistry:
         with self.supervisor._lock:
             rows = self.supervisor._db.execute(
                 "SELECT patch_id FROM workspace_patches "
-                "WHERE state IN ('IMPORTING','IMPORT_RECOVERY_PENDING') "
+                "WHERE (state IN ('IMPORTING','IMPORT_RECOVERY_PENDING') "
+                + ("OR (state='IMPORTED' AND import_journal_json IS NOT NULL) " if sys.platform == "win32" else "")
+                + ") "
                 "ORDER BY created_at,patch_id LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -441,9 +453,12 @@ class WorkspaceRegistry:
                 "WHERE p.patch_id=?",
                 (patch_id,),
             ).fetchone()
-            if row is None or row["state"] not in {
-                "IMPORTING", "IMPORT_RECOVERY_PENDING"
-            }:
+            states = {"IMPORTING", "IMPORT_RECOVERY_PENDING"}
+            if sys.platform == "win32":
+                states.add("IMPORTED")
+            if row is None or row["state"] not in states or (
+                row["state"] == "IMPORTED" and not row["import_journal_json"]
+            ):
                 return "recovered"
             task_id = str(row["task_id"])
             workspace_id = str(row["workspace_id"])
@@ -510,6 +525,41 @@ class WorkspaceRegistry:
                 return "conflicts"
 
             root = canonical_workspace(row["canonical_root"])
+            if sys.platform == "win32":
+                from openjarvis.tasks.windows_workspace_io import finalize_file, recover_file
+
+                committed = row["state"] == "IMPORTED"
+                try:
+                    if committed:
+                        for rel in sorted(contents):
+                            finalize_file(root, rel, original[rel], contents[rel], patch_id=patch_id)
+                    else:
+                        for rel in sorted(contents):
+                            recover_file(root, rel, original[rel], contents[rel], patch_id=patch_id, check_only=True)
+                        for rel in sorted(contents):
+                            recover_file(root, rel, original[rel], contents[rel], patch_id=patch_id)
+                except Exception as exc:
+                    conflict = isinstance(exc, CapabilityError) and exc.code == "PATCH_RECOVERY_CONFLICT"
+                    if not committed:
+                        db.execute(
+                            "UPDATE workspace_patches SET state=? WHERE patch_id=?",
+                            ("IMPORT_RECOVERY_CONFLICT" if conflict else "IMPORT_RECOVERY_PENDING", patch_id),
+                        )
+                    self.supervisor._event(
+                        db, task_id, "workspace.patch_import_recovery_pending",
+                        {"patch_id": patch_id, "error_type": type(exc).__name__, "committed": committed},
+                    )
+                    return "conflicts" if conflict else "pending"
+                db.execute(
+                    "UPDATE workspace_patches SET state=?,import_journal_json=NULL WHERE patch_id=?",
+                    ("IMPORTED" if committed else "EXPORTED", patch_id),
+                )
+                self.supervisor._event(
+                    db, task_id, "workspace.patch_import_recovered",
+                    {"workspace_id": workspace_id, "patch_id": patch_id, "patch_sha256": digest,
+                     "restored_files": [] if committed else sorted(contents), "committed": committed},
+                )
+                return "recovered"
             plans: list[tuple[str, bytes, bytes]] = []
             try:
                 # Preflight all files before the first rollback write. A file
@@ -716,6 +766,7 @@ class WorkspaceRegistry:
     def apply_approved_patch(
         self, task_id: str, owner_actor: str, patch: dict[str, Any], *, approval_id: str
     ) -> dict[str, Any]:
+        require_workspace_patch_io()
         patch_id = patch.get("patch_id") if isinstance(patch, dict) else None
         if not isinstance(patch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", patch_id):
             raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
@@ -749,6 +800,7 @@ class WorkspaceRegistry:
         capability_id: str,
     ) -> dict[str, Any]:
         """Import a verified patch inside the task's original selected-file scope."""
+        require_workspace_patch_io()
         patch_id = patch.get("patch_id") if isinstance(patch, dict) else None
         if not isinstance(patch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", patch_id):
             raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
@@ -1046,6 +1098,13 @@ class WorkspaceRegistry:
                 def rollback_attempted() -> list[str]:
                     failures: list[str] = []
                     for changed_rel in reversed(attempted):
+                        if sys.platform == "win32":
+                            from openjarvis.tasks.windows_workspace_io import recover_file
+                            try:
+                                recover_file(root, changed_rel, original[changed_rel], contents[changed_rel], patch_id=patch_id)
+                            except Exception as rollback_exc:
+                                failures.append(type(rollback_exc).__name__)
+                            continue
                         try:
                             _verify_current(root, changed_rel, contents[changed_rel])
                         except CapabilityError:
@@ -1089,7 +1148,10 @@ class WorkspaceRegistry:
                         # Track before the call because a parent-directory fsync
                         # error can be reported after os.replace already succeeded.
                         attempted.append(rel)
-                        _atomic_replace(root, rel, original[rel], new_content)
+                        if sys.platform == "win32":
+                            _atomic_replace(root, rel, original[rel], new_content, patch_id=patch_id)
+                        else:
+                            _atomic_replace(root, rel, original[rel], new_content)
                 except Exception as exc:
                     rollback_errors = rollback_attempted()
                     if rollback_errors:
@@ -1134,8 +1196,9 @@ class WorkspaceRegistry:
                         )
                 else:
                     updated = db.execute(
-                        "UPDATE workspace_patches SET state='IMPORTED',import_journal_json=NULL "
-                        "WHERE patch_id=? AND task_id=? AND state='IMPORTING'",
+                        "UPDATE workspace_patches SET state='IMPORTED'"
+                        + (" " if sys.platform == "win32" else ",import_journal_json=NULL ")
+                        + "WHERE patch_id=? AND task_id=? AND state='IMPORTING'",
                         (patch_id, task_id),
                     ).rowcount
                     if updated != 1:
@@ -1165,6 +1228,15 @@ class WorkspaceRegistry:
                         )
         if failure is not None:
             raise failure
+        if sys.platform == "win32":
+            # Cleanup follows the durable IMPORTED commit. Interrupted cleanup
+            # is retried at startup; it never moves or overwrites the live target.
+            try:
+                self._recover_incomplete_patch_import(patch_id)
+            except Exception:
+                # A moved/unavailable root cannot turn a committed import into
+                # an apparent failure. Its durable journal remains pending.
+                pass
         return {
             "workspace_id": workspace_id,
             "patch_sha256": digest,
@@ -1172,8 +1244,13 @@ class WorkspaceRegistry:
         }
 
 
-def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes) -> None:
-    """Replace one registered file via dirfds after rechecking its baseline identity."""
+def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes, *, patch_id: str | None = None) -> None:
+    """POSIX atomic rename; Windows uses the explicit recoverable two-rename protocol."""
+    require_workspace_patch_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import replace_file
+        replace_file(root, relative, expected_old, new, patch_id=patch_id)
+        return
     parts = _check_relative(relative)
     if len(new) > MAX_SNAPSHOT_BYTES:
         raise CapabilityError("PATCH_LIMIT", "patched file exceeds the size limit")
@@ -1212,6 +1289,12 @@ def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes) -
 
 
 def _verify_current(root: str, relative: str, expected: bytes) -> None:
+    require_workspace_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import read_file
+        if read_file(root, relative, MAX_SNAPSHOT_BYTES) != expected:
+            raise CapabilityError("PATCH_STALE", "workspace file changed since snapshot")
+        return
     parts = _check_relative(relative)
     fds: list[int] = []
     try:
@@ -1231,6 +1314,7 @@ def _verify_current(root: str, relative: str, expected: bytes) -> None:
 
 
 def _verify_current_at(parent_fd: int, name: str, expected: bytes) -> int:
+    require_workspace_io()
     try:
         oldfd = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd

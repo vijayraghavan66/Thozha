@@ -65,6 +65,8 @@ def _link_synthesis_prompt(checkpoint: dict[str, Any]) -> str:
             "owner_request": str(checkpoint.get("conversation_user_text") or "")[:8_000],
             "parent_draft": str(checkpoint.get("provisional_result_text") or "")[:12_000],
             "research_evidence_complete": checkpoint.get("research_evidence_complete"),
+            "development_delivery": checkpoint.get("development_delivery"),
+            "computer_evidence": checkpoint.get("computer_evidence"),
             "child_evidence": evidence,
         },
         ensure_ascii=False,
@@ -78,8 +80,10 @@ def _link_synthesis_prompt(checkpoint: dict[str, Any]) -> str:
         "implementation and verification evidence if present; do not invent code changes, tests, "
         "tool use, approvals, or completion. Report FAILED, NEEDS_REVIEW, REJECTED, or CANCELLED children as "
         "unresolved work and distinguish them from completed findings. If evidence is missing, "
-        "or research_evidence_complete is false, state the missing evidence and do not claim the "
-        "research task succeeded. Keep the final response concise and useful.\n\n"
+        "or research_evidence_complete is false, state the missing evidence. If development_delivery "
+        "is present, only verified=true with its actual status proves delivery; tests never prove "
+        "universal correctness. Failed or interrupted delivery must be reported as unresolved. "
+        "Keep the final response concise and useful.\n\n"
         f"Supervisor evidence JSON:\n{payload}"
     )
 
@@ -506,6 +510,30 @@ class LinkTaskExecutionRunner:
             )
             if synthesis is None:
                 return
+            task = await asyncio.to_thread(self.store.get_task, task_id)
+            metadata = json.loads(task.get("recovery_json") or "{}") if task else {}
+            if metadata.get("scope") == "development":
+                from openjarvis.tasks.dev_capability import CapabilityStore, capability_db_path
+                from openjarvis.tasks.development_children import DevelopmentChildren
+                def deliver():
+                    capabilities = CapabilityStore(capability_db_path())
+                    try:
+                        return DevelopmentChildren(self.store, capabilities).deliver(task_id)
+                    finally:
+                        capabilities.close()
+                synthesis["development_delivery"] = await asyncio.to_thread(deliver)
+            elif metadata.get("scope") == "assistant":
+                from openjarvis.tasks.computer_children import computer_evidence, validate_computer_child
+                synthesis["computer_evidence"] = []
+                for child in synthesis["children"]:
+                    evidence = computer_evidence(self.store, child["task_id"])
+                    try:
+                        validate_computer_child(self.store, child["task_id"], allow_terminal=True)
+                    except (PermissionError, ValueError):
+                        evidence["evidence_complete"] = False
+                    if child["state"] != "COMPLETED":
+                        evidence["evidence_complete"] = False
+                    synthesis["computer_evidence"].append({"task_id": child["task_id"], **evidence})
             trace = hashlib.sha256(
                 f"{task_id}:synthesis:{synthesis['attempt']}".encode("utf-8")
             ).hexdigest()[:12]
@@ -622,7 +650,9 @@ class LinkTaskExecutionRunner:
             text = str(result.get("content") or "").strip() if isinstance(result, dict) else ""
             if not text:
                 raise RuntimeError("child result synthesis returned an empty response")
-            if not synthesis.get("research_evidence_complete", True):
+            if (not synthesis.get("research_evidence_complete", True)
+                    or synthesis.get("development_delivery", {}).get("verified") is False
+                    or any(item.get("evidence_complete") is not True for item in synthesis.get("computer_evidence", []))):
                 await asyncio.to_thread(
                     self.store.finish_link_task,
                     task_id,

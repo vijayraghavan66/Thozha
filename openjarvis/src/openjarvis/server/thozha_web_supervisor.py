@@ -74,6 +74,12 @@ _EVENT_PAYLOAD_KEYS = frozenset(
         "child_task_id",
         "result_digest",
         "readme_sha256",
+        "source_kind",
+        "source_path",
+        "source_sha256",
+        "source_pinned",
+        "source_representation",
+        "commit",
         "elapsed_ms",
         "success",
     }
@@ -368,7 +374,7 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         event_type = "event"
     allowed_payload_keys = _EVENT_PAYLOAD_KEYS
     if event_type == "agent.child_task.updated":
-        # Child lifecycle events only need an identity, terminal state, and
+        # Child lifecycle events only need an identity, current state, and
         # digest for clients to refresh the separately owner-scoped child API.
         allowed_payload_keys = frozenset({"child_task_id", "state", "result_digest"})
     safe_payload = (
@@ -393,6 +399,7 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         ):
             safe_payload.pop("child_task_id", None)
         if safe_payload.get("state") not in {
+            "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED",
             "COMPLETED",
             "FAILED",
             "CANCELLED",
@@ -400,8 +407,39 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         }:
             safe_payload.pop("state", None)
         digest = safe_payload.get("result_digest")
-        if not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest):
+        if (safe_payload.get("state") != "COMPLETED"
+            or not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest)):
             safe_payload.pop("result_digest", None)
+    source_fields = {
+        "source_kind", "source_path", "source_sha256", "commit",
+        "source_pinned", "source_representation",
+    }
+    if event_type not in {"research.repository_started", "research.repository_read"}:
+        for key in source_fields:
+            safe_payload.pop(key, None)
+    else:
+        from openjarvis.tools.repository_research import validate_repository_path
+
+        if safe_payload.get("source_kind") not in {"readme", "file"}:
+            safe_payload.pop("source_kind", None)
+        try:
+            validate_repository_path(safe_payload.get("source_path"))
+        except ValueError:
+            safe_payload.pop("source_path", None)
+        digest = safe_payload.get("source_sha256")
+        if not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest):
+            safe_payload.pop("source_sha256", None)
+        commit = safe_payload.get("commit")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            safe_payload.pop("commit", None)
+        pinned = safe_payload.get("source_pinned")
+        if not isinstance(pinned, bool) or pinned and not all(
+            key in safe_payload for key in ("source_path", "source_sha256", "commit")
+        ):
+            safe_payload.pop("source_pinned", None)
+        representation = safe_payload.get("source_representation")
+        if representation not in {"git_blob_utf8", "rendered_html_text"}:
+            safe_payload.pop("source_representation", None)
     return {
         "task_id": task_id,
         "seq": event.get("seq"),

@@ -15,7 +15,6 @@ Approval identifiers are immutable:
 import hashlib
 import json
 import os
-import pwd
 import re
 import sys
 import time
@@ -23,11 +22,19 @@ import uuid
 from pathlib import Path
 
 # Code and defaults come from the account's real home, not from an overridden HOME (tests set HOME).
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+if os.name == "nt":
+    REAL_HOME = Path(os.environ.get("USERPROFILE", str(Path.home())))
+else:
+    import pwd
+    REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 from typing import Any
 
-HOST_SRC = REAL_HOME / "Documents" / "Jarvis-Lab" / "jarvis-link" / "host" / "src"
 _SCRIPT_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+_MONOREPO_HOST_SRC = _SCRIPT_SOURCE_ROOT.parent.parent / "jarvis-link" / "host" / "src"
+HOST_SRC = (
+    _MONOREPO_HOST_SRC if _MONOREPO_HOST_SRC.is_dir()
+    else REAL_HOME / "Documents" / "Jarvis-Lab" / "jarvis-link" / "host" / "src"
+)
 OPENJARVIS_SRC = (
     _SCRIPT_SOURCE_ROOT
     if (_SCRIPT_SOURCE_ROOT / "openjarvis" / "tasks" / "remote_dev_worker.py").is_file()
@@ -64,7 +71,11 @@ _STORE = None
 _CAPABILITIES = None
 
 TOOLS = [
-    {"name": "get_execution_context", "description": "Verify the active development worker is the bounded ARM64 Linux VM. This read-only check is required before proposing a development plan.",
+    {"name": "delegate_project_work", "description": "Before any parent write or test, delegate the bounded objective to a coding child and a dependent independent verifier. Requires an active selected-file task plan authorizing write_file, run_tests and artifact_export, including original unittest tests. Children share this exact plan budget; original tests remain immutable. Return a provisional draft after delegation. Supervisor will wait, verify, import only an authorized patch and synthesize actual results.",
+     "inputSchema": {"type": "object", "required": ["capability_id", "query"], "properties": {"capability_id": {"type": "string"}, "query": {"type": "string", "minLength": 1, "maxLength": 3000}}, "additionalProperties": False}},
+    {"name": "development_children_status", "description": "Read actual owner-scoped coding and independent-verification child status.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "get_execution_context", "description": "Verify the active isolated Linux worker against its administrator-pinned profile. This read-only check is required before proposing a development plan.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "list_project_files", "description": "List files in a directory of the approved project workspace.",
      "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}}, "additionalProperties": False}},
@@ -344,6 +355,29 @@ def _stage_path(sha: str) -> Path:
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(args, dict):
         return _text("Tool arguments must be an object.", True)
+    if name in {"delegate_project_work", "development_children_status"}:
+        from openjarvis.tasks.development_children import DevelopmentChildren
+        adapter = _capability_adapter()
+        children = DevelopmentChildren(_store(), _capability_store())
+        try:
+            if name == "development_children_status" and not args:
+                value = children.status(adapter.task_id, adapter.user_id)
+            elif name == "delegate_project_work" and set(args) == {"capability_id", "query"}:
+                value = children.delegate(adapter.task_id, args["capability_id"], args["query"])
+            else:
+                return _text("Delegation arguments are invalid.", True)
+            return _text(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+        except CapabilityError as exc:
+            return _text(f"Development delegation refused ({exc.code}): {exc.message}", True)
+    if name in {"approve_plan", "write_project_file", "run_project_tests", "consume_repair",
+                "artifact_manifest", "export_project_artifacts", "export_project_patch", "import_project_patch"}:
+        task_id, _, _ = _bound_task()
+        with _store()._lock:
+            delegated = _store()._db.execute(
+                "SELECT 1 FROM development_child_grants WHERE parent_task_id=? LIMIT 1", (task_id,)
+            ).fetchone()
+        if delegated:
+            return _text("This parent delegated its plan. Child leases own the remaining budget; Supervisor handles verified delivery.", True)
     workspace = _workspace()
     if name == "get_execution_context":
         if args or not hasattr(workspace, "execution_context"):

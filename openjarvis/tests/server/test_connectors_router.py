@@ -561,8 +561,13 @@ def test_connect_granola_invalid_key_returns_400_keeps_existing(
     from unittest.mock import patch
 
     from openjarvis.connectors.granola import GranolaConnector, GranolaKeyError
+    from openjarvis.core.registry import ConnectorRegistry
     from openjarvis.server.connectors_router import _instances
 
+    # Populate the registry before installing the network mock. Otherwise the
+    # endpoint's reload-on-empty path replaces the patched module function.
+    if not ConnectorRegistry.contains("granola"):
+        ConnectorRegistry.register_value("granola", GranolaConnector)
     creds = tmp_path / "granola.json"
     creds.write_text(json.dumps({"token": "grl_real_existing_key"}))
     _instances["granola"] = GranolaConnector(credentials_path=str(creds))
@@ -572,11 +577,12 @@ def test_connect_granola_invalid_key_returns_400_keeps_existing(
             side_effect=GranolaKeyError(
                 "Invalid API key. Check your key in Granola Settings → API."
             ),
-        ):
+        ) as validate:
             resp = app.post(
                 "/v1/connectors/granola/connect",
                 json={"code": "fake-key-12345"},
             )
+        validate.assert_called_once_with("fake-key-12345")
         assert resp.status_code == 400
         assert "Invalid API key" in resp.json()["detail"]
         # The previously-working credential must be untouched.
@@ -709,10 +715,18 @@ def test_connect_weather_requires_location(app, tmp_path: Path) -> None:
         _instances.pop("weather", None)
 
 
-def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path) -> None:
+def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path, monkeypatch) -> None:
     """A local connector with required setup cannot claim success for ``{}``."""
     from openjarvis.connectors.news_rss import NewsRSSConnector
     from openjarvis.server.connectors_router import _instances
+    import socket
+
+    def resolve_fixture(hostname, port, *_args, **_kwargs):
+        assert hostname == "example.com" and port == 443
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    # Preserve URL/SSRF validation while keeping this configuration test off DNS.
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_fixture)
 
     path = tmp_path / "news_rss.json"
     instance = NewsRSSConnector(config_path=str(path))

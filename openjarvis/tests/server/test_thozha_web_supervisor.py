@@ -76,13 +76,22 @@ def test_child_lifecycle_event_sse_projection_keeps_only_bounded_public_fields()
             "event_type": "agent.child_task.updated",
             "payload": {
                 "child_task_id": "not-a-task-id",
-                "state": "RUNNING",
+                "state": "NOT_A_STATE",
                 "result_digest": "not-a-digest",
             },
         },
         task_id=parent_id,
     )
     assert malformed["payload"] == {}
+
+
+@pytest.mark.parametrize("state", ["CREATED", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED"])
+def test_child_lifecycle_sse_projects_live_states_without_private_content(state):
+    projected = _safe_event({"event_type": "agent.child_task.updated", "payload": {
+        "child_task_id": "b" * 32, "state": state, "result_digest": "c" * 64,
+        "prompt": "private prompt", "arguments": "private tool arguments",
+    }}, task_id="a" * 32)
+    assert projected["payload"] == {"child_task_id": "b" * 32, "state": state}
 
 
 def test_supervisor_task_event_is_projected_as_human_readable_mac_progress():
@@ -732,6 +741,7 @@ def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tm
         "cleanup_pending": False,
         "model_process_cancel_pending": False,
         "child_process_cleanup_pending": [],
+        "guest_workspace_cleanup_pending": [],
         "child_task_ids": [],
         "summary": "Task cancelled. No VM workspace had been staged.",
     }

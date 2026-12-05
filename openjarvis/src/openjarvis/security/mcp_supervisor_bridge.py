@@ -35,7 +35,7 @@ def create_mcp_approval(
         raise PermissionError("Mac control request is outside the supported operation set")
     if source not in {"agent_chat", "jarvis_link"}:
         raise PermissionError("Mac control requires a supervised task")
-    if source == "jarvis_link" and scope != "assistant":
+    if source == "jarvis_link" and scope not in {"assistant", "computer_child"}:
         raise PermissionError("This Link task has read-only scope")
     task = store.get_task(task_id)
     if task is None or task["state"] != "RUNNING":
@@ -46,8 +46,18 @@ def create_mcp_approval(
         raise PermissionError("Task authorization metadata is invalid") from exc
     if metadata.get("source") != source:
         raise PermissionError("Task source does not match its stored authorization")
-    if source == "jarvis_link" and metadata.get("scope") != "assistant":
+    if source == "jarvis_link" and metadata.get("scope") != scope:
         raise PermissionError("Link task scope does not match its stored authorization")
+    if source == "jarvis_link" and scope == "computer_child":
+        from openjarvis.tasks.computer_children import COMPUTER_TOOLS, validate_computer_child
+        if tool not in COMPUTER_TOOLS:
+            raise PermissionError("computer child cannot request this operation")
+        validate_computer_child(store, task_id)
+        if not isinstance(arguments, dict) or (
+            tool not in {"desktop_status", "desktop_apps"}
+            and arguments.get("app") != metadata.get("computer_app")
+        ):
+            raise PermissionError("computer child cannot expand its inherited app scope")
 
     from openjarvis.security.authorization_policy import (
         classify_mac_operation,
@@ -65,9 +75,9 @@ def create_mcp_approval(
         scope_json = canonical_json(stored_scope)
         expected_digest = hashlib.sha256(scope_json.encode("utf-8")).hexdigest()
         if (
-            stored_scope != ["assistant"]
+            stored_scope != [scope]
             or stored_digest != expected_digest
-            or json.loads(task.get("capabilities_json") or "[]") != sorted(LINK_SCOPE_CAPABILITIES["assistant"])
+            or json.loads(task.get("capabilities_json") or "[]") != sorted(LINK_SCOPE_CAPABILITIES[scope])
         ):
             raise PermissionError("Link assistant scope is not intact")
 
@@ -151,6 +161,24 @@ def claim_consumed_mcp_approval(
     actual = operation_digest(operation, target, arguments)
     if not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or actual != expected_digest:
         return False
+    task = store.get_task(task_id)
+    try:
+        metadata = json.loads(task.get("recovery_json") or "{}") if task else {}
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if metadata.get("scope") == "computer_child":
+        from openjarvis.tasks.computer_children import COMPUTER_TOOLS, validate_computer_child
+
+        tool = operation.removeprefix("mcp:jarvis_mac:")
+        try:
+            validate_computer_child(store, task_id)
+        except (PermissionError, TypeError, ValueError):
+            return False
+        if tool not in COMPUTER_TOOLS or not isinstance(arguments, dict) or (
+            tool not in {"desktop_status", "desktop_apps"}
+            and arguments.get("app") != metadata.get("computer_app")
+        ):
+            return False
     return bool(store.claim_mcp_dispatch(
         approval_id,
         task_id=task_id,
