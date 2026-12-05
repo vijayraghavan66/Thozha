@@ -137,6 +137,23 @@ directory. Default startup uses background mode and disables companion network
 listeners and native overlay IPC. Native app policy is enabled only by the
 explicit option below. Existing Supervisor authorization is not relaxed.
 
+An isolated controller that reaches its model provider through a separately
+managed restricted local gateway can opt in explicitly:
+
+```sh
+bash scripts/platform/thozha.sh start --provider-proxy http://127.0.0.1:3128
+```
+
+Only canonical HTTP on literal `127.0.0.1` and an explicit port from 1024 through
+65535 is accepted. Credentials, alternate hosts, paths, queries and fragments
+are refused. This sets upper/lowercase HTTP(S) proxy variables only for the API
+process, with a fixed loopback bypass. It does not inherit ambient proxies or
+TLS overrides and does not pass the gateway to Web. The launcher neither
+creates the proxy nor grants guest network access: its exact destination
+allowlist, isolation and real reachability must be verified separately. Do not
+use this option to replace worker network restrictions with unrestricted egress.
+The run record reports only whether the option was configured.
+
 Runtime metadata binds each managed process to its PID, creation time,
 executable, and exact argument vector. `stop` sends a private request for the
 current run; it does not send a signal to an unchecked PID. A crashed manager

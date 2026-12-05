@@ -1,7 +1,9 @@
 # Thozha Revenue Mode
 
 Implementation checkpoint: **5 December 2026**, branch `codex/revenue-mode`,
-based on cloud checkpoint `141e352135350b5cf5d798c61f9c6da3ad1e6c9e`.
+continuing the exact recovered cumulative head
+`9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae` and its eleven commits above the
+production-integration baseline. No production checkout was changed.
 
 Revenue Mode adds a separate business workspace to the existing personal
 assistant. Its initial objective is reliable delivery of a small Python bug fix,
@@ -9,13 +11,15 @@ with a dashboard target of **INR 2,000 weekly profit before tax**. The software
 does not promise earnings. An empty account shows zero confirmed income and an
 unknown available balance.
 
-The implementation and offline contracts are complete for this checkpoint.
-**The first business acceptance milestone is not complete.** This development
-environment has not run an authenticated coding job on an approved isolated
-worker, received Vijay's physical Vivo approval over mobile data, or received a
-real customer brief. See [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md) for exact
-validation results and [REVENUE_ACCEPTANCE.md](REVENUE_ACCEPTANCE.md) for the
-staged acceptance procedure.
+**The first business acceptance milestone is not complete.** A real isolated
+Ubuntu worker now passes the unchanged strict preflight, including task namespace,
+process-access denial, pinned SSH identity and confirmed cleanup. Authenticated
+model execution, the complete customer-job pipeline and Vijay's physical Vivo
+review remain unverified. No service is advertised as end-to-end accepted.
+See [REVENUE_RUNTIME_EVIDENCE.md](REVENUE_RUNTIME_EVIDENCE.md) for this
+continuation, [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md) for the preserved prior
+checkpoint, and [REVENUE_ACCEPTANCE.md](REVENUE_ACCEPTANCE.md) for the staged
+acceptance procedure.
 
 ## What the business workspace provides
 
@@ -39,14 +43,14 @@ complete Web authoring forms. Client details are in
 [web/REVENUE.md](../web/REVENUE.md) and
 [android-companion/REVENUE_MODE.md](../android-companion/REVENUE_MODE.md).
 
-## First supported service
+## Initial candidate service profile
 
 The service definition is enforced in
 `openjarvis/src/openjarvis/revenue/policy.py`, input validation, workspace
 snapshotting, and the existing development child broker. Model confidence does
 not waive these limits.
 
-| Boundary | Initial supported value |
+| Boundary | Implemented candidate limit; live acceptance pending |
 | --- | --- |
 | Work | A small, reproducible Python bug or isolated API business-logic bug |
 | Runtime dependencies | Python standard library only |
@@ -118,10 +122,21 @@ scope, deliverables, price/currency, deadline, milestones, application cost,
 expense estimate/budget, assumptions, exclusions, acceptance criteria, expected
 test count, attachments, and full outgoing message.
 
-Proposal attachments are currently refused unless empty because there is no
-reviewed proposal-file import path. A filename and caller-asserted hash would not
-prove possession of those bytes. Delivery attachments instead come from the
-existing verified artifact store.
+Proposal attachments use an owner/customer/mode-bound private import path.
+Only `.txt`, `.md` and `.pdf` files up to 32 KiB each are accepted, with at most
+20 active/importing files per customer and 1 MiB per owner. A proposal selects
+at most ten imported files. The server checks canonical base64, the actual
+SHA-256 and byte length, reserves the idempotent import before filesystem I/O,
+and rechecks the bytes when preparing, revising and approving a proposal.
+A filename and caller-asserted hash alone cannot authorize an attachment.
+
+Imported files remain opaque downloads; the application does not parse them,
+execute them or add their content to model context. Downloads require the
+current owner and return attachment/no-store/nosniff/sandbox headers. Import
+retention is 1–168 hours, further capped by the customer's current source policy;
+expired files disappear from selection and are cleaned using expected hashes.
+Proposal approval cannot outlive its attachments. Delivery attachments continue
+to come from the independently verified artifact store.
 
 The backend hashes the complete immutable review with canonical UTF-8 JSON and
 binds it to an ordinary Supervisor approval. The operation digest covers the
@@ -179,13 +194,22 @@ SSH identity. Host platform support remains Windows/macOS/Linux, while project
 execution remains in that Linux worker. Provisioning and live boundary checks
 are described in [DEVELOPMENT_WORKER.md](DEVELOPMENT_WORKER.md).
 
-The existing research-task workflow remains available as a separate
-owner-authorized task. Automatic research-child delegation is not connected to
-the Revenue development parent in this checkpoint; its actual execution roles
-are coding and the dependent independent verifier. This limitation must be
-resolved before claiming the brief's complete research/coding/verification
-orchestration, and confidential customer source must not be sent to public
-repository research tools as a workaround.
+An owner may request one bounded research workflow for an accepted job before
+its first development attempt. It reuses the existing research Supervisor,
+requires one research child and a distinct verification child, and seals a
+packet only after completed parent synthesis and matching commit/path/content
+receipts. The owner supplies a bounded question and 1–5 explicit public GitHub
+repositories. The workflow has a 30-minute/job-deadline limit, 30 source reads
+in total and 12 reads per task; it grants no host shell or unrestricted network.
+
+Once research is requested, development waits for the exact sealed packet.
+The job, research task and development attempt persist that dependency, and
+each child operation revalidates it. Shared research text is bounded, labeled
+untrusted and bound to its digest. Cancellation, deadline and expense stops
+invalidate the dependency and propagate cleanup. Confidential customer source
+is not implicitly shared with public research tools. These are implemented and
+tested orchestration contracts; genuine model-backed orchestration is still an
+acceptance gate. Details are in [REVENUE_RESEARCH.md](REVENUE_RESEARCH.md).
 
 The unit suite uses an explicitly named fake remote transport to exercise real
 stores, quotas, source sealing, and archive publication. Those tests do not
@@ -283,14 +307,33 @@ paid execution. These acknowledgments record the owner's review; they are not
 legal advice or platform permission. Test-mode rehearsal does not approve paid
 work on the owner's behalf.
 
-Host customer snapshots, business records, evidence references, and backups are
-sensitive. Private file permissions and task scoping are enforced, but local
-privacy is not equivalent to encryption or a deletion policy. Agree on retention
-with each customer before intake. Delivery artifacts use the existing expiry
-policy. **Per-attempt customer-source directories do not yet have automatic
-customer-specific retention cleanup**; an operator must review retention and
-remove completed copies only after confirming no active task/receipt depends on
-them. Do not promise automated erasure.
+Host customer snapshots, business records, evidence references and backups are
+sensitive. Private file permissions and task scoping are enforced; these do not
+provide disk encryption or complete erasure.
+
+Each customer has a versioned source policy of 1–7 days, default seven. Proposal
+review contains the exact server-derived policy and its digest. Acceptance
+freezes that policy for the job; a later customer-policy edit applies to future
+proposals only. Old jobs lacking a reviewed policy remain blocked from new
+execution until an explicit new review. The retention clock starts at the first
+registered source copy and does not reset on retries.
+
+Every attempt registers its private source-copy boundary before copying files.
+Expiry or an explicit owner cleanup request durably fences new execution.
+Cleanup waits for terminal related tasks, confirmed process and remote-worker
+cleanup (or durable proof that a worker never started), and no pending patch
+journal. It then removes only registered source bytes, source/candidate snapshot
+content, patch content/diffs and task/device-bound archives with matching
+identities and hashes. Original selected projects, another customer's files and
+shared model credentials are outside the deletion scope. A replaced directory,
+changed file or unconfirmed worker keeps cleanup pending for review.
+
+The exact reviewed policy states that **commercial review text, bounded task
+results and audit text, source hashes and filenames remain**. Task/audit text
+may contain source excerpts. Provider retention is outside local cleanup;
+backups, SQLite WAL and physical storage erasure are not covered. This profile
+cannot promise zero source retention or complete secure erasure. Delivery
+authorization and artifact availability are bounded by the job's source expiry.
 
 ## Configuration and next acceptance
 
@@ -317,12 +360,14 @@ unavailable through an approved private authenticated connection. A local build,
 Telegram chat connection alone, test double, or emulator does not satisfy that
 requirement.
 
-The debug APK still uses version `0.1.4`, code `5`, so identify this build by
+The preserved handoff debug APK still uses version `0.1.4`, code `5`, so identify it by
 the SHA-256 in [revenue-android-validation.json](evidence/revenue-android-validation.json),
 not its version label alone. The cloud build's signer was verified; it has not
 been compared with the app installed on Vijay's Vivo. Confirm the installed
 package and signer before updating. A signer mismatch is not permission to
-uninstall the app or clear its stored profiles and history.
+uninstall the app or clear its stored profiles and history. The fresh validation
+build has a different debug signing certificate and is a test artifact, not an
+upgrade candidate for an installation signed by the handoff certificate.
 
 API details are in [REVENUE_API_CONTRACT.md](REVENUE_API_CONTRACT.md). The wider
 historical capability ledger remains in

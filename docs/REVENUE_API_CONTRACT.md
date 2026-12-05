@@ -1,6 +1,7 @@
 # Revenue Mode API contract, v1
 
-Development contract for the first supported Python/API bug-fix service. All money
+Development contract for the initial candidate Python/API bug-fix service; genuine
+end-to-end acceptance is still required before advertising support. All money
 is integer minor units. The initial service quotes and dashboard target use INR.
 No currency conversion, marketplace submission, contract acceptance, transfer or
 withdrawal is performed by these endpoints. Actual and simulated records are
@@ -60,7 +61,8 @@ Common fields: `id`, `record_mode`, `created_at`, `updated_at`.
   `currency`, `deadline_at`, `milestones:[{name,amount_minor}]`,
   `application_cost_minor`, `estimated_expenses_minor`, `expense_budget_minor`,
   `assumptions:[string]`, `exclusions:[string]`, `acceptance_criteria:[string]`,
-  `expected_test_count`, `attachments:[{filename,sha256,artifact_id?}]`,
+  `expected_test_count`, `attachments:[{filename,sha256,artifact_id}]`,
+  `source_retention_policy` (server-derived exact policy below),
   `outgoing_message`. Status is `draft|awaiting_approval|approved|rejected|
   changes_requested|expired|submission_unknown|submitted|needs_review`.
 * ApprovalRef: `id`, `task_id`, `operation_digest`, `kind` (`proposal|delivery`),
@@ -73,7 +75,9 @@ Common fields: `id`, `record_mode`, `created_at`, `updated_at`.
   `approval_id`, `task_id` (review task), `execution_task_id`, `recipient`,
   `scope`, `outgoing_message`, `limitations:[string]`, `attachments`,
   `candidate_digest`, `input_revision`, `artifact_expires_at`, `verification`
-  (server-derived). Approval expiry is capped by the exact artifact expiry.
+  (server-derived). Approval expiry is capped by both exact artifact and accepted
+  source-retention expiry. Expired/cleanup-fenced Revenue archives cannot be read
+  through either task-download surface even before physical cleanup finishes.
 * LedgerEntry: `job_id:null|string`, `kind`, `amount_minor`, `currency`,
   `status` (`unverified|confirmed`), `occurred_at`, `evidence_reference`,
   `evidence_sha256`, `note`, `record_mode`. Kinds: `agreed_value`,
@@ -96,8 +100,11 @@ until an approved provider integration is provisioned. Duplicate source/referenc
 in the same owner and record mode returns the existing record only when identical.
 
 `POST /proposals`: `opportunity_id` plus complete proposal payload. Server derives
-customer, mode, revision, digests and status. Missing optional arrays default empty;
-scope, acceptance, outgoing message, recipient, value and deadline are required.
+customer, mode, revision, digests, status and the exact source-retention policy;
+clients cannot supply or overwrite that policy. Missing optional arrays default
+empty; scope, acceptance, outgoing message, recipient, value and deadline are
+required. Every nonempty attachment must identify an actual imported artifact
+for this owner, customer and mode with the same filename and hash.
 
 `POST /proposals/{id}/revise`: `expected_revision`, `expected_payload_digest`,
 `proposal` (complete replacement payload). Every material edit invalidates prior
@@ -157,6 +164,95 @@ Create/update responses return the entity directly; approval request returns
 Errors use ordinary FastAPI `detail`, 404 for absent/foreign records, 409 for stale
 revision/state/idempotency conflicts, 422 for invalid/unsupported input, and 503
 for a real runtime/integration gate. No endpoint fabricates completion.
+
+## Proposal attachment bytes
+
+These routes use the same owner authentication and mutation idempotency boundary.
+
+| Route | Request and result |
+| --- | --- |
+| `POST /attachments` | `customer_id`, `record_mode`, `filename`, `sha256`, canonical `content_base64`, optional integer `retention_hours` (1–168, default 168). Returns immutable import metadata. |
+| `GET /customers/{id}/attachments` | Returns `{attachments:[metadata]}` for available, unexpired imports for the current owner/customer. |
+| `GET /attachments/{artifact_id}/download` | Authenticated exact bytes with `application/octet-stream`, attachment disposition, `no-store`, `nosniff`, CSP sandbox, SHA-256 and size headers. |
+
+Metadata contains `artifact_id` (64 lowercase hex), `customer_id`, `record_mode`,
+`filename`, `sha256`, `size_bytes`, `status`, `created_at` and `expires_at`.
+Only TXT/Markdown/PDF files of 1–32,768 bytes are accepted. Limits are twenty
+active/importing files per customer and 1 MiB per owner. Import retention is also
+capped by the customer's current source policy. Reservation precedes file I/O;
+retry reuses the exact request and bytes. The key cannot authorize an unrelated
+business mutation while an import is incomplete.
+
+Files are opaque downloads, not model input or executable content. Proposal
+creation/revision, approval request, approval decision and current authorization
+revalidate the actual bytes and owner/customer/mode binding. Approval expiry
+cannot exceed attachment expiry. Changed bytes require a new import and review.
+
+## Customer source policy and cleanup
+
+`GET /customers/{id}/retention` returns the current versioned policy.
+`POST /customers/{id}/retention` requires integer `source_retention_days` (1–7),
+`expected_revision` and `expected_policy_digest`. It changes future proposal
+snapshots only. Each proposal contains the complete server-derived policy:
+
+```json
+{
+  "version": 1,
+  "customer_id": "<exact customer ID>",
+  "record_mode": "test",
+  "revision": 0,
+  "source_retention_days": 7,
+  "artifact_retention_days": 7,
+  "source_retention_scope": "registered_execution_file_copies",
+  "retained_records": [
+    "commercial_review_text",
+    "bounded_task_results_and_audit_text",
+    "source_hashes_and_filenames"
+  ],
+  "provider_retention": "outside_local_cleanup",
+  "policy_digest": "<server-derived SHA-256>"
+}
+```
+
+The default is seven days. Acceptance freezes the reviewed policy. The source
+clock begins at the first registered execution copy, not at proposal creation,
+and does not reset on retries. Legacy jobs without a frozen reviewed policy fail
+closed on new execution.
+
+`GET /jobs/{id}/retention` returns the frozen `policy`, `policy_digest`,
+`state`, `source_started_at`, `source_expires_at`, `expired`, `execution_allowed`,
+`cleanup_complete`, `blockers`, `receipts`, `scope`, `preserved`,
+`independent_retention` and `erasure_claim`. Missing legacy-policy fields are
+reported explicitly; they must not be treated as an active default.
+
+`POST /jobs/{id}/cleanup-source` requires `expected_policy_digest`. It persists
+cleanup intent before I/O and fences execution. Success responses report the
+actual pending/complete state; HTTP 200 alone does not mean cleanup completed.
+Cleanup waits for terminal tasks, process/guest cleanup and patch journals,
+then deletes only registered, unchanged bytes and task archives. Original
+projects, shared Codex credentials, commercial records, bounded task/audit text
+and hashes are retained. Task/audit text may contain source excerpts. Provider,
+backup, WAL and physical-media erasure are outside this logical cleanup policy.
+
+## Optional job research dependency
+
+`GET /jobs/{id}/research` returns owner-bound research state and any validated
+sealed packet. `POST /jobs/{id}/research` requires `expected_proposal_digest`,
+`question` (1–500 characters, no embedded URLs) and `repositories` (1–5 canonical
+public GitHub repository URLs). It permits one immutable request before the
+first development attempt and requires the actual configured Codex child runtime.
+
+The existing Supervisor runs a research child, a distinct verification child
+and parent synthesis. A packet seals only when completed child/source evidence
+matches exact pinned commit/path/content hashes. It has 30 total reads, 12 reads
+per task and at most 30 minutes or the accepted deadline. Customer files and
+attachment contents are not automatically shared. Once requested, missing,
+stale, unverified or revoked research blocks development; the execution context
+carries only the bounded digest-bound packet as untrusted context. Existing
+job cancellation, deadline and expense stops include the research tree.
+
+This API does not accept caller-supplied research completion, approval,
+verification or artifact receipts. See [REVENUE_RESEARCH.md](REVENUE_RESEARCH.md).
 
 ## Complete review protocol
 

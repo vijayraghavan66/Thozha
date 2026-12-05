@@ -1,0 +1,755 @@
+{
+  "schema": 1,
+  "snapshot_at_utc": "2026-12-05T15:30:33.229371Z",
+  "classification": "bounded_aggregation_of_existing_tests_and_runtime_observations_no_new_tests",
+  "source": {
+    "branch": "codex/revenue-mode",
+    "original_integration_base": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+    "recovered_head": "9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae",
+    "original_commit_count": 11,
+    "original_commits_oldest_first": [
+      "53e505746e3f12916c97b16c9d65cbcd15609439",
+      "63db1424a31f3201dfa3556d7aeb275b5ca9d708",
+      "914c0e735f74581ed08f59ae2446fcd07f17a269",
+      "864a30242c51c57be07ad2e72e52e258e9026652",
+      "116a87eac65352ffdc8459958deeb93675af501b",
+      "1ed19eef172445ae55c46931fd86e60a5be019f9",
+      "efea747f02a5640dc8c47dfb06d5383daf4e90c9",
+      "4fd11c02aad02d4a99655f84e79d609fb63c1304",
+      "141e352135350b5cf5d798c61f9c6da3ad1e6c9e",
+      "5b6a8c27e61e1124f93118aaf1dfd82361d16d29",
+      "9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae"
+    ],
+    "original_history_preserved_as_ancestor": true,
+    "implementation_checkpoint": "3c8873c24e7e678627b2792af1b27c728db035ef",
+    "wrapped_engine_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
+    "provider_proxy_checkpoint": "f8681c93898e75d215d0800ff4766962d3e276b4",
+    "staged_client_checkpoint": "65ce05c792a3195ad76093e42322a944e4a82611",
+    "note": "Checkpoints identify existing source, not this evidence file commit. The full backend run predates the later proxy/staged-client checkpoints; their focused runs are separate. Controller transfer has its own earlier checkpoint below."
+  },
+  "milestone": {
+    "first_complete_customer_job_established": false,
+    "authenticated_controller_model_acceptance_established": false,
+    "runtime_continuation_in_progress": true,
+    "test_intake_and_pending_review_observed": true,
+    "business_approval_decisions_performed": false,
+    "revenue_development_job_started": false,
+    "verified_customer_artifact_established": false,
+    "delivery_decisions_or_external_submissions_performed": false,
+    "actual_income_or_customer_demand_established": false,
+    "scope": "These are observations through this snapshot. Pending test approvals are records, not decisions. No future controller result or completed commercial service is inferred."
+  },
+  "counting": {
+    "suites_overlap_do_not_sum": true,
+    "subtests_reported_separately": true,
+    "original_failed_runs_remain_failed": true,
+    "separate_environment_diagnostics_do_not_reclassify_original_exit_codes": true
+  },
+  "backend": {
+    "classification": "full_host_kernel_guarded_suite",
+    "source_checkpoint": "8825632c9e4a1c3751bf9c43f4af93cd221d0deb",
+    "passed": 10776,
+    "failed": 17,
+    "skipped": 117,
+    "errors": 0,
+    "seconds": 137.46,
+    "exit_code": 1,
+    "junit": {
+      "tests": 10910,
+      "failures": 17,
+      "errors": 0,
+      "skipped": 117,
+      "successful_junit_cases_including_subtests": 10776,
+      "junit_seconds": 136.817
+    },
+    "failure_ids": [
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+      "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+      "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+      "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+      "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+      "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+      "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+      "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+      "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+      "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+      "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+      "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress"
+    ],
+    "failure_comparison": {
+      "final_failure_count": 17,
+      "matches_baseline_exactly": true,
+      "matches_previous_integration_exactly": true,
+      "added_failure_ids": [],
+      "missing_classified_failure_ids": [],
+      "loopback_diagnostic_covers_exact_classified_nine": true,
+      "guest_ipc_diagnostic_covers_exact_classified_eight": true,
+      "separate_diagnostics_union_matches17": true,
+      "original_broad_run_reclassified_as_success": false
+    },
+    "baseline_evidence_source_commit": "5b6a8c27e61e1124f93118aaf1dfd82361d16d29",
+    "guard_unchanged": true,
+    "guard_scope": "Kernel IPv4/IPv6 denial, including localhost; original host also refuses the eight named Unix-socket fixtures.",
+    "artifacts": [
+      "backend_full_junit",
+      "backend_full_log",
+      "original_validation_record",
+      "unchanged_offline_guard",
+      "backend_index"
+    ],
+    "separate_diagnostics": {
+      "fixed_loopback_nine": {
+        "passed": 9,
+        "seconds": 2.31,
+        "exit_code": 0,
+        "scope": "Fixed reviewed literal-loopback diagnostic. Python audit enforcement is not a general kernel sandbox.",
+        "artifacts": [
+          "loopback_nine_junit",
+          "loopback_nine_log"
+        ]
+      },
+      "guest_unix_eight": {
+        "passed": 8,
+        "seconds": 32.83,
+        "exit_code": 0,
+        "guard_unchanged": true,
+        "unit_inactive_and_tree_removed": true,
+        "source_limit": "Exact transferred manifest snapshot, not a final-file rerun. Later Web fixture adds an explicit model; the selected IPC test and authorization statements were reviewed unchanged.",
+        "artifacts": [
+          "guest_unix_eight_junit",
+          "guest_unix_eight_log",
+          "guest_unix_evidence"
+        ]
+      }
+    }
+  },
+  "focused_contracts": {
+    "wrapped_engine": {
+      "failed": 1,
+      "passed": 155,
+      "skipped": 2,
+      "seconds": 5.69,
+      "exit_code": 1,
+      "failure_ids": [
+        "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping"
+      ],
+      "scope": "Actual wrapper/HTTP/SSE contracts with fixture adapters; not model execution.",
+      "artifacts": [
+        "wrapper_regression_junit",
+        "wrapper_regression_log"
+      ]
+    },
+    "platform_staged_verified": {
+      "source_checkpoint": "65ce05c792a3195ad76093e42322a944e4a82611",
+      "passed": 160,
+      "subtests_passed": 9,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 0.85,
+      "exit_code": 1,
+      "successful_junit_cases_including_subtests": 169,
+      "started_at_utc": "2026-12-05T15:24:40.791130Z",
+      "failure_ids": [
+        "scripts.platform.tests.test_launcher::test_port_check_does_not_accept_an_existing_listener"
+      ],
+      "guard_unchanged": true,
+      "separate_same_case_loopback_diagnostic": {
+        "passed": 1,
+        "seconds": 0.02,
+        "exit_code": 0
+      },
+      "artifacts": [
+        "platform_staged_log",
+        "platform_staged_xml",
+        "platform_loopback_one_junit",
+        "platform_loopback_one_log"
+      ]
+    },
+    "staged_client": {
+      "source_checkpoint": "65ce05c792a3195ad76093e42322a944e4a82611",
+      "passed": 100,
+      "failed": 0,
+      "seconds": 0.85,
+      "command_seconds": 1.672,
+      "exit_code": 0,
+      "guard_unchanged": true,
+      "http_transport": "explicit_mock_transport_only",
+      "live_api_model_worker_or_decision": false,
+      "sealed_retry_regression": "Compact SEALED POST is checked before exact GET; contradictory GET state or internally valid changed digest is refused without checkpointing sealed proof or starting development.",
+      "artifacts": [
+        "staged_client_log",
+        "staged_client_source",
+        "staged_client_tests"
+      ]
+    },
+    "link_host": {
+      "passed": 158,
+      "skipped": 21,
+      "errors": 11,
+      "subtests_passed": 17,
+      "seconds": 3.41,
+      "exit_code": 1,
+      "scope": "Eleven relay setup errors remain explicit. Passing subtests overlap top-level suites; unavailable Kotlin/relay dependencies and skipped cases are not integrations.",
+      "artifacts": [
+        "link_host_junit",
+        "link_host_log",
+        "backend_index"
+      ]
+    }
+  },
+  "web": {
+    "classification": "local_unit_lint_typescript_and_production_build_only",
+    "results": {
+      "unit": {
+        "passed": 174,
+        "files": 33,
+        "vitest_seconds": 9.41,
+        "command_seconds": 10.124
+      },
+      "lint": {
+        "exit_code": 0,
+        "seconds": 7.401
+      },
+      "build_with_typescript": {
+        "exit_code": 0,
+        "seconds": 17.838
+      }
+    },
+    "vitest_version": "4.1.12",
+    "source_hash_snapshot_entries": 34,
+    "source_hash_match_verified_at_index_time": true,
+    "model_or_worker_acceptance": false,
+    "artifacts": [
+      "web_unit",
+      "web_lint",
+      "web_build",
+      "web_source_snapshot",
+      "web_android_index"
+    ]
+  },
+  "browser_fixtures": {
+    "classification": "official_distro_headless_browser_compatibility_existing_isolated_fixtures",
+    "playwright_version": "1.65.1",
+    "browser_version": "156.0.8078.79",
+    "passed": 49,
+    "failed": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "exit_code": 0,
+    "test_seconds": 226.147,
+    "command_seconds": 226.851,
+    "scope": "Existing workspace/control tests with isolated backend stores, inert fixture engines/native adapters and route-mocked UI cases; no genuine model or worker execution.",
+    "official_headless_package_sha256": "3effad373d85df1bb998bb88a5768aa3b8cf715a2e0e7a4723d384240169aa80",
+    "signed_debian_index_sha256": "be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412",
+    "pinned_browser_download": {
+      "status": "blocked",
+      "version": "159.0.8154.6",
+      "revision": "1255",
+      "http_status": 403,
+      "error": "SiteUnavailable",
+      "invocations": 1
+    },
+    "full_distro_browser": {
+      "status": "blocked_before_page",
+      "cause": "ProcessSingleton named AF_UNIX socket returned EPERM"
+    },
+    "headless_distro_browser": "actual_launch_and_49_fixture_tests_passed",
+    "global_installation_or_browser_source_patch": false,
+    "artifacts": [
+      "browser_fixture_log",
+      "browser_fixture_report",
+      "browser_fixture_result",
+      "browser_provenance",
+      "headless_package_receipt",
+      "pinned_browser_download_failure",
+      "full_chromium_launch_failure"
+    ]
+  },
+  "android": {
+    "classification": "fresh_offline_app_JVM_build_lint_and_readonly_signature_validation_not_phone_acceptance",
+    "source_head_at_run": "9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae",
+    "android_tree_sha": "c2672c6cd0de35c0138bf377512d1d989edf3445",
+    "same_android_tree_at_staged_checkpoint": true,
+    "app_junit": {
+      "tests": 92,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "app_build_exit_code": 0,
+    "app_build_summary": "BUILD SUCCESSFUL in 2m21s",
+    "lint": {
+      "errors": 0,
+      "warnings": 113,
+      "hints": 5
+    },
+    "standalone_contracts": {
+      "passed": 57,
+      "overlap_app_tests": true,
+      "exit_code": 0
+    },
+    "optional_fcm_source_compile_exit_code": 0,
+    "live_fcm_configured_or_validated": false,
+    "jni_verify_existing_exit_code": 0,
+    "new_native_build": false,
+    "signing": {
+      "original_certificate_sha256": "160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091",
+      "fresh_certificate_sha256": "ec19063f1670f3e300a22ae82da4a24585768da1bd4324018e10a4628d1023b0",
+      "signature_verification_exit_codes": [
+        0,
+        0
+      ],
+      "original_handoff_preserved": true,
+      "fresh_apk_is_in_place_update_for_original_signer": false,
+      "installed_phone_signer_compared": false,
+      "phone_install_uninstall_or_data_clear": false
+    },
+    "artifacts": [
+      "fresh_android_evidence",
+      "android_app_log",
+      "android_contract_log",
+      "android_fcm_source_log",
+      "original_handoff_apk",
+      "fresh_validation_apk",
+      "original_apk_signature",
+      "fresh_apk_signature"
+    ]
+  },
+  "actual_runtime": {
+    "worker": {
+      "classification": "actual_isolated_worker_preflight_not_model_acceptance",
+      "status": "strict_preflight_passed",
+      "finished_at_utc": "2026-12-05T14:58:49.676773Z",
+      "uid": 2001,
+      "ssh_host_key_verified": true,
+      "task_namespace_isolated": true,
+      "proc_access_denied": true,
+      "host_canary_access_denied": true,
+      "synthetic_inputs_only": true,
+      "provider_credentials_used": false,
+      "synthetic_task_cleanup": "confirmed",
+      "customer_or_model_driven_job": false,
+      "artifacts": [
+        "worker_strict_preflight"
+      ]
+    },
+    "official_codex_login": {
+      "status": "completed",
+      "basis": "Lead-observed official CLI device login exited zero with Successfully logged in; user confirmed completion.",
+      "fresh_verification_performed_by_this_aggregation": false,
+      "credential_contents_inspected": false,
+      "successful_runtime_inference_proved": false,
+      "artifacts": [
+        "sanitized_model_probe"
+      ]
+    },
+    "first_model_attempt": {
+      "classification": "sanitized_actual_first_runtime_probe_failure_not_model_acceptance",
+      "engine": "codex_sdk",
+      "model": "gpt-6-luna",
+      "status": "failed_or_unconfirmed",
+      "request_elapsed_seconds": 7.6061549139994895,
+      "first_delta_seconds": null,
+      "delta_count": 0,
+      "incremental_stream_observed": false,
+      "stored_error_code": "generation_failed",
+      "failure": {
+        "phase": "app_server_thread_start_before_inference",
+        "rpc_code": -32603,
+        "sandbox": "bubblewrap",
+        "socket": "NETLINK_ROUTE",
+        "errno": "EPERM"
+      },
+      "finished_at_utc": "2026-12-05T14:59:35.368623Z",
+      "image_probe_executed": false,
+      "resources": {
+        "sampling_interval_seconds": 1,
+        "sampled_peak_rss_bytes": {
+          "backend": 305414144,
+          "qemu": 865746944,
+          "web": 92975104
+        },
+        "qualification": "Observed during failed request; not successful inference throughput or customer-job resource cost"
+      },
+      "qualification": "Preserved failed request before inference. Elapsed time and sampled RSS are not successful-model latency, throughput or customer-job cost.",
+      "artifacts": [
+        "sanitized_model_probe",
+        "sandbox_compatibility_review"
+      ]
+    },
+    "read_only_live_ui": {
+      "classification": "real_server_real_browser_readonly_ui_acceptance_with_actual_pending_test_record",
+      "v1": {
+        "status": "failed_or_unconfirmed",
+        "seconds": 22.486,
+        "cause": "Probe exact-label selector mismatch; original receipt preserved."
+      },
+      "v2": {
+        "status": "passed_read_only_ui_probe",
+        "seconds": 3.433,
+        "finished_at_utc": "2026-12-05T15:11:36.188000Z",
+        "actual_dashboard_schema_valid": true,
+        "exact_test_review_hash_verified": true,
+        "approval_status_before": "PENDING",
+        "approval_status_after": "PENDING"
+      },
+      "display_at_probe": {
+        "actual_weekly_profit_minor": 0,
+        "actual_monthly_profit_minor": 0,
+        "test_records_excluded": 3,
+        "active_jobs": 0,
+        "pending_approvals": 1,
+        "no_income_or_demand_demonstrated": true
+      },
+      "readiness_at_probe": {
+        "status": "degraded",
+        "engine_state": "unknown",
+        "engine_check": "preflight",
+        "codex_authentication": "credential_present_unverified",
+        "worker_state": "ready",
+        "device_mapping_state": "ready"
+      },
+      "login_posts": 1,
+      "other_mutations": 0,
+      "response_mocks": 0,
+      "model_turn_job_start_or_approval_decision": false,
+      "qualification": "Actual authenticated server/UI with simulated business records. Pending status and displayed balances are dated observations, not fresh status or completed customer work.",
+      "artifacts": [
+        "live_ui_v1",
+        "live_ui_v2",
+        "actual_home_screenshot",
+        "actual_revenue_screenshot",
+        "actual_proposal_screenshot"
+      ]
+    },
+    "controller": {
+      "classification": "actual_credential_free_sandbox_thread_start_imports_and_static_preview_only",
+      "codex_version": "codex-cli 0.169.0",
+      "sandbox_exit_code": 0,
+      "sandbox_checks": {
+        "uid": 1001,
+        "marker_read": true,
+        "write_denied": true,
+        "write_errno": 30,
+        "loopback_denied": true,
+        "network_errno": 1,
+        "network_namespace_changed": true,
+        "seccomp_mode": "2"
+      },
+      "global_user_namespace_restriction_enabled": true,
+      "app_server_initialize": "passed",
+      "ephemeral_readonly_thread_start": "passed",
+      "app_server_process_reaped": true,
+      "runtime_transfer_checkpoint": "f8681c93898e75d215d0800ff4766962d3e276b4",
+      "runtime_validation_status": "runtime_validated_no_auth",
+      "runtime_validation_attempt": 2,
+      "finished_at_utc": "2026-12-05T15:28:19.408868Z",
+      "transferred_files": 27570,
+      "transferred_bytes": 922647031,
+      "all_transferred_file_hashes_reverified": true,
+      "python_import_exit_code": 0,
+      "python_import_timed_out": false,
+      "node_version": "v24.22.3",
+      "static_vite_preview_passed": true,
+      "preview_process_reaped": true,
+      "provider_credentials_transferred": false,
+      "runtime_state_transferred": false,
+      "model_inference_started": false,
+      "authenticated_runtime_and_full_workflow": "still_pending",
+      "qualification": "The transfer/import/preview receipt is pinned to f8681c9, before staged-client checkpoint 65ce05c. These checks do not establish later code transfer, provider authentication, inference or customer execution.",
+      "artifacts": [
+        "controller_sandbox_preflight",
+        "controller_bwrap_package_receipt",
+        "controller_runtime_validation",
+        "controller_runtime_stage_snapshot"
+      ]
+    }
+  },
+  "evidence_handling": {
+    "new_tests_or_live_requests_performed_for_this_aggregation": false,
+    "only_explicit_safe_artifacts_hashed": true,
+    "credential_password_token_files_read_or_hashed": false,
+    "private_journals_profiles_raw_databases_or_raw_API_logs_read_or_hashed": false,
+    "source_model_result_hash_from_sanitized_summary_not_republished": true,
+    "artifact_basenames_only_no_machine_absolute_paths": true,
+    "artifact_uploads_or_duplicate_bundles_created": false,
+    "index_snapshots": {
+      "backend_at_utc": "2026-12-05T15:20:05.307588+00:00",
+      "web_android_at_utc": "2026-12-05T15:16:26.245198+00:00"
+    },
+    "historical_receipts_remain_unmodified": true
+  },
+  "artifacts": {
+    "backend_index": {
+      "basename": "backend-platform-validation-index.json",
+      "bytes": 28395,
+      "sha256": "b058e1d0c642a82631c51e948fd07b02ba2f375d3ed7a4ab3f55ac2e5bc9e645"
+    },
+    "web_android_index": {
+      "basename": "web-and-android-evidence-index.json",
+      "bytes": 16919,
+      "sha256": "55c4095030c10a3e0cabcae992537a29776a12f70cc4c4ddd55a246964dfb89f"
+    },
+    "original_validation_record": {
+      "basename": "revenue-validation.json",
+      "bytes": 28693,
+      "sha256": "ea16fa0322f6acf6c3c1c051fbbd343967c5c461663be9eae48efb6200a0d3b4"
+    },
+    "unchanged_offline_guard": {
+      "basename": "offline_backend.py",
+      "bytes": 5668,
+      "sha256": "d6b400f8cc95da2e61a058c3287546281d18cb92f78a3fc23e67cddd0a58056c"
+    },
+    "backend_full_junit": {
+      "basename": "thozha-runtime-backend-8825632.xml",
+      "bytes": 1477573,
+      "sha256": "035bad6c672318a8c72883e48489e05a14515771747f202fb8a0629f87dd9a71"
+    },
+    "backend_full_log": {
+      "basename": "thozha-runtime-backend-8825632.log",
+      "bytes": 55526,
+      "sha256": "8b88c72efdc5277f0acfa541b67767f7a7d28804355f3de8061bf19dc2baf956"
+    },
+    "wrapper_regression_junit": {
+      "basename": "thozha-runtime-engine-wrapper-final.xml",
+      "bytes": 25119,
+      "sha256": "dee733f65fa904ba46a5c220d17a937a4caed8db835bcf7eb6380abfbcf9f345"
+    },
+    "wrapper_regression_log": {
+      "basename": "thozha-runtime-engine-wrapper-final.log",
+      "bytes": 3046,
+      "sha256": "14017352382404b7868cb93c82fe2410675ba2c6c4657ac6995ca6c00769caa6"
+    },
+    "loopback_nine_junit": {
+      "basename": "thozha-followup-loopback.xml",
+      "bytes": 1451,
+      "sha256": "ba4957c7750929e6ab7bdc0a892491e7d49cd3eaa51bb073c3de9dc26126508b"
+    },
+    "loopback_nine_log": {
+      "basename": "thozha-followup-loopback.log",
+      "bytes": 965,
+      "sha256": "941db29829eb2cca1e8579302fe3df8a16c5a5e53da4d9e09606945b74d31b71"
+    },
+    "guest_unix_eight_junit": {
+      "basename": "guest-junit.xml",
+      "bytes": 1358,
+      "sha256": "d80ae5ccc27a89290180cbfb3f05bcbf04067f6409597655c298f6defbc00d28"
+    },
+    "guest_unix_eight_log": {
+      "basename": "guest-run.log",
+      "bytes": 1950,
+      "sha256": "3c414aa34ea53532120b9e2adde47d7f690efd3b327246bc52547e8ec56b730c"
+    },
+    "platform_loopback_one_junit": {
+      "basename": "thozha-followup-platform-loopback.xml",
+      "bytes": 382,
+      "sha256": "61e3e3bcc1658328cacbb4341c9fb5fa0a3a3198973f4c359a8b4147930063fd"
+    },
+    "platform_loopback_one_log": {
+      "basename": "thozha-followup-platform-loopback.log",
+      "bytes": 308,
+      "sha256": "a93538aea5a62be8aca19d193d735dd47f13f4d75c3c430c020d07afd25a1f2f"
+    },
+    "link_host_junit": {
+      "basename": "thozha-revenue-followup-link-host-final.xml",
+      "bytes": 37494,
+      "sha256": "df8942b1ec5dc8cd2a02bf66cc868cc6b84355db5c4e5de5870d11558d272ddb"
+    },
+    "link_host_log": {
+      "basename": "thozha-revenue-followup-link-host-final.log",
+      "bytes": 7381,
+      "sha256": "7e88cf7b3ee626308f59f59c72ecbc03d40a83d6d61fec0bf474363827e6faae"
+    },
+    "guest_unix_evidence": {
+      "basename": "evidence.json",
+      "bytes": 4334,
+      "sha256": "851a1d95912ebcfa8fbe0c2b6495e4a66ab62d8f517509a781003c48ebd6ffbe"
+    },
+    "platform_staged_log": {
+      "basename": "thozha-runtime-platform-staged-verified.log",
+      "bytes": 1831,
+      "sha256": "b4a55c62b2ac333372e1359c05f612f8865f88f2b90ac6e352a91024f7799441"
+    },
+    "platform_staged_xml": {
+      "basename": "thozha-runtime-platform-staged-verified.xml",
+      "bytes": 25984,
+      "sha256": "4ae7439bc6b946f5c89bd76f88bb19a5f2b090dff0029f1c89025012fcf0c4c4"
+    },
+    "staged_client_log": {
+      "basename": "thozha-staged-acceptance-sealed-replay-tests.log",
+      "bytes": 1000,
+      "sha256": "793b7edbdea25dfdb7b31b891f1395ae29f909cf2610bd89e10f0cc0548619d3"
+    },
+    "staged_client_source": {
+      "basename": "acceptance.py",
+      "bytes": 46175,
+      "sha256": "26b9008d99ce4f80ab8dd857a53a8b3e4446a1d6e1957a6418cc1976ed386768"
+    },
+    "staged_client_tests": {
+      "basename": "test_acceptance.py",
+      "bytes": 36133,
+      "sha256": "e7fc9fb5968ab9c54d1717833f89da19d8052db6c6c2f41d6ac6f91e8b68c402"
+    },
+    "web_unit": {
+      "basename": "thozha-revenue-final-web-unit.log",
+      "bytes": 429,
+      "sha256": "a1066a3cddc065763ed297a6f12e2badcf8260547f5a63062514fdff1df0d63e"
+    },
+    "web_lint": {
+      "basename": "thozha-revenue-final-web-lint.log",
+      "bytes": 187,
+      "sha256": "04afa9d228f37dd2b43c19e50de1e3dc8d140765a6207422b9d02829d427a1f8"
+    },
+    "web_build": {
+      "basename": "thozha-revenue-final-web-build.log",
+      "bytes": 2765,
+      "sha256": "1872c36e845bef7ae3f49439d4ed90d32672a4f7a8432ee5462e844b2ce68f52"
+    },
+    "web_source_snapshot": {
+      "basename": "web-source-review.json",
+      "bytes": 4332,
+      "sha256": "22c56c2b62a1799b90c654599e16d81a2cc1af1d61547e6cafc9f88a19afed45"
+    },
+    "browser_fixture_log": {
+      "basename": "fixture-run.log",
+      "bytes": 16435,
+      "sha256": "9b7a03f1aadcb55a87a495b315a1e9a1af14b5f62f4ebcdcd8a556ed1f386ee0"
+    },
+    "browser_fixture_report": {
+      "basename": "fixture-report.json",
+      "bytes": 532363,
+      "sha256": "c808a3c4acf129681ff180251518755b73f25b5ed316a1b6693d12b78b479418"
+    },
+    "browser_fixture_result": {
+      "basename": "fixture-run-result.json",
+      "bytes": 221,
+      "sha256": "e653eca311a70d9fb3b34dc0659c7ffeceb36423ed4c9e30795dc7c027eb2f0b"
+    },
+    "browser_provenance": {
+      "basename": "provenance.json",
+      "bytes": 59777,
+      "sha256": "7f1c6a1b5ed30ff06d711ef45981ab28cc2d5edc76b600a491a3190fa7c53df3"
+    },
+    "headless_package_receipt": {
+      "basename": "headless-provision-result.json",
+      "bytes": 660,
+      "sha256": "835a245e164b0cce9e878683fbcbca02f6ab5bcc5f7acd0c81dd820c77e8be67"
+    },
+    "pinned_browser_download_failure": {
+      "basename": "thozha-revenue-playwright-install.log",
+      "bytes": 4815,
+      "sha256": "069d8407a9a19c626bfddbe6b35ed88e23ec5746bf1518c1a907b62fb1beebda"
+    },
+    "full_chromium_launch_failure": {
+      "basename": "smoke-result.json",
+      "bytes": 5342,
+      "sha256": "81f4263b1d34fe347f2dfd8120bc4472ae94d552b150f7c18600b0f06c06af92"
+    },
+    "live_ui_v1": {
+      "basename": "result.json",
+      "bytes": 1200,
+      "sha256": "9488da346455b24d5df094cc6528e2388f2d213ad25e5d0f43e6e1db3a38e030"
+    },
+    "live_ui_v2": {
+      "basename": "result.json",
+      "bytes": 2552,
+      "sha256": "5d7c6de726b6116b4a0bf15fb5add843cc0098445abfa5e90cc6321fc247ea22"
+    },
+    "actual_home_screenshot": {
+      "basename": "actual-home.png",
+      "bytes": 68875,
+      "sha256": "75d951e3291264f4e146e6531674b1a99b607e429164bc32437a6f1a0c24bfd8"
+    },
+    "actual_revenue_screenshot": {
+      "basename": "actual-revenue.png",
+      "bytes": 110898,
+      "sha256": "41cf41017703e78c80d17bb6dc72a59ae445997e9a6b07493a1d535f00ebb5b4"
+    },
+    "actual_proposal_screenshot": {
+      "basename": "actual-proposal.png",
+      "bytes": 117239,
+      "sha256": "4c35526d2473faf365a614ef330b7a298d73fb92b9e57d9ca456548ce577f796"
+    },
+    "original_handoff_apk": {
+      "basename": "Thozha-Revenue-debug-arm64-5b6a8c2.apk",
+      "bytes": 95850874,
+      "sha256": "b65f1b0ce97648bb32773ef4ddbf4351abbd2255a3e7a4c8760cd33200e5f7ec"
+    },
+    "fresh_validation_apk": {
+      "basename": "app-debug.apk",
+      "bytes": 95338132,
+      "sha256": "a396121dd76b0f5b68a42c4cbe30faf1c8769c2247fa57880ad126f4c0e82295"
+    },
+    "original_apk_signature": {
+      "basename": "android-handoff-signature-verification.txt",
+      "bytes": 1027,
+      "sha256": "a9076493cca7e9007301bdf867839a8f3d44491ffb1f9adeec35847fa6cc484d"
+    },
+    "fresh_apk_signature": {
+      "basename": "android-fresh-signature-verification.txt",
+      "bytes": 1027,
+      "sha256": "5d984f5677631c83629a7eae5ab15d1fe9c212b7d2092707d63873d3f3391925"
+    },
+    "fresh_android_evidence": {
+      "basename": "thozha-revenue-followup-android-evidence.json",
+      "bytes": 10303,
+      "sha256": "be5f9dd6dd6b5f329cb6593502ca17a9f93d0837389014628321869537662940"
+    },
+    "android_app_log": {
+      "basename": "thozha-revenue-followup-android-app.log",
+      "bytes": 9746,
+      "sha256": "7d866fc4007540f16d6cacd8cbeb4dd026418f2a56e8836869da4f14e9810f8e"
+    },
+    "android_contract_log": {
+      "basename": "thozha-revenue-followup-android-contracts.log",
+      "bytes": 3700,
+      "sha256": "a5b250c89027afabb07310b1863a3cb01af1525d1383520b639a06d248d531b5"
+    },
+    "android_fcm_source_log": {
+      "basename": "thozha-revenue-followup-android-fcm.log",
+      "bytes": 2795,
+      "sha256": "6b6ea2d36a6e102e454f0628363c2581d5f7c8bb9bf2fb21247cba0cc8eff33a"
+    },
+    "sanitized_model_probe": {
+      "basename": "model-probe-summary.json",
+      "bytes": 2191,
+      "sha256": "9d4d83a21921b3e704530f8e84fad09ea04075458eb9fba8824176cdcc23cb90"
+    },
+    "sandbox_compatibility_review": {
+      "basename": "thozha-codex-sandbox-compatibility-evidence.json",
+      "bytes": 2539,
+      "sha256": "818c93ed0f7cb47a3f05156f9580573b8b34db6ab46812ad3c2ec0d206371ddd"
+    },
+    "worker_strict_preflight": {
+      "basename": "strict-preflight-3dc3f795b6b14a01965c3aa0c5fe308e.json",
+      "bytes": 1369,
+      "sha256": "d8073f890c35e3818c71e15fc2414b35cb032714c1042f805a8042f8922f3745"
+    },
+    "controller_sandbox_preflight": {
+      "basename": "sandbox-preflight-v2.json",
+      "bytes": 1136,
+      "sha256": "eeed1d396fa50b9a82520221ae75a4cfd29c19088c4020e7912abc348c5f1eaf"
+    },
+    "controller_bwrap_package_receipt": {
+      "basename": "bwrap-install.json",
+      "bytes": 1169,
+      "sha256": "2d7ad2eb14027fdac8dd7ee3431eabe3324d9f6d64f27905168ab98160d213c5"
+    },
+    "controller_runtime_validation": {
+      "basename": "runtime-validation-v2.json",
+      "bytes": 1367,
+      "sha256": "234312c0f5994d21a69cfeda66aa03a538e5d850dcb9015a0da917b04ee7fce8"
+    },
+    "controller_runtime_stage_snapshot": {
+      "basename": "runtime-stage.json",
+      "bytes": 1367,
+      "sha256": "234312c0f5994d21a69cfeda66aa03a538e5d850dcb9015a0da917b04ee7fce8"
+    }
+  }
+}
