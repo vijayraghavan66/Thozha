@@ -1,13 +1,40 @@
 # Thozha capability and parity matrix
 
 Last reviewed: 2026-12-05
-Current branch: `codex/cloud-development`, based on verified integration commit
+Current branch: `codex/revenue-mode`, based on reviewed cloud commit
+`141e352135350b5cf5d798c61f9c6da3ad1e6c9e`, which descends from integration
 `12f64d3a0d1d9e289bf9111a0b0354e5acc30f79`. The remote integration head matched
-that checkpoint when fetched. Historical native-control, overlay, Android,
+that older checkpoint when fetched. Historical native-control, overlay, Android,
 model, and browser acceptances below are inherited evidence; they were not
 repeated in this Linux cloud session.
 
 This is an evidence ledger, not a feature promise. Status labels describe the strongest verification available in the current checkout and prior isolated acceptance. Mocked or synthetic tests do not establish live OS, microphone, speaker, Android-device, or production acceptance.
+
+## Revenue Mode continuation
+
+This section records the new business workspace without relabeling historical
+fixture, native, or model acceptance as live commercial acceptance. The complete
+service and operator boundaries are in [REVENUE_MODE.md](REVENUE_MODE.md), with
+exact test results in [REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md).
+
+| Capability | Strongest current evidence | Remaining gate |
+| --- | --- | --- |
+| Revenue workspace | Separate Web and Android destinations, owner-scoped business records, empty-by-default financial metrics; API/client tests and builds | Fresh browser/device walkthrough with an authenticated private server |
+| Manual opportunities | Exact reference deduplication, deterministic compatibility/effort/margin score, explicit unsupported reasons | A legitimate customer brief and authorized reproducible source |
+| Official marketplace discovery | Default-disabled, explicit owner-directed Upwork GraphQL reader; offline schema, permission, timeout, response and rate-limit tests | Approved application, real OAuth, owner-initiated live query and policy review |
+| Proposal review | Full immutable recipient/scope/price/deadline/message binding; revision invalidation; real backend golden fixture verified in Web and Kotlin | Real owner review; proposal attachment import remains unsupported |
+| Customer acceptance | Owner-verified evidence bound to the exact approved proposal; agreed value separated from received income | Genuine customer agreement; no external contract acceptance adapter |
+| Job execution | Existing coding/verifier infrastructure reused; reproduction-before-write, immutable tests, cumulative quotas, exact source/attempt ownership, artifact verification tested with explicitly fake transport | Authenticated Codex plus provisioned isolated Linux worker through the real API |
+| Restart and cancellation | Scheduler error/liveness regressions, reserved Revenue task binding, compare-and-set checkpoints, exact cancellation and deadline/expense stops | Real model/worker restart, outage and cleanup acceptance |
+| Delivery | Server-derived independent proof and exact artifact hashes; approval bounded by artifact expiry; unknown-outcome history retained without replay | Real verified artifact plus owner-reviewed submission and actual provider receipt |
+| Finance | Separate ledger kinds, owner-verified proof, immutable confirmation audit, no double-counted transfers, test/unverified exclusion, India-timezone periods | Actual transaction evidence; no bank/provider feed or automated transfer |
+| Vivo review | Complete digest-verified review on both approval surfaces, immutable profile binding, opt-in alerts, signed refund-period revenue, 92 passing JVM tests, real debug APK built | Physical Vivo mobile data with host LAN unavailable; live notification and user decision |
+| Paid-operation policy | Explicit employment/contract/tax/marketplace/customer-data acknowledgments before live execution | Owner's actual review and permission; configuration is not legal or platform approval |
+| Initial business milestone | Disposable authored fixture and staged real-API acceptance client prepared; no invented client, approval, payment or completion | Real pipeline execution, independent verification, remote review, reviewed delivery, accurate test ledger; then one genuine pilot |
+
+**Business acceptance is incomplete.** Offline fixtures and a compiled APK do not
+establish successful customer delivery, revenue, 24/7 reliability, or production
+readiness. No production service or physical device was changed by this work.
 
 ## Current cloud continuation
 
