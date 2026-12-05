@@ -22,6 +22,9 @@ val jarvisLabRoot = generateSequence(rootProject.projectDir) { it.parentFile }
 val jarvisLinkRoot = jarvisLabRoot.resolve("jarvis-link")
 val debugKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")
 val debugUnitTestKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes")
+tasks.withType<Test>().configureEach {
+    systemProperty("thozha.revenue.fixture", jarvisLabRoot.resolve("docs/evidence/revenue-review-protocol.json").absolutePath)
+}
 
 // The official TDLib Java bindings load libtdjni at runtime. This local, ignored
 // ARM64 build input is not safe to omit: packaging a seemingly successful APK

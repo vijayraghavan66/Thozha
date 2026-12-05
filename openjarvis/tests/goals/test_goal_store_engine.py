@@ -465,6 +465,95 @@ def test_engine_handles_lease_lost_during_planning_and_continues_due_batch(tmp_p
         store.close()
 
 
+@pytest.mark.parametrize("boundary", ["claim_due", "seconds_until_next_due"])
+def test_scheduler_recovers_unexpected_store_failure_and_reports_actual_liveness(tmp_path, monkeypatch, boundary):
+    store = _store(tmp_path)
+    failures = []
+
+    async def planner(view):
+        return _plan()
+
+    async def executor(context):
+        return GoalStepResult(GoalDisposition.COMPLETED, "Read completed.")
+
+    original = getattr(store, boundary)
+    recovered = asyncio.Event()
+
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append(True)
+            raise RuntimeError("private database path must not reach health payload")
+        result = original(*args, **kwargs)
+        recovered.set()
+        return result
+
+    monkeypatch.setattr(store, boundary, fail_once)
+    engine = GoalEngine(store, planner=planner, executor=executor, worker_id="recoverable-scheduler")
+
+    async def exercise():
+        stop = asyncio.Event()
+        scheduler = asyncio.create_task(engine.run_forever(stop, maximum_idle_seconds=60))
+        try:
+            await asyncio.sleep(0)
+            assert not scheduler.done(), "One transient storage error must not kill the scheduler"
+            unhealthy = engine.scheduler_health()
+            assert unhealthy["state"] == "recovering"
+            assert unhealthy["consecutive_failures"] == 1
+            assert unhealthy["last_error_type"] == "RuntimeError"
+            assert "private database" not in str(unhealthy)
+            await asyncio.wait_for(recovered.wait(), timeout=3)
+            await asyncio.sleep(0)
+            healthy = engine.scheduler_health()
+            assert healthy["state"] == "running"
+            assert healthy["consecutive_failures"] == 0
+            assert healthy["last_success_at"] is not None
+            stop.set()
+            await asyncio.wait_for(scheduler, timeout=0.5)
+            assert engine.scheduler_health()["state"] == "stopped"
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        store.close()
+
+
+def test_scheduler_stops_promptly_during_recovery_backoff(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+
+    async def planner(view):
+        raise AssertionError("storage failure must not execute planner")
+
+    async def executor(context):
+        raise AssertionError("storage failure must not execute executor")
+
+    def broken_storage(*args, **kwargs):
+        raise RuntimeError("storage temporarily unavailable")
+
+    monkeypatch.setattr(store, "claim_due", broken_storage)
+    engine = GoalEngine(store, planner=planner, executor=executor, worker_id="stopped-scheduler")
+
+    async def exercise():
+        stop = asyncio.Event()
+        scheduler = asyncio.create_task(engine.run_forever(stop))
+        try:
+            await asyncio.sleep(0)
+            assert not scheduler.done()
+            stop.set()
+            await asyncio.wait_for(scheduler, timeout=0.5)
+            assert engine.scheduler_health()["state"] == "stopped"
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        store.close()
+
+
 def test_engine_waits_full_retry_after_when_provider_delay_exceeds_retry_budget(tmp_path):
     store = _store(tmp_path)
 

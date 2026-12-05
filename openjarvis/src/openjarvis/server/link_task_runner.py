@@ -421,14 +421,24 @@ class LinkTaskExecutionRunner:
             scope = metadata.get("capability_scope")
             if not isinstance(scope, list) or scope != json.loads(row["scope"]):
                 raise ValueError("persisted Link task scope is invalid")
-            claim_result = await asyncio.to_thread(
-                self.store.start_link_task,
-                task_id,
-                objective_digest=objective_digest,
-                objective_text_digest=objective_digest,
-                capability_scope=scope,
-                idempotency_key=idempotency_key,
-            )
+            def claim_ready_task():
+                from openjarvis.revenue.execution import revenue_task_ready
+
+                # Business staging crosses the task and workspace publication
+                # boundaries. A reserved parent must never fall back to an
+                # ordinary development turn after an interrupted publication.
+                with self.store._lock:
+                    if not revenue_task_ready(self.store, task_id, pause_unready=True):
+                        return {"replay": True, "status": "NEEDS_REVIEW"}
+                    return self.store.start_link_task(
+                        task_id,
+                        objective_digest=objective_digest,
+                        objective_text_digest=objective_digest,
+                        capability_scope=scope,
+                        idempotency_key=idempotency_key,
+                    )
+
+            claim_result = await asyncio.to_thread(claim_ready_task)
             if claim_result.get("replay"):
                 _perf(trace, "runner_duplicate_claim_ignored", started_ns, task_id=task_id[:8])
                 return

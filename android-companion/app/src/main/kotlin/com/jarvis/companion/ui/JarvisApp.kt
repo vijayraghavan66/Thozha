@@ -80,10 +80,10 @@ import com.jarvis.link.ApprovalReview
 import kotlinx.coroutines.delay
 
 internal enum class ThozhaDestination(val label: String) {
-    HOME("Home"), CHAT("Chat"), TASKS("Tasks"), DEVICES("Devices"),
+    HOME("Home"), CHAT("Chat"), TASKS("Tasks"), REVENUE("Revenue"), DEVICES("Devices"),
 }
 
-/** Root of Thozha: four labeled destinations, spring transitions, and focused secondary overlays. */
+/** Personal assistant destinations and a separate business workspace, with focused secondary overlays. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun JarvisApp(store: JarvisStore) {
@@ -107,7 +107,7 @@ fun JarvisApp(store: JarvisStore) {
     }
     LaunchedEffect(store.notificationRouteVersion) {
         if (store.notificationTarget != null || store.notificationRouteError.isNotBlank()) {
-            destination = ThozhaDestination.TASKS
+            destination = if (store.notificationTarget?.kind in com.jarvis.companion.link.NotificationPolicy.revenueKinds) ThozhaDestination.REVENUE else ThozhaDestination.TASKS
             callActive = false
             promptApprovalId = null
         }
@@ -212,6 +212,7 @@ fun JarvisApp(store: JarvisStore) {
                                 onOpenConnection = { destination = ThozhaDestination.DEVICES },
                             )
                             ThozhaDestination.TASKS -> TasksScreen(store)
+                            ThozhaDestination.REVENUE -> RevenueScreen(store)
                             ThozhaDestination.DEVICES -> DevicesScreen(
                                 store,
                                 onOpenSettings = { store.openOverlay(Overlay.SETTINGS) },
@@ -267,7 +268,8 @@ private fun SupervisorApprovalPopup(
     onDismiss: () -> Unit,
 ) {
     val expired = review.expiresAtUnixMs <= store.now
-    val approvalReady = store.hasSupervisorApproval(review.approvalId)
+    val approvalReady = store.isApprovalActionable(review)
+    val business = review.operation in com.jarvis.companion.revenue.RevenueContract.operations
     LaunchedEffect(review.approvalId, approvalReady) {
         if (!approvalReady) store.syncNow()
     }
@@ -285,13 +287,15 @@ private fun SupervisorApprovalPopup(
             ) {
                 BasicText("Approval needed", style = JarvisType.Title.copy(color = JarvisColor.Text))
                 BasicText(
-                    "Thozha wants to perform this exact action on your Mac.",
+                    if (business) "Review this complete business revision before recording your decision." else "Thozha wants to perform this exact action on your paired host.",
                     style = JarvisType.Body.copy(color = JarvisColor.TextMuted),
                 )
                 ApprovalPromptField("Operation", review.operation)
                 ApprovalPromptField("Target", review.target)
                 val reason = review.redactedSummary.ifBlank { "No additional details were provided." }
-                if (reason.startsWith("Foreground interruption warning:")) {
+                if (business) {
+                    RevenueApprovalCard(store, review)
+                } else if (reason.startsWith("Foreground interruption warning:")) {
                     SurfaceCard(modifier = Modifier.fillMaxWidth(), raised = false) {
                         Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
                             BasicText("Foreground interaction warning", style = JarvisType.Label.copy(color = JarvisColor.Waiting))
@@ -304,6 +308,7 @@ private fun SupervisorApprovalPopup(
                 BasicText(
                     if (expired) "This request has expired. The Mac will not run it."
                     else if (!approvalReady) "Verifying the exact Supervisor request before enabling a decision."
+                    else if (business) "Approve once to record authorization for this exact revision. No external submission or payment is performed."
                     else "Approve once to allow only this operation. You can reject it instead.",
                     style = JarvisType.Caption.copy(color = if (expired) JarvisColor.Failed else JarvisColor.TextMuted),
                 )
@@ -436,6 +441,7 @@ private fun iconFor(tab: ThozhaDestination): ImageVector = when (tab) {
     ThozhaDestination.HOME -> JarvisIcons.Home
     ThozhaDestination.CHAT -> JarvisIcons.Chat
     ThozhaDestination.TASKS -> JarvisIcons.Tasks
+    ThozhaDestination.REVENUE -> JarvisIcons.Revenue
     ThozhaDestination.DEVICES -> JarvisIcons.Devices
 }
 

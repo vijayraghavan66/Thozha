@@ -29,6 +29,22 @@ from openjarvis.tasks.research_evidence import repository_source_evidence
 
 TASK_STATES = {"CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED", "COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
 ACTIVE_STATES = {"PLANNING", "RUNNING", "VERIFYING"}
+# Aliases t/r are shared by owner-scoped queries. Link ownership must agree in
+# both durable rows. Server-created review/goal tasks have no Link execution
+# record; only their explicit device owner can see or decide their approvals.
+# CASE protects malformed legacy JSON, which remains admin-only.
+_TASK_DEVICE_OWNER_SQL = """
+CASE WHEN json_valid(t.recovery_json) THEN
+  CASE
+    WHEN json_extract(t.recovery_json, '$.source')='jarvis_link'
+      AND json_extract(t.recovery_json, '$.owner_actor')=r.owner_actor
+    THEN r.owner_actor
+    WHEN r.task_id IS NULL
+      AND json_extract(t.recovery_json, '$.source') IN ('agent_chat','revenue')
+    THEN json_extract(t.recovery_json, '$.owner_actor')
+  END
+END
+"""
 LINK_SCOPE_CAPABILITIES = {
     # Restricted development scope: bounded project files and the fixed test runner only, inside one
     # allowlisted workspace. Granted only to allowlisted companion devices by the Link host.
@@ -2786,6 +2802,8 @@ class SupervisorStore:
         if status is None: raise ValueError("decision must be approve or reject")
         now = datetime.now(timezone.utc).isoformat()
         with self._tx() as db:
+            if actor.startswith("device:") and self.task_owner_actor(task_id) != actor:
+                return False
             if db.execute("SELECT 1 FROM operation_approvals WHERE decision_nonce=?", (nonce,)).fetchone():
                 return False
             row = db.execute("SELECT task_id,operation,target,args_digest,status,expires_at FROM operation_approvals WHERE id=?", (approval_id,)).fetchone()
@@ -3028,7 +3046,20 @@ class SupervisorStore:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def pending_approvals(self, limit: int = 100) -> list[dict[str, Any]]:
+    def task_owner_actor(self, task_id: str) -> str | None:
+        """Return the consistent canonical device owner, or no device access."""
+        with self._lock:
+            row = self._db.execute(
+                f"SELECT {_TASK_DEVICE_OWNER_SQL} AS owner_actor FROM tasks t "
+                "LEFT JOIN link_task_runs r ON r.task_id=t.id WHERE t.id=?",
+                (task_id,),
+            ).fetchone()
+        owner = row["owner_actor"] if row is not None else None
+        return owner if isinstance(owner, str) and re.fullmatch(r"device:[0-9a-f]{32}", owner) else None
+
+    def pending_approvals(self, limit: int = 100, *, owner_actor: str | None = None) -> list[dict[str, Any]]:
+        if owner_actor is not None and not re.fullmatch(r"device:[0-9a-f]{32}", owner_actor):
+            return []
         now = utc_now()
         with self._tx() as db:
             stale = db.execute("SELECT id,task_id FROM operation_approvals WHERE status IN ('PENDING','APPROVED') AND expires_at<=?", (now,)).fetchall()
@@ -3045,7 +3076,16 @@ class SupervisorStore:
             ).fetchall()
             for row in expired_waits:
                 self._terminalize_expired_link_approval(db, row["task_id"], row["id"], now=now)
-            rows = db.execute("SELECT * FROM operation_approvals WHERE status='PENDING' ORDER BY created_at LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
+            if owner_actor is not None:
+                rows = db.execute(
+                    "SELECT a.* FROM operation_approvals a JOIN tasks t ON t.id=a.task_id "
+                    "LEFT JOIN link_task_runs r ON r.task_id=t.id "
+                    f"WHERE a.status='PENDING' AND ({_TASK_DEVICE_OWNER_SQL})=? "
+                    "ORDER BY a.created_at LIMIT ?",
+                    (owner_actor, max(1, min(limit, 500))),
+                ).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM operation_approvals WHERE status='PENDING' ORDER BY created_at LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
         result = []
         for row in rows:
             item = dict(row)
@@ -3054,12 +3094,14 @@ class SupervisorStore:
         return result
 
     def recent_tasks(self, limit: int = 100, *, owner_actor: str | None = None) -> list[dict[str, Any]]:
+        if owner_actor is not None and not re.fullmatch(r"device:[0-9a-f]{32}", owner_actor):
+            return []
         with self._lock:
             bounded_limit = max(1, min(limit, 500))
-            if owner_actor:
+            if owner_actor is not None:
                 rows = self._db.execute(
-                    "SELECT t.* FROM tasks t JOIN link_task_runs r ON r.task_id=t.id "
-                    "WHERE r.owner_actor=? ORDER BY t.updated_at DESC LIMIT ?",
+                    "SELECT t.* FROM tasks t LEFT JOIN link_task_runs r ON r.task_id=t.id "
+                    f"WHERE ({_TASK_DEVICE_OWNER_SQL})=? ORDER BY t.updated_at DESC LIMIT ?",
                     (owner_actor, bounded_limit),
                 ).fetchall()
             else:

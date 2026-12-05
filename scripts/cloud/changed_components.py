@@ -35,6 +35,9 @@ def select(paths: list[str]) -> dict[str, bool]:
         flags["android"] |= path.startswith(
             ("android-companion/", "jarvis-link/companion/", "contracts/", "openapi/")
         )
+        if path == "docs/evidence/revenue-review-protocol.json":
+            flags["android"] = True
+            flags["web"] = True
     return flags
 
 

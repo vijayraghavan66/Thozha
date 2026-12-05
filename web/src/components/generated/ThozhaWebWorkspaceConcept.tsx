@@ -46,6 +46,7 @@ const AutonomousWorkspace = lazy(() =>
 );
 const DeviceHub = lazy(() => import('../../pages/DeviceHub'));
 const AutomationStudio = lazy(() => import('../../pages/AutomationStudio'));
+const RevenueWorkspace = lazy(() => import('../../revenue/RevenueWorkspace'));
 const sections = [
   ['AI Workspace', 'ai-workspace', '✳'],
   ['Tasks', 'tasks', '◷'],
@@ -54,6 +55,7 @@ const sections = [
   ['Memory Center', 'memory-center', '◎'],
   ['Device Hub', 'device-hub', '▣'],
   ['Developer Studio', 'developer-studio', '⌘'],
+  ['Revenue Mode', 'revenue', '▤'],
   ['Trading Lab', 'trading-lab', '⌁'],
   ['Settings', 'settings', '⚙'],
 ] as const;
@@ -1148,6 +1150,11 @@ export function ThozhaWebWorkspaceConcept({
                   {page === 'Automations' && (
                     <Suspense fallback={<Loading label="Loading Automations…" />}>
                       <AutomationStudio api={api} connected={!problem} />
+                    </Suspense>
+                  )}
+                  {page === 'Revenue Mode' && (
+                    <Suspense fallback={<Loading label="Loading Revenue Mode…" />}>
+                      <RevenueWorkspace api={api} connected={!problem} />
                     </Suspense>
                   )}
                   {page === 'Memory Center' && (

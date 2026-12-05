@@ -43,6 +43,35 @@ def test_gateway_backend_url_accepts_only_loopback_with_explicit_port():
             configured_gateway_backend_url({"JARVIS_COMPANION_BACKEND_URL": value})
 
 
+def test_revenue_gateway_only_forwards_paired_owner_and_bounded_paths(gateway):
+    client, _, token, device_id, _, upstream = gateway
+    headers = {"Authorization": f"Bearer {token}"}
+    response = client.get("/v1/jarvis/revenue/dashboard", params={"requester_device_id": device_id}, headers=headers)
+    assert response.status_code == 200
+    assert upstream[-1].url.path == "/v1/jarvis/revenue/dashboard"
+    assert upstream[-1].url.params["requester_device_id"] == device_id
+    before = len(upstream)
+    assert client.get("/v1/jarvis/revenue/dashboard", params={"requester_device_id": "f" * 32}, headers=headers).status_code == 403
+    assert client.get("/v1/jarvis/revenue/arbitrary/admin", params={"requester_device_id": device_id}, headers=headers).status_code == 404
+    assert len(upstream) == before
+    body = {"requester_device_id": device_id, "idempotency_key": "revenue-gateway-fixture-1", "reason": "Requested change"}
+    allowed = f"/v1/jarvis/revenue/proposals/{'a' * 32}/request-changes"
+    assert client.post(allowed, headers=headers, json=body).status_code == 200
+    assert json.loads(upstream[-1].content) == body
+    before = len(upstream)
+    assert client.post(allowed, headers=headers, json=dict(body, requester_device_id="f" * 32)).status_code == 403
+    assert client.post(f"/v1/jarvis/revenue/jobs/{'a' * 32}/withdraw", headers=headers, json=body).status_code == 404
+    assert len(upstream) == before
+
+
+def test_revenue_gateway_supports_exact_ledger_notification_target(gateway):
+    client, _, token, device_id, _, upstream = gateway
+    path = f"/v1/jarvis/revenue/ledger/{'a' * 32}"
+    response = client.get(path, params={"requester_device_id": device_id}, headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    assert upstream[-1].url.path == path
+
+
 @pytest.fixture
 def gateway(tmp_path):
     store = SupervisorStore(str(tmp_path / "supervisor.db"))

@@ -921,8 +921,9 @@ async def _execute_plan_approved_tests(
 def _require_owned_completed_development_task(task_id: str, device_id: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{32}", task_id):
         raise HTTPException(status_code=404, detail="Task not found")
-    task = get_supervisor_store().get_task(task_id)
-    if task is None:
+    store = get_supervisor_store()
+    task = store.get_task(task_id)
+    if task is None or store.task_owner_actor(task_id) != f"device:{device_id}":
         raise HTTPException(status_code=404, detail="Task not found")
     try:
         metadata = json.loads(task.get("recovery_json") or "{}")
@@ -1141,6 +1142,12 @@ def _approval_payload(item: dict[str, Any], goal_store: Any = None, supervisor_s
         "created_at": item["created_at"],
         "expires_at": item["expires_at"],
     }
+    if item.get("operation") in {"revenue:proposal", "revenue:delivery"} and supervisor_store is not None:
+        from openjarvis.revenue.store import RevenueStore
+
+        details = RevenueStore(supervisor_store).approval_details(item["id"])
+        payload["revenue_details"] = details
+        payload["approval_actionable"] = bool(details) and item["status"] == "PENDING"
     if goal_store is None or not isinstance(args, dict):
         return payload
     with goal_store._lock:
@@ -2034,13 +2041,8 @@ async def get_link_task_status(idempotency_key: str, request: Request) -> dict[s
     if record is None:
         raise HTTPException(status_code=404, detail="Link task not found")
     task = get_supervisor_store().get_task(record["task_id"]) or {}
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        metadata = {}
-    owner = metadata.get("owner_actor")
-    if owner and actor != owner and not actor.startswith("api:"):
-        raise HTTPException(status_code=403, detail="This task belongs to another paired device")
+    if actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor:
+        raise HTTPException(status_code=404, detail="Link task not found")
     state = record.get("status") or record.get("task_state") or "UNKNOWN"
     if state == "FAILED" and record.get("last_error") == "approval_expired":
         state = "EXPIRED"
@@ -2101,13 +2103,8 @@ async def get_link_task_events(
     if record is None:
         raise HTTPException(status_code=404, detail="Link task not found")
     task = store.get_task(record["task_id"]) or {}
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        metadata = {}
-    owner = metadata.get("owner_actor")
-    if owner and actor != owner and not actor.startswith("api:"):
-        raise HTTPException(status_code=403, detail="This task belongs to another paired device")
+    if actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor:
+        raise HTTPException(status_code=404, detail="Link task not found")
     try:
         rows = store.events_after(record["task_id"], after_seq, limit)
     except ValueError as exc:
@@ -2841,7 +2838,7 @@ async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, 
         raise HTTPException(status_code=422, detail="Invalid Link task identifier")
     store = get_supervisor_store()
     record = store.link_task_run_by_idempotency_key(idempotency_key)
-    if record is None:
+    if record is None or (actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Link task not found")
     try:
         result = store.cancel_link_task(record["task_id"], actor=actor)
@@ -2898,7 +2895,7 @@ async def get_task(task_id: str, request: Request) -> dict[str, Any]:
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     run = store.link_task_run(task_id)
-    if actor.startswith("device:") and (run is None or run.get("owner_actor") != actor):
+    if actor.startswith("device:") and store.task_owner_actor(task_id) != actor:
         # Do not disclose that another paired device's task ID exists.
         raise HTTPException(status_code=404, detail="Task not found")
     title, conversation_title = _link_task_title(store, task)
@@ -2979,9 +2976,9 @@ async def download_task_artifact(task_id: str, artifact_id: str, request: Reques
 
 @router.get("/approvals/pending")
 async def list_pending(request: Request, limit: int = 100) -> dict[str, Any]:
-    authorize_supervisor_request(request)
+    actor = authorize_supervisor_request(request)
     store = get_supervisor_store()
-    approvals = store.pending_approvals(limit)
+    approvals = store.pending_approvals(limit, owner_actor=actor if actor.startswith("device:") else None)
     for approval in approvals:
         store.schedule_approval_notification(approval["id"])
     payloads = [_approval_payload(
@@ -2994,9 +2991,10 @@ async def list_pending(request: Request, limit: int = 100) -> dict[str, Any]:
 
 @router.get("/approvals/{approval_id}")
 async def get_approval(approval_id: str, request: Request) -> dict[str, Any]:
-    authorize_supervisor_request(request)
-    item = get_supervisor_store().approval(approval_id)
-    if item is None:
+    actor = authorize_supervisor_request(request)
+    store = get_supervisor_store()
+    item = store.approval(approval_id)
+    if item is None or (actor.startswith("device:") and store.task_owner_actor(item["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Approval not found")
     return _approval_payload(
         item,
@@ -3062,8 +3060,12 @@ async def _decide_approval_for_actor(
         raise HTTPException(status_code=422, detail="requester_device_id must be a 32-character lowercase device ID")
     store = get_supervisor_store()
     existing = store.approval(approval_id)
-    if existing is None:
+    if existing is None or (actor.startswith("device:") and store.task_owner_actor(existing["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Approval not found")
+    if existing.get("operation") in {"revenue:proposal", "revenue:delivery"}:
+        from openjarvis.server.revenue_routes import decide_revenue_approval
+
+        return decide_revenue_approval(store, existing, actor, body)
     if not task_id:
         task_id = existing["task_id"]
     if existing["task_id"] != task_id or existing["args_digest"] != digest:

@@ -449,6 +449,83 @@ def development_worker_environment(
     }
 
 
+def _explicit_private_path(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        raise LauncherError("Use an absolute private configuration path without '..'.")
+    return path
+
+
+def revenue_workspace_environment(config_path: str | Path) -> dict[str, str]:
+    """Read and validate explicit Revenue source selections; never execute them."""
+    from openjarvis.revenue.execution import parse_workspace_presets
+    from openjarvis.revenue.policy import SERVICE
+    from openjarvis.revenue.store import RevenueError
+    from openjarvis.security.private_files import (
+        check_private_directory,
+        read_private_bytes,
+    )
+    from openjarvis.tasks.dev_capability import CapabilityError, canonical_workspace
+    from openjarvis.tasks.workspace_snapshot import snapshot_files
+
+    try:
+        path = _explicit_private_path(config_path)
+        values = parse_workspace_presets(
+            read_private_bytes(path, max_bytes=16_384).decode("utf-8")
+        )
+        if not values:
+            raise LauncherError(
+                "Select at least one explicit Revenue workspace preset."
+            )
+        presets = {}
+        for key, value in values.items():
+            root = canonical_workspace(str(_explicit_private_path(value["root"])))
+            check_private_directory(Path(root))
+            files = snapshot_files(
+                root, value["paths"], max_bytes=SERVICE["max_total_bytes"]
+            )
+            if (
+                any(len(data) > SERVICE["max_file_bytes"] for data in files.values())
+                or any(
+                    not name.endswith((".py", ".json", ".txt", ".md")) for name in files
+                )
+                or not any(
+                    name.startswith("tests/test_") and name.endswith(".py")
+                    for name in files
+                )
+            ):
+                raise ValueError("source selection exceeds Revenue service limits")
+            presets[key] = {name: item for name, item in value.items() if name != "id"}
+            presets[key]["root"] = root
+        return {
+            "THOZHA_REVENUE_WORKSPACE_PRESETS_JSON": json.dumps(
+                presets, ensure_ascii=False, sort_keys=True
+            )
+        }
+    except (CapabilityError, RevenueError, OSError, TypeError, ValueError) as exc:
+        raise LauncherError(
+            "The explicit Revenue workspace file or selected source is invalid or inaccessible."
+        ) from exc
+
+
+def upwork_profile_environment(config_path: str | Path) -> dict[str, str]:
+    """Validate a private opt-in profile without fetching or forwarding its token."""
+    from openjarvis.revenue.providers import ProviderError, load_upwork_profile
+    from openjarvis.security.private_files import read_private_bytes
+
+    try:
+        path = _explicit_private_path(config_path)
+        data = json.loads(read_private_bytes(path, max_bytes=16_384))
+        if not isinstance(data, dict):
+            raise TypeError("profile must be an object")
+        load_upwork_profile(path, data.get("owner_actor"))
+        return {"THOZHA_REVENUE_UPWORK_PROFILE": str(path)}
+    except (ProviderError, OSError, TypeError, ValueError) as exc:
+        raise LauncherError(
+            "The explicit Upwork profile is invalid, disabled, expired, or inaccessible. No provider request was made."
+        ) from exc
+
+
 def runtime_environment(
     state: Path,
     config: dict,
@@ -456,6 +533,8 @@ def runtime_environment(
     native_desktop: bool = False,
     worker_config: str | Path | None = None,
     workspace_files: list[str] | tuple[str, ...] = (),
+    revenue_workspaces: str | Path | None = None,
+    upwork_profile: str | Path | None = None,
 ) -> dict[str, str]:
     result = environment()
     result.update(
@@ -485,6 +564,10 @@ def runtime_environment(
         result.update(development_worker_environment(worker_config, workspace_files))
     elif workspace_files:
         raise LauncherError("--workspace-file requires --worker-config.")
+    if revenue_workspaces is not None:
+        result.update(revenue_workspace_environment(revenue_workspaces))
+    if upwork_profile is not None:
+        result.update(upwork_profile_environment(upwork_profile))
     return result
 
 
@@ -641,6 +724,10 @@ def status(state: Path) -> int:
                 "web_url": f"http://127.0.0.1:{record['web_port']}",
                 "native_desktop": record.get("native_desktop", False),
                 "worker_profile_loaded": record.get("worker_profile_loaded", False),
+                "revenue_workspaces_loaded": record.get(
+                    "revenue_workspaces_loaded", False
+                ),
+                "upwork_profile_loaded": record.get("upwork_profile_loaded", False),
             },
             indent=2,
         )
@@ -687,6 +774,8 @@ def start(
     native_desktop: bool = False,
     worker_config: str | Path | None = None,
     workspace_files: list[str] | tuple[str, ...] = (),
+    revenue_workspaces: str | Path | None = None,
+    upwork_profile: str | Path | None = None,
 ) -> int:
     config = load_config(state)
     protect_directory(state)
@@ -722,6 +811,8 @@ def start(
         native_desktop=native_desktop,
         worker_config=worker_config,
         workspace_files=workspace_files,
+        revenue_workspaces=revenue_workspaces,
+        upwork_profile=upwork_profile,
     )
     (state / "run.lock").mkdir(mode=0o700)
     protect_directory(state / "logs")
@@ -736,6 +827,8 @@ def start(
         "children": [],
         "native_desktop": native_desktop,
         "worker_profile_loaded": worker_config is not None,
+        "revenue_workspaces_loaded": revenue_workspaces is not None,
+        "upwork_profile_loaded": upwork_profile is not None,
     }
     write_json(state / "run.json", record)
     stopping = False
@@ -888,6 +981,14 @@ def main() -> int:
                 default=[],
                 help="Select one relative file; repeat for source and existing tests.",
             )
+            command_parser.add_argument(
+                "--revenue-workspaces",
+                help="Private JSON file with exact Revenue customer workspace presets; does not enable execution by itself.",
+            )
+            command_parser.add_argument(
+                "--upwork-profile",
+                help="Private authorized Upwork search profile; token stays outside Web environment and command arguments.",
+            )
     args = parser.parse_args()
     try:
         state = validate_state_path(args.state_dir)
@@ -901,6 +1002,8 @@ def main() -> int:
                 native_desktop=args.native_desktop,
                 worker_config=args.worker_config,
                 workspace_files=args.workspace_file,
+                revenue_workspaces=args.revenue_workspaces,
+                upwork_profile=args.upwork_profile,
             )
         return {"doctor": doctor, "status": status, "stop": stop}[args.command](state)
     except (LauncherError, OSError, subprocess.CalledProcessError, ValueError) as exc:

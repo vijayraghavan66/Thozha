@@ -25,6 +25,8 @@ data class Approval(
     val status: String = "PENDING",
     val goalAction: GoalActionDetails? = null,
     val bookingDetails: BookingApprovalDetails? = null,
+    val revenueDetails: com.jarvis.companion.revenue.RevenueApprovalDetails? = null,
+    val revenueReviewError: String = "",
 )
 
 data class TaskEvent(

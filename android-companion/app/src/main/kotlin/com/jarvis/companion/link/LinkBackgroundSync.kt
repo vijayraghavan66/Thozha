@@ -113,12 +113,17 @@ object LinkBackgroundSync {
 class LinkSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
-            com.jarvis.companion.telegram.TelegramBootstrap.ensureRunning(applicationContext)
-            val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
-            while (!LinkBackgroundSync.canRun(applicationContext) && android.os.SystemClock.elapsedRealtime() < deadline) {
-                try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+            if (LinkSettings(applicationContext).mode == LinkMode.TEST_RELAY || runCatching {
+                    com.jarvis.companion.telegram.TelegramCredentialStore(applicationContext).load() != null
+                }.getOrDefault(false)) {
+                com.jarvis.companion.telegram.TelegramBootstrap.ensureRunning(applicationContext)
+                val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
+                while (!LinkBackgroundSync.canRun(applicationContext) && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+                }
+                runCatching { LinkBackgroundSync.run(applicationContext) }
             }
-            runCatching { LinkBackgroundSync.run(applicationContext) }
+            runCatching { com.jarvis.companion.revenue.RevenueNotifications.poll(applicationContext) }
             jobFinished(params, false)
         }.start()
         return true
@@ -135,7 +140,8 @@ class LinkSyncJob : JobService() {
             val telegramConfigured = runCatching {
                 com.jarvis.companion.telegram.TelegramCredentialStore(context).load() != null
             }.getOrDefault(false)
-            if (LinkSettings(context).mode != LinkMode.TEST_RELAY && !telegramConfigured) {
+            if (LinkSettings(context).mode != LinkMode.TEST_RELAY && !telegramConfigured &&
+                !com.jarvis.companion.revenue.RevenueNotifications.enabled(context)) {
                 scheduler.cancel(JOB_ID)
                 return
             }

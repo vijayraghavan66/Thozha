@@ -38,6 +38,9 @@ object JarvisIcons {
     val Devices by lazy {
         icon("Devices", "M3 6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 15.5z", "M8 20h8", "M12 18v2")
     }
+    val Revenue by lazy {
+        icon("Revenue", "M4 7h16v13H4z", "M9 7V4h6v3", "M4 12h16", "M10 12v3h4v-3")
+    }
     val Approvals by lazy {
         icon("Approvals", "M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.6-7-5.2-7-9.5V6z", "M9 12l2.2 2.2L15.5 10")
     }

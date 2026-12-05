@@ -239,7 +239,8 @@ object ApprovalPresentation {
         val expiryLabel = when (phase) {
             ApprovalPhase.PENDING -> remaining?.let { "Expires in ${formatRemaining(it)}" } ?: "Expiry not stated"
             ApprovalPhase.EXPIRED -> "Expired. Request again if you still want this."
-            ApprovalPhase.APPROVED -> "Approved. Jarvis continues on the Mac."
+            ApprovalPhase.APPROVED -> if (operation in setOf("revenue:proposal", "revenue:delivery")) "Business authorization recorded. External submission is separate."
+                else "Approved. Jarvis continues on the Mac."
             ApprovalPhase.REJECTED -> "Rejected. Nothing was run."
             ApprovalPhase.CONSUMED -> "Used. This approval cannot be used again."
             ApprovalPhase.UNKNOWN -> "Status unknown. Check on the Mac before acting."

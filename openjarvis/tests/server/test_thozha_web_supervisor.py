@@ -475,6 +475,8 @@ def test_readiness_reports_safe_component_states_without_secrets(web_client):
     }
     assert payload["components"]["engine"]["state"] == "ready"
     assert payload["components"]["supervisor_worker"]["state"] == "ready"
+    assert payload["components"]["goal_scheduler"]["state"] == "unavailable"
+    assert payload["components"]["goal_scheduler"]["scheduler_alive"] is False
     serialized = json.dumps(payload)
     assert "token_hash" not in serialized
     assert "public_key" not in serialized
@@ -1053,6 +1055,34 @@ def _waiting_approval(
     )
     store.mark_link_task_waiting_approval(run["task_id"], approval_id)
     return run["task_id"], approval_id, digest
+
+
+def test_web_link_owner_disagreement_hides_task_approval_and_decision(web_client):
+    client, store, _ = web_client
+    task_id, approval_id, digest = _waiting_approval(store, device_id=DEVICE_B)
+    metadata = json.loads(store.get_task(task_id)["recovery_json"])
+    metadata["owner_actor"] = "device:" + DEVICE_A
+    with store._tx() as db:
+        db.execute("UPDATE tasks SET recovery_json=? WHERE id=?", (json.dumps(metadata), task_id))
+    assert client.get(f"/v1/web/tasks/{task_id}").status_code == 404
+    assert client.get(f"/v1/web/approvals/{approval_id}").status_code == 404
+    assert client.get("/v1/web/approvals/pending").json()["approvals"] == []
+    response = client.post(f"/v1/web/approvals/{approval_id}/decision", json={
+        "decision": "reject", "task_id": task_id, "expected_operation_digest": digest,
+        "idempotency_key": "web-mismatched-owner-tap", "requester_device_id": DEVICE_A,
+    })
+    assert response.status_code == 404
+    assert store.approval(approval_id)["status"] == "PENDING"
+
+
+def test_web_pending_limit_applies_after_device_ownership(web_client):
+    client, store, _ = web_client
+    for index in range(5):
+        _waiting_approval(store, device_id=DEVICE_B, idempotency_key=f"foreign-web-review-{index:04d}")
+    _, owned, _ = _waiting_approval(store, idempotency_key="owned-web-review-0001")
+    response = client.get("/v1/web/approvals/pending?limit=1")
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["approvals"]] == [owned]
 
 
 def test_approval_review_and_reject_use_exact_shared_decision_path(web_client):

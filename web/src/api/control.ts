@@ -129,6 +129,7 @@ const approval = z.object({
   requester_device_id: id,
   target_resource: z.string(),
   canonical_arguments: object.optional(),
+  revenue_details: object.nullish(),
   operation_digest: digest,
   reason: z.string().optional(),
   status: z.string(),

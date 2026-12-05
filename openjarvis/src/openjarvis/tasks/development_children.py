@@ -102,6 +102,9 @@ class DevelopmentChildren:
                 task_id=task_id,
                 requester_actor=owner,
             )
+        from openjarvis.revenue.execution import validate_revenue_capability
+
+        validate_revenue_capability(self.store, task_id, owner, spec)
         return owner, spec
 
     def delegate(
@@ -460,6 +463,9 @@ class DevelopmentChildren:
             )
         if not isinstance(content, str):
             raise CapabilityError("CONTENT_INVALID", "content must be UTF-8 text")
+        from openjarvis.revenue.execution import before_revenue_write
+
+        before_revenue_write(self.store, grant)
         data = content.encode("utf-8")
         sha = hashlib.sha256(data).hexdigest()
         grant = self._charge(task_id, "write")
@@ -607,13 +613,17 @@ class DevelopmentChildren:
         )
 
     def run_tests(self, task_id: str, workspace) -> dict[str, Any]:
+        from openjarvis.revenue.execution import after_revenue_test, before_revenue_test
+
         grant = self._charge(task_id, "test")
         self.capabilities.authorize_test(
             grant["parent_capability_id"],
             **self._parent_args(grant),
             command="unittest-tests",
         )
+        revenue_context = before_revenue_test(self.store, grant, workspace)
         receipt = workspace.run_tests()
+        receipt = after_revenue_test(self.store, grant, workspace, receipt, revenue_context)
         self.validate_child(task_id)
         if grant["role"] == "code_verification_child":
             _, digest = self._files(grant)
@@ -630,6 +640,9 @@ class DevelopmentChildren:
                     "tests_ran",
                     "failures",
                     "errors",
+                    "skipped",
+                    "expected_failures",
+                    "unexpected_successes",
                     "source_read_only",
                     "source_unchanged",
                     "task_namespace_isolated",

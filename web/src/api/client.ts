@@ -4,6 +4,7 @@ import type { WebConversationSseEvent } from '../../../contracts/web-api/v1';
 import { readConversationStream } from './sse';
 import { WebApiError } from './errors';
 import { createControlApi } from './control';
+import { createRevenueApi } from './revenue';
 
 export { WebApiError } from './errors';
 
@@ -454,6 +455,11 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
       }
       const mutation = { method: 'POST', csrf, body: {} } as const;
       return {
+        ...createRevenueApi(
+          (path, status, schema, options) =>
+            auth(request(path, status, schema, { ...options, explain: true })),
+          csrf
+        ),
         ...createControlApi(
           (path, status, schema, options) =>
             auth(request(path, status, schema, { ...options, explain: true })),

@@ -94,6 +94,18 @@ object LinkAlerts {
         context, 0, openIntent(context, target), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
+    @SuppressLint("MissingPermission") // canPost checks the runtime permission immediately below.
+    internal fun notifyRevenuePointer(context: Context, target: NotificationTarget, title: String, message: String): Boolean {
+        if (target.kind !in NotificationPolicy.revenueKinds || !canPost(context) || !NotificationBindings.isCurrent(context, target)) return false
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        manager.notify(target.identity(), 0, Notification.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(message)
+            .setContentIntent(contentIntent(context, target)).setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).build())
+        return true
+    }
+
     @SuppressLint("MissingPermission") // canPost checks POST_NOTIFICATIONS and app-level notification state.
     private fun notifyApprovalPointer(context: Context, target: NotificationTarget): Boolean {
         if (!canPost(context) || !NotificationBindings.isCurrent(context, target)) return false

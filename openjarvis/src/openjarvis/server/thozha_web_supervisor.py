@@ -271,17 +271,8 @@ def _task_metadata(store: Any, task_id: str) -> tuple[dict[str, Any], str]:
     task = store.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        raise HTTPException(status_code=404, detail="Task not found") from None
-    owner_actor = metadata.get("owner_actor")
-    if (
-        metadata.get("source") != "jarvis_link"
-        or not isinstance(owner_actor, str)
-        or not owner_actor.startswith("device:")
-        or not _DEVICE_ID_RE.fullmatch(owner_actor.removeprefix("device:"))
-    ):
+    owner_actor = store.task_owner_actor(task_id)
+    if owner_actor is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task, owner_actor
 
@@ -703,6 +694,8 @@ def create_web_supervisor_router(
                 ),
             }
         )
+        from openjarvis.server.goal_routes import goal_runtime_health
+
         components = {
             "authentication": {
                 "browser_session": "authenticated",
@@ -712,6 +705,7 @@ def create_web_supervisor_router(
             "engine": engine_status,
             "supervisor_worker": runner_status,
             "automation_scheduler": scheduler_status,
+            "goal_scheduler": goal_runtime_health(request.app),
         }
         required = [mapping, engine_status, runner_status]
         return {
@@ -872,7 +866,12 @@ def create_web_supervisor_router(
         }
         completed_states = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
         items: list[dict[str, Any]] = []
-        for task in store.recent_tasks(min(limit * 8, 500)):
+        owned_rows = [
+            task
+            for device_id in sorted(allowed)
+            for task in store.recent_tasks(min(limit * 8, 500), owner_actor="device:" + device_id)
+        ]
+        for task in sorted(owned_rows, key=lambda item: (item["updated_at"], item["id"]), reverse=True):
             task_id = task.get("id")
             if not isinstance(task_id, str):
                 continue
@@ -1116,14 +1115,19 @@ def create_web_supervisor_router(
         store = store_for(request)
         allowed = devices_for(request, principal, store)
         approvals = []
-        for item in store.pending_approvals(min(limit * 4, 400)):
+        owned_approvals = [
+            item
+            for device_id in sorted(allowed)
+            for item in store.pending_approvals(limit, owner_actor="device:" + device_id)
+        ]
+        for item in sorted(owned_approvals, key=lambda row: (row["created_at"], row["id"])):
             try:
                 _, owner_actor = _require_web_task_owner(
                     store, item["task_id"], allowed
                 )
             except HTTPException:
                 continue
-            payload = _approval_payload(item)
+            payload = _approval_payload(item, getattr(request.app.state, "goal_store", None), store)
             # The identifier is exposed only after the task's active paired
             # owner mapping has been verified. It lets a multi-device owner
             # submit an unambiguous approval decision.
@@ -1147,7 +1151,7 @@ def create_web_supervisor_router(
         if item is None:
             raise HTTPException(status_code=404, detail="Approval not found")
         _, owner_actor = _require_web_task_owner(store, item["task_id"], allowed)
-        payload = _approval_payload(item)
+        payload = _approval_payload(item, getattr(request.app.state, "goal_store", None), store)
         payload["requester_device_id"] = owner_actor.removeprefix("device:")
         return payload
 

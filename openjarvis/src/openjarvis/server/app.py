@@ -411,7 +411,9 @@ def create_app(
         # Goal monitor steps may be polling this durable queue. Stop the goal
         # scheduler before its child Link runner is torn down.
         from openjarvis.server.goal_routes import shutdown_goal_runtime
+        from openjarvis.server.revenue_routes import shutdown_revenue_runtime
 
+        await shutdown_revenue_runtime(app)
         await shutdown_goal_runtime(app)
         web_scheduler = getattr(app.state, "web_automation_scheduler", None)
         if web_scheduler is not None:
@@ -690,6 +692,10 @@ def create_app(
 
     app.include_router(goal_router)
     configure_goal_runtime(app)
+    from openjarvis.server.revenue_routes import configure_revenue_runtime, create_revenue_router
+
+    app.include_router(create_revenue_router())
+    configure_revenue_runtime(app)
 
     # Browser APIs use their own password/session identity. They never accept
     # paired Android bearer tokens. Login/session routes are always mounted
@@ -748,6 +754,7 @@ def create_app(
         )
 
         app.include_router(create_web_supervisor_router(require_web_session))
+        app.include_router(create_revenue_router(require_web_session))
         from openjarvis.server.thozha_web_devices import create_web_devices_router
 
         app.include_router(

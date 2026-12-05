@@ -1242,7 +1242,7 @@ def test_link_event_feed_exposes_only_validated_research_child_source_evidence(
         f"/v1/jarvis/link/tasks/{run['idempotency_key']}/events?after_seq=0",
         headers={"Authorization": "Bearer link-test-admin-key"},
     )
-    assert cross_owner.status_code == 403
+    assert cross_owner.status_code == 404
 
 
 def test_development_result_summary_uses_supervisor_evidence_and_omits_host_paths():
@@ -3239,11 +3239,11 @@ def test_link_task_owner_is_bound_to_paired_device(link_client):
     assert client.get(
         f"/v1/jarvis/link/tasks/{body['idempotency_key']}",
         headers={"Authorization": f"Bearer {token_b}"},
-    ).status_code == 403
+    ).status_code == 404
     assert client.post(
         f"/v1/jarvis/link/tasks/{body['idempotency_key']}/cancel",
         headers={"Authorization": f"Bearer {token_b}"},
-    ).status_code == 403
+    ).status_code == 404
     assert store.get_task(task_id)["state"] == "COMPLETED"
 
 

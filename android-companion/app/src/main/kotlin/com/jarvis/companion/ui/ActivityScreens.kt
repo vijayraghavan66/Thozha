@@ -328,11 +328,14 @@ fun ApprovalsScreen(store: JarvisStore, showHeader: Boolean = true) {
     BackHandler(enabled = selected != null || focused != null, onBack = back)
 
     if (focused != null && selected == null) {
+        val decision = if (com.jarvis.companion.link.NotificationBindings.isCurrent(androidx.compose.ui.platform.LocalContext.current, focused))
+            store.approvalDecisionStatus(focused.id) else null
         Column(Modifier.fillMaxSize().padding(horizontal = JarvisSpace.Page)) {
             TextAction("Back to approvals", filled = false, onClick = back)
             EmptyNote(
-                "Approval not available",
-                "Checking the exact approval on its original profile. It may have expired, already been decided, or be unavailable while disconnected. No decision was sent.",
+                if (decision != null) "Approval decision status" else "Approval not available",
+                decision?.let(ApprovalDecisionPresentation::label)
+                    ?: "Checking the exact approval on its original profile. It may have expired, already been decided, or be unavailable while disconnected. Opening this notification sends no decision.",
             )
             TextAction("Check status", filled = false, onClick = store::retryTaskHistory)
         }
@@ -439,7 +442,8 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
     val approvalActionable = store.isApprovalActionable(review)
     val decisionStatus = store.approvalDecisionStatus(review.approvalId)
     val canRetryDecision = decisionStatus?.phase == com.jarvis.companion.presentation.ApprovalDecisionPhase.DELIVERY_FAILED &&
-        store.isSupervisorApprovalPending(review)
+        store.isSupervisorApprovalPending(review) && store.isRevenueApprovalVerified(review)
+    val business = review.operation in com.jarvis.companion.revenue.RevenueContract.operations
     val decisionBlocksTap = ApprovalDecisionPresentation.blocksAnotherTap(decisionStatus)
     val goalAction = store.goalActionForApproval(review.approvalId)
     val bookingDetails = store.bookingDetailsForApproval(review.approvalId)
@@ -458,7 +462,9 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
             DetailField("Operation", review.operation)
             DetailField("Target", review.target)
             val plan = review.developmentPlan
-            if (plan == null) {
+            if (business) {
+                RevenueApprovalCard(store, review)
+            } else if (plan == null) {
                 DetailField("Arguments (redacted by the Mac)", review.redactedSummary.ifBlank { "None reported" })
             } else {
                 DetailField("Reason", review.redactedSummary.ifBlank { "Review the complete plan below." })
@@ -471,7 +477,8 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
             )
             Spacer(Modifier.height(8.dp))
             BasicText(
-                "Approving runs this exact operation once on the Mac. A changed or expired request is refused.",
+                if (business) "Approving records authorization for this exact business revision. It does not submit anything or move money. A changed or expired request is refused."
+                else "Approving runs this exact operation once on the paired host. A changed or expired request is refused.",
                 style = JarvisType.Caption.copy(color = JarvisColor.TextMuted),
             )
         }
@@ -490,7 +497,8 @@ private fun ApprovalDetail(store: JarvisStore, review: ApprovalReview, onBack: (
             Spacer(Modifier.height(16.dp))
         } else if (!approvalActionable && !canRetryDecision) {
             BasicText(
-                if (!store.isApprovalStateFresh()) "The Supervisor status is stale. Refreshing is required before any decision can be sent."
+                if (!store.isRevenueApprovalVerified(review)) "The complete business review is unavailable or its digest does not match. No decision can be sent."
+                else if (!store.isApprovalStateFresh()) "The Supervisor status is stale. Refreshing is required before any decision can be sent."
                 else "The Supervisor no longer reports this operation as pending. No decision can be sent.",
                 style = JarvisType.Caption.copy(color = JarvisColor.Waiting),
             )

@@ -19,7 +19,13 @@ kotlin {
                 "com/jarvis/companion/presentation/GoalFailurePresentation.kt",
                 "com/jarvis/companion/link/TaskNotificationPolicy.kt",
                 "com/jarvis/companion/link/NotificationPolicy.kt",
+                "com/jarvis/companion/revenue/RevenueModels.kt",
+                "com/jarvis/companion/revenue/RevenueProfileValue.kt",
+                "com/jarvis/companion/revenue/RevenuePresentation.kt",
+                "com/jarvis/companion/revenue/RevenueNotificationPolicy.kt",
+                "com/jarvis/companion/revenue/ApprovalHistoryBinding.kt",
                 "com/jarvis/companion/presentation/PresentationModels.kt",
+                "com/jarvis/companion/presentation/ApprovalDecisionPresentation.kt",
                 "com/jarvis/companion/presentation/TaskPresentation.kt",
                 "com/jarvis/link/**",
             )
@@ -33,6 +39,7 @@ kotlin {
                 "com/jarvis/companion/presentation/GoalFailurePresentationTest.kt",
                 "com/jarvis/companion/link/TaskNotificationChecks.kt",
                 "com/jarvis/companion/link/NotificationPolicyTest.kt",
+                "com/jarvis/companion/revenue/*Test.kt",
                 "com/jarvis/link/CompanionProtocolTest.kt",
             )
         }
@@ -44,7 +51,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-tasks.test { useJUnit() }
+tasks.test {
+    useJUnit()
+    systemProperty("thozha.revenue.fixture", rootDir.resolve("../../../docs/evidence/revenue-review-protocol.json").absolutePath)
+}
 
 val checks = mapOf(
     "verifyServerProfiles" to "com.jarvis.companion.data.ServerProfileRecordsChecks",

@@ -94,6 +94,30 @@ class GoalEngine:
         self._inflight: dict[str, tuple[GoalLease, str | None]] = {}
         self._callback_tasks: dict[str, asyncio.Task[GoalStepResult]] = {}
         self._wake = asyncio.Event()
+        self._scheduler_running = False
+        self._scheduler_started_at: str | None = None
+        self._scheduler_last_tick_at: str | None = None
+        self._scheduler_last_success_at: str | None = None
+        self._scheduler_last_error_at: str | None = None
+        self._scheduler_last_error_type: str | None = None
+        self._scheduler_consecutive_failures = 0
+        self._scheduler_retry_at: str | None = None
+
+    def scheduler_health(self) -> dict[str, object]:
+        """Report this loop's observed lifecycle, never callback/model success."""
+        state = "not_started" if self._scheduler_started_at is None else "stopped"
+        if self._scheduler_running:
+            state = "recovering" if self._scheduler_consecutive_failures else "running"
+        return {
+            "state": state,
+            "started_at": self._scheduler_started_at,
+            "last_tick_at": self._scheduler_last_tick_at,
+            "last_success_at": self._scheduler_last_success_at,
+            "last_error_at": self._scheduler_last_error_at,
+            "last_error_type": self._scheduler_last_error_type,
+            "consecutive_failures": self._scheduler_consecutive_failures,
+            "retry_at": self._scheduler_retry_at,
+        }
 
     async def run_due_once(self, *, now: datetime | None = None, limit: int = 1) -> list[GoalRunReport]:
         """Claim due goals, execute no more than one bounded step each, then return."""
@@ -141,29 +165,58 @@ class GoalEngine:
         """Run bounded due work and wait without keeping a model/browser active."""
         if not 1 <= maximum_idle_seconds <= 3600:
             raise GoalValidationError("scheduler idle interval is invalid")
-        while not stop_event.is_set():
-            if self._wake.is_set():
-                self._wake.clear()
-            await self.run_due_once(limit=limit)
-            if stop_event.is_set():
-                return
-            timeout = self.store.seconds_until_next_due(maximum_seconds=maximum_idle_seconds)
-            wake_task = asyncio.create_task(self._wake.wait())
-            stop_task = asyncio.create_task(stop_event.wait())
-            try:
-                done, pending = await asyncio.wait(
-                    {wake_task, stop_task}, timeout=timeout,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                if stop_task in done and stop_event.is_set():
+        if self._scheduler_running:
+            raise GoalValidationError("goal scheduler is already running")
+        self._scheduler_running = True
+        self._scheduler_started_at = utc_now().isoformat()
+        try:
+            while not stop_event.is_set():
+                self._scheduler_last_tick_at = utc_now().isoformat()
+                try:
+                    await self.run_due_once(limit=limit)
+                    timeout = self.store.seconds_until_next_due(maximum_seconds=maximum_idle_seconds)
+                except Exception as exc:
+                    # Storage and recovery failures can occur before a goal
+                    # callback is claimed. Keep the scheduler alive, but do not
+                    # invent a goal result or retry an uncertain side effect:
+                    # the durable lease/run ledger decides what is safe next.
+                    self._scheduler_consecutive_failures += 1
+                    self._scheduler_last_error_type = type(exc).__name__[:80]
+                    self._scheduler_last_error_at = utc_now().isoformat()
+                    delay = min(60, 2 ** min(self._scheduler_consecutive_failures - 1, 6))
+                    self._scheduler_retry_at = (utc_now() + timedelta(seconds=delay)).isoformat()
+                    logger.warning("Goal scheduler storage/recovery failure (%s); retrying in %ss", type(exc).__name__, delay)
+                    try:
+                        # New requests cannot bypass failure backoff and create
+                        # a hot loop; shutdown remains promptly interruptible.
+                        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                self._scheduler_consecutive_failures = 0
+                self._scheduler_retry_at = None
+                self._scheduler_last_success_at = utc_now().isoformat()
+                if stop_event.is_set():
                     return
-            finally:
-                for task in (wake_task, stop_task):
-                    if not task.done():
+                wake_task = asyncio.create_task(self._wake.wait())
+                stop_task = asyncio.create_task(stop_event.wait())
+                try:
+                    done, pending = await asyncio.wait(
+                        {wake_task, stop_task}, timeout=timeout,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
                         task.cancel()
-                await asyncio.gather(wake_task, stop_task, return_exceptions=True)
+                    if stop_task in done and stop_event.is_set():
+                        return
+                finally:
+                    for task in (wake_task, stop_task):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(wake_task, stop_task, return_exceptions=True)
+        finally:
+            self._scheduler_running = False
+            self._scheduler_retry_at = None
 
     async def _run_one(self, lease: GoalLease, *, now: datetime) -> GoalRunReport:
         goal = lease.goal

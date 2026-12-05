@@ -29,6 +29,7 @@ object NotificationPolicy {
     private val bindingPattern = Regex("[0-9a-f]{64}")
     private val approvalPattern = Regex("[0-9a-f]{32}")
     private val taskPattern = Regex("[A-Za-z0-9._~-]{16,128}")
+    val revenueKinds = setOf("revenue:opportunity", "revenue:job", "revenue:delivery", "revenue:payment")
 
     fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -54,7 +55,8 @@ object NotificationPolicy {
 
     fun target(scope: NotificationScope, kind: String, id: String, requestId: String = ""): NotificationTarget? {
         if (scope.source !in sources || !bindingPattern.matches(scope.binding)) return null
-        if (kind !in setOf(APPROVAL, TASK)) return null
+        if (kind !in setOf(APPROVAL, TASK) && kind !in revenueKinds) return null
+        if (kind in revenueKinds && (scope.source != SUPERVISOR || !approvalPattern.matches(id) || requestId.isNotEmpty())) return null
         if (kind == APPROVAL && (scope.source == PHONE || !approvalPattern.matches(id) || requestId.isNotEmpty())) return null
         if (kind == TASK && (!taskPattern.matches(id) || (requestId.isNotEmpty() && !taskPattern.matches(requestId)))) return null
         return NotificationTarget(scope, kind, id, requestId)
