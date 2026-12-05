@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 from collections.abc import AsyncIterator
-from contextlib import ExitStack, aclosing, contextmanager
+from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,10 @@ _ACTIVE_CODEX_CLIENTS: dict[str, Any] = {}
 _ACTIVE_DEVELOPMENT_MCP_PROCESSES: dict[str, set[subprocess.Popen]] = {}
 _WINDOWS_TASK_PROCESS_BINDINGS: dict[str, dict[Any, Any]] = {}
 _CODEX_TASK_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_ASYNC_CODEX_CLEANUP_TASKS: set[asyncio.Task[None]] = set()
+_ASYNC_CODEX_LIFECYCLE_LOCK = threading.Lock()
+_ACTIVE_ASYNC_CODEX_LIFECYCLES: set[Any] = set()
+_ASYNC_CODEX_CLEANUP_SECONDS = 8.0
 
 
 def _codex_task_cancel_event(task_id: str) -> threading.Event:
@@ -659,13 +663,8 @@ def _codex_error_diagnostics(
     }
 
 
-def _bind_async_read_only_approval_handler(codex: Any) -> None:
-    """Bind the pinned SDK's real transport before it can start a process.
-
-    SDK 0.169 has no public async approval hook. Assigning a callback to its
-    async wrapper silently leaves the underlying accepting default in place.
-    This private compatibility adapter refuses an unknown or started client.
-    """
+def _unstarted_async_codex_transport(codex: Any) -> Any:
+    """Refuse unknown SDK layouts before installing private compatibility hooks."""
     from openai_codex.api import AsyncCodex
     from openai_codex.async_client import AsyncCodexClient
     from openai_codex.client import CodexClient
@@ -681,10 +680,161 @@ def _bind_async_read_only_approval_handler(codex: Any) -> None:
         or getattr(transport, "_proc", False) is not None
     ):
         raise EngineConnectionError("Unsupported or started Codex async client.")
+    return transport
+
+
+def _bind_async_read_only_approval_handler(codex: Any) -> None:
+    """Bind the pinned SDK's real transport before it can start a process.
+
+    SDK 0.169 has no public async approval hook. Assigning a callback to its
+    async wrapper silently leaves the underlying accepting default in place.
+    This private compatibility adapter refuses an unknown or started client.
+    """
+    transport = _unstarted_async_codex_transport(codex)
     handler = _approval_handler("none")
     transport._approval_handler = handler
     if transport._approval_handler is not handler:
         raise EngineConnectionError("Codex async approval binding failed.")
+
+
+class _AsyncCodexLifecycle:
+    """Fence this one SDK transport against startup after cancellation.
+
+    Cancelling asyncio.to_thread does not stop its worker. In SDK 0.169 a
+    cancelled __aenter__ can therefore publish a process after close returned.
+    The worker and closer share a terminal stop flag and a lock. The worker
+    itself cleans up a late process, even if its asyncio waiter has gone away.
+    Only the exact process handle returned to this transport is ever signalled.
+    """
+
+    def __init__(self, codex: Any) -> None:
+        self.transport = _unstarted_async_codex_transport(codex)
+        self._start = self.transport.start
+        self._close = self.transport.close
+        self._lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._owned_process: Any = None
+        self.transport.start = self.start
+        self.transport.close = self.close
+        with _ASYNC_CODEX_LIFECYCLE_LOCK:
+            _ACTIVE_ASYNC_CODEX_LIFECYCLES.add(self)
+
+    def request_stop(self) -> None:
+        # Set this on the event-loop thread before scheduling blocking cleanup.
+        self._stopping.set()
+
+    def _close_locked(self) -> None:
+        process = self.transport._proc
+        if process is not None:
+            if self._owned_process is not None and self._owned_process is not process:
+                raise EngineConnectionError("Codex process ownership changed.")
+            self._owned_process = process
+        try:
+            self._close()
+        finally:
+            # SDK close clears _proc before terminating, and does not wait
+            # after its kill fallback. Keep the handle until reaping succeeds.
+            process = self._owned_process
+            if process is not None:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+                if process.poll() is None:
+                    raise EngineConnectionError("Codex process reaping is not confirmed.")
+                self._owned_process = None
+            if self.transport._proc is None:
+                with _ASYNC_CODEX_LIFECYCLE_LOCK:
+                    _ACTIVE_ASYNC_CODEX_LIFECYCLES.discard(self)
+
+    def start(self) -> None:
+        from openai_codex.errors import TransportClosedError
+
+        with self._lock:
+            if self._stopping.is_set():
+                raise TransportClosedError("Codex startup was cancelled.")
+            try:
+                self._start()
+            except BaseException:
+                self.request_stop()
+                self._close_locked()
+                raise
+            if self._stopping.is_set():
+                self._close_locked()
+                raise TransportClosedError("Codex startup was cancelled.")
+
+    def close(self) -> None:
+        self.request_stop()
+        with self._lock:
+            self._close_locked()
+
+
+@asynccontextmanager
+async def _managed_async_codex(codex: Any, diagnostics: dict[str, Any]):
+    """Close on entry failure as well as exit, without cancelling cleanup."""
+    lifecycle = _AsyncCodexLifecycle(codex)
+    try:
+        await codex.__aenter__()
+        yield codex
+    finally:
+        original_error = sys.exc_info()[1]
+        lifecycle.request_stop()
+        cleanup = asyncio.create_task(codex.close())
+        _ASYNC_CODEX_CLEANUP_TASKS.add(cleanup)
+        cleanup_recorded = False
+
+        def cleanup_finished(task: asyncio.Task[None]) -> None:
+            nonlocal cleanup_recorded
+            if cleanup_recorded:
+                return
+            cleanup_recorded = True
+            _ASYNC_CODEX_CLEANUP_TASKS.discard(task)
+            try:
+                task.result()
+            except BaseException as exc:
+                details = {"status": "unconfirmed"}
+                if not isinstance(exc, asyncio.CancelledError):
+                    details.update(_codex_stream_exception_details(exc))
+            else:
+                details = {"status": "completed"}
+            diagnostics["cleanup"] = details
+            PERF_LOGGER.info(
+                "web_chat event=codex_cleanup stream=%s wall_ms=%d details=%s",
+                diagnostics["stream_id"], time.time_ns() // 1_000_000,
+                json.dumps(details, separators=(",", ":")),
+            )
+
+        cleanup.add_done_callback(cleanup_finished)
+        try:
+            # wait() neither cancels this task on timeout nor propagates a
+            # second cancellation to it. The deadline is established once.
+            await asyncio.wait((cleanup,), timeout=_ASYNC_CODEX_CLEANUP_SECONDS)
+        except asyncio.CancelledError:
+            if cleanup.done():
+                # Cancellation may resume us before the queued done callback.
+                cleanup_finished(cleanup)
+            else:
+                diagnostics["cleanup"] = {"status": "continuing_after_cancellation"}
+            raise
+        if not cleanup.done():
+            diagnostics["cleanup"] = {"status": "unconfirmed", "reason": "deadline"}
+            if original_error is None:
+                raise EngineConnectionError("Codex cleanup is not confirmed.") from None
+        else:
+            cleanup_finished(cleanup)
+            try:
+                cleanup.result()
+            except BaseException:
+                # The callback records a bounded typed error. Preserve a
+                # preceding failure/cancellation instead of replacing it.
+                if original_error is None:
+                    raise EngineConnectionError("Codex cleanup is not confirmed.") from None
 
 
 def _codex_stream_exception_details(error: BaseException) -> dict[str, Any]:
@@ -2509,7 +2659,7 @@ class CodexSDKEngine(InferenceEngine):
         codex = AsyncCodex(config=config)
         _bind_async_read_only_approval_handler(codex)
         advance("initialize")
-        async with codex:
+        async with _managed_async_codex(codex, diagnostics):
             advance("thread_start")
             thread = await codex.thread_start(
                 model=MODEL,
@@ -2656,6 +2806,16 @@ class CodexSDKEngine(InferenceEngine):
                 )) as chunks:
                     async for chunk in chunks:
                         yield chunk
+            except asyncio.CancelledError:
+                details = diagnostics | {"elapsed_ms": round(
+                    (time.perf_counter_ns() - started_ns) / 1_000_000, 3
+                )}
+                PERF_LOGGER.info(
+                    "web_chat event=codex_stream_cancelled wall_ms=%d details=%s",
+                    time.time_ns() // 1_000_000,
+                    json.dumps(details, separators=(",", ":"), ensure_ascii=True),
+                )
+                raise
             except Exception as exc:
                 # Native stderr, JSON-RPC data and provider error messages can
                 # contain prompts, credentials or images. Retain only typed

@@ -155,6 +155,7 @@ def offline_async(monkeypatch):
         interrupt_error=None,
     ):
         state = {"entered": 0, "exited": 0, "interrupted": 0}
+        original_close = sdk.AsyncCodex.close
 
         def maybe_fail(stage):
             if stage == failure_stage:
@@ -168,8 +169,9 @@ def offline_async(monkeypatch):
             maybe_fail("initialize")
             return self
 
-        async def leave(self, *args):
+        async def close(self):
             state["exited"] += 1
+            await original_close(self)
 
         class Turn:
             id = "turn"
@@ -200,7 +202,7 @@ def offline_async(monkeypatch):
             return SimpleNamespace(turn=turn)
 
         monkeypatch.setattr(sdk.AsyncCodex, "__aenter__", enter)
-        monkeypatch.setattr(sdk.AsyncCodex, "__aexit__", leave)
+        monkeypatch.setattr(sdk.AsyncCodex, "close", close)
         monkeypatch.setattr(sdk.AsyncCodex, "thread_start", thread_start)
         return state
 
@@ -248,7 +250,7 @@ async def test_failed_stream_records_stage_in_quiet_mode_without_provider_text(
     assert details["stage"] == stage
     assert details["chain"] == [{"type": "TransportClosedError"}]
     assert details["elapsed_ms"] >= 0
-    assert state["exited"] == (stage != "initialize")
+    assert state["exited"] == 1
     assert state["interrupted"] == (stage == "stream")
 
 
