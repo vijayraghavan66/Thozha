@@ -109,3 +109,24 @@ These were code reviews, not Thozha child-agent executions. The old isolated Cod
 | 03:47 | Web Vitest rerun stalled before loading the Vite config; process sampling showed an idle runner. It was interrupted and recorded as a harness limitation, not a test failure. |
 | 04:09 | Final focused backend suite passed 270 tests; Vite preview startup prevented a new full Playwright rerun, while the prior 48/48 suite and real Web acceptance remain green. |
 | 04:11 | Independent security review confirmed the verifier dispatch, network denial and durable timeout cleanup fixes; critical Ruff checks passed. |
+
+## Production integration follow-up — 2026-12-05
+
+This work is on isolated branch `codex/production-integration`, created from verified feature commit `966417699a9c129fa1481e33c73feacc2210efe2`. The clean original feature branch and dirty production checkout were not switched or modified.
+
+- Three read-only subagents inspected production divergence, real child-agent roles, and Web streaming/performance. Their reports confirm the real Codex research and public-source verification roles exist; coding-child and computer-child roles do not. Child tool detail is a summary refreshed by SSE parent changes or a five-second poll. Codex SDK output is buffered. The top-level VM development flow exists, but no configured worker was evidenced in the reviewed feature runtime.
+- Production remains `/Users/vijay-25589/.openjarvis/src`, branch `main`, HEAD `298d8d8393560fc06aea3a82ef5bbacff57681ea`, 68 commits ahead of `origin/main`, with 13 tracked modifications and 7 untracked files. PID 2624 still serves `127.0.0.1:8000`. Production and feature commits are not locally resolvable across their different remotes; no blind merge or cherry-pick was used.
+- A protected, disposable schema rehearsal backed up five live SQLite files using SQLite's read-only backup API. The copy directory was mode 0700 and each database mode 0600. Current-branch store initialization passed `integrity_check` for every copy, preserved all original table row counts, and added three Supervisor tables. The `ArtifactStore` clock was frozen solely in this schema test to avoid its intended seven-day retention cleanup; production data was never connected to the migration code. The staging copy was removed after the run.
+- Web setup in this new worktree initially lacked `node_modules` and `web/dist`; Vitest therefore failed immediately with `vitest: command not found`. After locked `npm ci` and `npm run build`, Vitest passed **70/70 in 2.49s**, and the one-worker Playwright suite passed **48/48 in 180.8s**. The Playwright fixture services listened on all four configured ports and shut down normally. This demonstrates the clean-worktree setup path, but does not prove every earlier preview timeout had the same cause.
+- Fixture UI frame metrics: p95 16.7–16.8 ms, max 83.4 ms during the recorded walkthrough. These are browser fixture measurements, not measurements of the native overlay.
+- Existing full safe backend baseline remains 9,999 passed / 56 failed / 96 skipped / 72 deselected, with the same 56 failures reproduced on clean baseline `f6197ed7`. Their individual security/reliability impact still needs classification; they are not waived as environmental.
+- SQLite files containing active session hashes, Web conversations, memory, tasks and artifacts were used only through online backup into the protected staging copy. No table contents or credential values were read into output. No service, database, pairing, personal device or unrelated process was modified or restarted.
+
+### Next work
+
+1. Classify all 56 baseline backend failures by test, dependency, and security/reliability impact, then isolate any release-critical blockers.
+2. Finish a reviewed source-level reconciliation table for every production-only commit and dirty path; preserve the production checkout verbatim.
+3. Build the smallest secure coding-child and independent code/test verification roles over the existing owner-authorized VM development boundary; first establish whether a supported worker config/VM is available without exposing credentials.
+4. Replace child summary polling with safe persisted activity delivery only if existing Supervisor events can support it without new polling load.
+5. Keep computer-child and real overlay acceptance blocked until the desktop single-owner lease and a fresh disposable native fixture workflow are verifiably available.
+6. Continue staging readiness without opening or restarting production. Any cutover remains explicitly blocked pending owner approval.

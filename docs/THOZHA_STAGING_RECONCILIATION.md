@@ -1,8 +1,8 @@
 # Thozha staging reconciliation and rollback
 
 Status: preparation only; production remains unchanged.  
-Development branch: `feature/native-mac-computer-control`  
-Current development checkpoint: `9c13a830` (latest pushed commit)
+Development branch: `feature/native-mac-computer-control` at `966417699a9c129fa1481e33c73feacc2210efe2`.
+Integration branch: `codex/production-integration` (isolated worktree at the same verified base).
 
 ## Production checkout observed read-only
 
@@ -11,7 +11,7 @@ Current development checkpoint: `9c13a830` (latest pushed commit)
 - Git relation: 68 commits ahead of `origin/main`; 0 behind.
 - Worktree is dirty. Modified files: `frontend/package-lock.json`, `frontend/package.json`, `frontend/src/lib/api.ts`, `frontend/src/lib/tts.ts`, `frontend/src/pages/SettingsPage.tsx`, `src/openjarvis/cli/ask.py`, `src/openjarvis/intelligence/model_catalog.py`, `src/openjarvis/server/agent_manager_routes.py`, `src/openjarvis/server/auth_middleware.py`, `tests/agents/test_native_openhands.py`, `tests/agents/test_native_react.py`, `tests/agents/test_orchestrator.py`, `tests/cli/test_skill_run_security.py`. Untracked paths: `docs/companion-gateway.md`, `tests/fixtures/pairing_invitation_vector.test.json`, `tests/server/test_development_scope.py`, `tests/test_pairing_canonical_vector.py`, `tests/test_supervisor_api.py`, `tests/test_supervisor_boundary.py`, `tests/test_supervisor_policy_adversarial.py`.
 - Running service observed: PID 2624, command `/Users/vijay-25589/.openjarvis/src/.venv/bin/jarvis serve --host 127.0.0.1 --port 8000`.
-- No deployment, source change, database operation, configuration read, or process restart was performed.
+- No deployment, production source change, production database write, configuration read, or process restart was performed. A later protected staging rehearsal used SQLite's read-only backup API; see “Latest isolated verification.”
 
 The dirty production changes and the 68 local commits have not been reconciled with the feature branch. A deployment must not use a blanket reset, checkout, cherry-pick, or directory replacement against this tree.
 
@@ -48,3 +48,14 @@ The dirty production changes and the 68 local commits have not been reconciled w
 - The latest broad safe backend run has 56 failures that reproduce on the clean development baseline; these need a separately scoped product/test-maintenance pass before release qualification.
 
 No production release is ready from this checkpoint.
+
+## Latest isolated verification (2026-12-05)
+
+- Production was re-inspected read-only. It remains at `298d8d8393560fc06aea3a82ef5bbacff57681ea`, 68 commits ahead of `origin/main`, with 13 modified tracked files and 7 untracked files. The `jarvis serve` process remains PID 2624 listening on loopback port 8000. None of its state was changed.
+- The Thozha feature branch and OpenJarvis production checkout cannot resolve one another's commit IDs locally and use different Git remotes. Reconciliation must be source-level and reviewed; direct merge/cherry-pick assumptions are unsafe. A separate `codex/production-integration` worktree was created from verified Thozha commit `96641769`.
+- A disposable owner-only staging directory received SQLite online backups of `supervisor.db`, `thozha_web_conversations.db`, `thozha_web_memory.db`, `thozha_web_sessions.db`, and `artifact_store.sqlite3`. The Thozha constructors initialized only those staging copies; all original table row counts were preserved and all five passed `PRAGMA integrity_check`. The Supervisor schema added three tables. Staging copies were deleted after rehearsal; production database and WAL files were unchanged. The artifact store's normal retention cleanup was frozen for this schema-only rehearsal so expired records would not obscure migration row-preservation results.
+- Web dependencies were absent in the new worktree. After `npm ci` and `npm run build`, Vitest passed **70/70** (2.49s) and Playwright passed **48/48** (180.8s, one worker). The four fixture servers listened on ports 45837–45838 and 45933–45934 and were shut down by Playwright. The build generated the previously absent `web/dist`. This proves the clean-worktree setup once dependencies and build output exist; it does not establish the cause of every earlier preview startup stall.
+- The Playwright fixture reported frame interval p95 around **16.7–16.8 ms**, max **83.4 ms** in its UI walk-through; this is test-browser data, not native desktop performance.
+- The broad backend baseline remains **9,999 passed, 56 failed, 96 skipped, 72 deselected** at both the verified current revision and clean baseline `f6197ed7`. The full failing test names/areas are not yet grouped into security-versus-environment classifications, so they remain a release-readiness blocker rather than being dismissed as harmless.
+
+These checks validate database schemas and Web fixture execution only. They do not validate full production startup, provider authentication, remote pairing, Android approval, real task recovery, or production cutover.
