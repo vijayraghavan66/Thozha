@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "snapshot_at_utc": "2026-12-05T18:22:33.827101+00:00",
+  "snapshot_at_utc": "2026-12-05T18:45:58.265733+00:00",
   "classification": "cumulative_actual_test_and_runtime_evidence_with_separate_historical_snapshots",
   "source": {
     "branch": "codex/revenue-mode",
@@ -32,7 +32,10 @@
     "latest_runtime_checkpoint_commits_after_integration_base": 19,
     "runtime_checkpoint_commits_after_original_recovered_head": 8,
     "provider_ca_checkpoint": "33d0f1853e62826b0d943aacac38f08fee944b3e",
-    "async_codex_safety_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675"
+    "async_codex_safety_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+    "latest_preserved_checkpoint": "d7acfd98527f29834488ff1be524cfb43de06e76",
+    "latest_preserved_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",
+    "latest_preserved_commits_above_baseline": 22
   },
   "milestone": {
     "first_complete_customer_job_established": false,
@@ -173,7 +176,88 @@
       "backend_24fc_junit",
       "backend_24fc_log",
       "unchanged_offline_guard"
-    ]
+    ],
+    "separate_environment_reconciliation": {
+      "classification": "read_only_exact_test_identity_and_source_review_of_prior_passing_diagnostics",
+      "against_source_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "exact_inherited_failure_ids_covered": 17,
+      "missing_ids": [],
+      "extra_ids": [],
+      "overlap_between_lanes": 0,
+      "lanes": [
+        {
+          "name": "loopback_nine",
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "ids": [
+            "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+            "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+            "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+            "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+            "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+            "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+            "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]",
+            "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+            "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress"
+          ],
+          "artifact": "loopback_nine_reconciliation_junit",
+          "new_run_performed": false
+        },
+        {
+          "name": "unix_ipc_eight",
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "ids": [
+            "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+            "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+            "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+            "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+            "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+            "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+            "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+            "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping"
+          ],
+          "artifact": "unix_ipc_eight_reconciliation_junit",
+          "new_run_performed": false
+        }
+      ],
+      "root_rehashed_and_matched_junit_identities": true,
+      "independent_source_review_completed": true,
+      "loopback_source_review": "The four selected test modules and directly examined OpenCode, GUI, daemon and browser files are unchanged between baseline and 24fc015. The historical fixed-selection run was not a separately preserved full 24fc015 checkout.",
+      "ipc_source_review": {
+        "public_payload_files_compared": 180,
+        "differing_files": [
+          "openjarvis/src/openjarvis/engine/codex_sdk.py",
+          "openjarvis/src/openjarvis/server/thozha_web_supervisor.py",
+          "openjarvis/tests/server/test_thozha_web_supervisor.py"
+        ],
+        "selected_test_asts_and_authorization_helpers_unchanged": true,
+        "differences_outside_selected_execution": [
+          "Async Codex streaming approval/error helpers are not invoked by the selected IPC cases.",
+          "Router change is confined to the uncalled supervisor_readiness endpoint.",
+          "Web fixture adds only app.state.model = fixture-model; selected IPC test and existing fixture statements are unchanged."
+        ],
+        "no_new_current_controller_run_claimed": true
+      },
+      "environment_scope": {
+        "loopback": "Disposable fixture HTTP servers/listeners and fake Playwright objects; reviewed CPython audit policy blocks external IP/DNS/program launch. This audit policy is not a kernel sandbox.",
+        "unix_ipc": "Pinned earlier Linux guest payload, kernel IP denial, AF_UNIX-only restrictions, private temporary state, read-only payload and bounded systemd unit. Existing Python import probe and cat are narrowly allowed; cleanup and no live children were recorded."
+      },
+      "managed_thozha_backend_or_provider_startup_performed": false,
+      "new_tests_vm_or_bridge_actions_performed": false,
+      "full_suite_result_reclassified": false,
+      "counts_added_to_full_suite": false,
+      "remaining_risk": "The original broad run remains failed under its actual host restrictions; separate diagnostics establish only their exact recorded selections and environments. No customer model/child/physical-device acceptance is inferred.",
+      "artifacts": [
+        "ipc_reconciliation_payload_manifest",
+        "ipc_reconciliation_cleanup",
+        "loopback_reconciliation_runner"
+      ]
+    }
   },
   "focused_contracts": {
     "wrapped_engine": {
@@ -798,7 +882,7 @@
       "orderly_shutdown_confirmed_for_rejected_attempt": false,
       "original_configuration_retried": false,
       "qualification": "The rejected broad route and its uncertainty remain recorded. Later verified networking used the separately reviewed ChatGPT-only boundary.",
-      "reason": "The broad runtime-resume command would initiate HTTPS access to api.openai.com, a destination not included in the authorized network allowlist and not the explicitly intended ChatGPT-authenticated endpoint; it could transmit private authentication/session data, and the user’s general request for genuine Codex execution does not authorize this alternate API destination.",
+      "reason": "The broad runtime-resume command would initiate HTTPS access to api.openai.com, a destination not included in the authorized network allowlist and not the explicitly intended ChatGPT-authenticated endpoint; it could transmit private authentication/session data, and the user\u2019s general request for genuine Codex execution does not authorize this alternate API destination.",
       "recorded_at_utc": "2026-12-05T16:18:50.918931+00:00",
       "rejected_run_id": "0dd0d47395e24d08a9b72c7feba5673c",
       "session_id": 38187,
@@ -946,6 +1030,220 @@
         "controller_v3_classifier_entry",
         "controller_v3_classifier_review"
       ]
+    },
+    "controller_native_framing_observation_v3": {
+      "status": "native_log_observed",
+      "snapshot_stable": true,
+      "temporary_cleanup_confirmed": true,
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "unit_before": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "unit_after": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "model_request_performed": false,
+      "provider_request_performed": false,
+      "restart_performed": false,
+      "original_database_sqlite_connection_opened": false,
+      "original_log_files_read_only": true,
+      "credential_files_read": false,
+      "configuration_or_state_database_read": false,
+      "classification": "actual_read_only_existing_failed_attempt_framing_observation",
+      "request_id": "dfb43e1da2164f9091291fff72d5d9fe",
+      "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "selected_rows": 49,
+      "framing_events": 9,
+      "other_rows_not_in_framing_scope": 40,
+      "category_counts": {
+        "counter_values_match": 9,
+        "error_field_after_source_message": 9,
+        "field_start_unrecognized": 9,
+        "field_value_unquoted_prefix": 9,
+        "full_frame_matched": 9,
+        "one_error_field": 9,
+        "sampling_retry": 9,
+        "single_line": 9,
+        "source_header_shape_matches": 9
+      },
+      "query_elapsed_ms": 48.733,
+      "query_time_is_model_latency": false,
+      "underlying_failure_cause_established": false,
+      "prior_classifier_receipt_sha256": "1d5abf877d767c7216885a40b0065abcfb4156eb3de35b0256833b042e025328",
+      "classification_source_commit": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+      "qualification": "All nine previous sampling-warning identities passed the complete source framing and counter checks, with one unquoted error field. The value starts matched none of the four prior wrappers. Earlier unknown results are therefore not caused by field order, header, counter or full-frame mismatch. No underlying error cause, endpoint or successful inference is inferred.",
+      "correlation": "Finite framing observations only for the nine previously observed sampling-retry event timestamps and levels. A field-start prefix observed without a full frame is not an established native error variant or cause. No exact native thread/response binding or independent clock alignment is established. No raw text, identifier, URL, header, field length, prompt, token or tail is exported. Observer-owned transport and metadata-command children may be reaped on their own timeouts; no managed runtime process is signaled.",
+      "offline_validation": {
+        "passed": 39,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "genuine_model_acceptance": false
+      },
+      "independent_source_and_actual_receipt_review_completed": true,
+      "artifacts": [
+        "controller_v3_native_framing",
+        "controller_v3_framing_bridge",
+        "controller_v3_framing_tests",
+        "controller_v3_framing_reader",
+        "controller_v3_framing_entry",
+        "controller_v3_framing_review"
+      ]
+    },
+    "controller_native_display_observation_v3": {
+      "status": "native_log_observed",
+      "snapshot_stable": true,
+      "temporary_cleanup_confirmed": true,
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "unit_before": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "unit_after": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "model_request_performed": false,
+      "provider_request_performed": false,
+      "restart_performed": false,
+      "original_database_sqlite_connection_opened": false,
+      "original_log_files_read_only": true,
+      "credential_files_read": false,
+      "configuration_or_state_database_read": false,
+      "classification": "actual_read_only_existing_failed_attempt_display_observation",
+      "request_id": "bcd8edb9e2674e68a69b48ea03da7ef8",
+      "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "selected_rows": 49,
+      "display_events": 9,
+      "other_rows_not_in_display_scope": 40,
+      "category_counts": {
+        "counter_values_match": 9,
+        "display_http_send": 9,
+        "error_field_after_source_message": 9,
+        "field_start_unrecognized": 9,
+        "field_value_unquoted_prefix": 9,
+        "full_frame_matched": 9,
+        "one_error_field": 9,
+        "sampling_retry": 9,
+        "single_line": 9,
+        "source_header_shape_matches": 9
+      },
+      "query_elapsed_ms": 57.967,
+      "query_time_is_model_latency": false,
+      "underlying_failure_cause_established": false,
+      "endpoint_established": false,
+      "prior_framing_receipt_sha256": "a35a4cbead1465454017d5b6359ed915469b14ef27b1e3086adf26fa550014c9",
+      "classification_source_commit": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+      "qualification": "Finite source-known error Display observations only inside the same nine previously validated complete sampling-retry frames. A display match is not proof of a native enum, endpoint, credential state or underlying cause; inner source errors are not inspected. No exact native thread/response binding or independent clock alignment is established. No raw text, identifier, URL, header, field length, prompt, token, status number or tail is exported. Observer-owned transport and metadata-command children may be reaped on their own timeouts; no managed runtime process is signaled.",
+      "display_source": "The pinned reqwest 0.12.28 request-sending display omits its inner source chain. The optional URL tail is discarded by this observer.",
+      "offline_validation": {
+        "passed": 59,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "genuine_model_acceptance": false
+      },
+      "independent_source_and_actual_receipt_review_completed": true,
+      "artifacts": [
+        "controller_v3_native_display",
+        "controller_v3_display_bridge",
+        "controller_v3_display_tests",
+        "controller_v3_display_reader",
+        "controller_v3_display_entry",
+        "controller_v3_display_review"
+      ]
+    },
+    "controller_native_endpoint_observation_v3": {
+      "status": "native_log_observed",
+      "snapshot_stable": true,
+      "temporary_cleanup_confirmed": true,
+      "controller_boot_id": "8223255e-3805-4324-b24d-be861620f56c",
+      "unit_before": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "unit_after": {
+        "state": "inactive",
+        "substate": "dead",
+        "main_pid": 0
+      },
+      "model_request_performed": false,
+      "provider_request_performed": false,
+      "restart_performed": false,
+      "original_database_sqlite_connection_opened": false,
+      "original_log_files_read_only": true,
+      "credential_files_read": false,
+      "configuration_or_state_database_read": false,
+      "classification": "actual_read_only_existing_failed_attempt_exact_endpoint_display_observation",
+      "request_id": "f94ff65b3118494f8f8e8122b8f6e42b",
+      "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "selected_rows": 49,
+      "endpoint_display_events": 9,
+      "other_rows_not_in_endpoint_scope": 40,
+      "category_counts": {
+        "counter_values_match": 9,
+        "display_http_send": 9,
+        "endpoint_display_oauth_token": 9,
+        "error_field_after_source_message": 9,
+        "field_start_unrecognized": 9,
+        "field_value_unquoted_prefix": 9,
+        "full_frame_matched": 9,
+        "one_error_field": 9,
+        "sampling_retry": 9,
+        "single_line": 9,
+        "source_header_shape_matches": 9
+      },
+      "query_elapsed_ms": 53.718,
+      "query_time_is_model_latency": false,
+      "displayed_endpoint": "official_oauth_token",
+      "displayed_endpoint_value": "https://auth.openai.com/oauth/token",
+      "lower_level_failure_cause_established": false,
+      "credential_expiry_or_validity_established": false,
+      "prior_display_receipt_sha256": "0d101235069c408bdd78e88784929062e0da662016c3cb86eea80ec684517935",
+      "classification_source_commit": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+      "qualification": "Whole-value equality against fixed source-known HTTP-send display strings only, within the same nine prior complete frames. A match identifies the displayed endpoint class, not a completed network request, credential state or underlying cause. Unrecognized URLs remain opaque; no URL parsing, host extraction, substring endpoint matching or inner-error inspection occurs. No exact native thread/response binding or independent clock alignment is established. No raw text, identifier, URL, header, field length, prompt, token, status number or tail is exported. Observer-owned transport and metadata-command children may be reaped on their own timeouts; no managed runtime process is signaled.",
+      "offline_validation": {
+        "passed": 48,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "genuine_model_acceptance": false
+      },
+      "independent_source_and_actual_receipt_review_completed": true,
+      "artifacts": [
+        "controller_v3_native_endpoint",
+        "controller_v3_endpoint_bridge",
+        "controller_v3_endpoint_tests",
+        "controller_v3_endpoint_reader",
+        "controller_v3_endpoint_entry",
+        "controller_v3_endpoint_review"
+      ]
+    },
+    "oauth_route_configuration_mismatch": {
+      "status": "identified_correction_not_activated",
+      "evidence": "All nine exact preserved request-send displays name the source-known OAuth token endpoint, while the current one-host CONNECT gateway denies its host.",
+      "current_allowed_destinations": [
+        "chatgpt.com:443"
+      ],
+      "required_authentication_destination_currently_denied": "auth.openai.com:443",
+      "lower_level_cause_or_token_expiry_inferred": false,
+      "planned_allowlist": [
+        "chatgpt.com:443",
+        "auth.openai.com:443"
+      ],
+      "planned_https_path_restriction_claimed": false,
+      "planned_correction_activated": false,
+      "model_request_or_refresh_attempted_after_diagnostic": false,
+      "api_key_fallback_or_arbitrary_network_permitted": false,
+      "earlier_broader_route_rejection_preserved": true,
+      "fresh_infrastructure_route_and_model_acceptance_required": true
     }
   },
   "evidence_handling": {
@@ -1422,6 +1720,176 @@
       "basename": "baseline-recovery-validation.json",
       "bytes": 2253,
       "sha256": "755c664c911f3986767d64eca69a67eda159e5b25a77beb9dbe217d9ddcaf511"
+    },
+    "controller_v3_native_framing": {
+      "basename": "native-log-framing-v3.result.json",
+      "bytes": 7926,
+      "sha256": "a35a4cbead1465454017d5b6359ed915469b14ef27b1e3086adf26fa550014c9"
+    },
+    "controller_v3_framing_bridge": {
+      "basename": "dfb43e1da2164f9091291fff72d5d9fe.result.json",
+      "bytes": 704,
+      "sha256": "e2ee944ed10c16110bf4ab437256ac829e3b6f218bb397074a09bc9a8cc6d5aa"
+    },
+    "controller_v3_framing_tests": {
+      "basename": "native-log-framing-v3-tests.xml",
+      "bytes": 8291,
+      "sha256": "5966529a9a7a72b9a384bf24c26c0959fa008b1798dbf67df629e851b43c64c3"
+    },
+    "controller_v3_framing_reader": {
+      "basename": "controller_native_log_framing_v3.py",
+      "bytes": 45631,
+      "sha256": "3c473a52e5511ca22c4cf9c2936d2bc95f846f1be772c45143f325c92c694c73"
+    },
+    "controller_v3_framing_entry": {
+      "basename": "controller_network_check_native_log_framing_v3_entry.py",
+      "bytes": 1170,
+      "sha256": "ff97d18ba3f8bbf79bc82fb2be09371b05bb7995c29a3afbdb98aa9bf1bbf928"
+    },
+    "controller_v3_framing_review": {
+      "basename": "controller_native_log_framing_v3_reviewed.json",
+      "bytes": 1563,
+      "sha256": "b322d7079af6091756a8718939e3abbdfe53b25bf3c1340f94eafd4ca1e4a248"
+    },
+    "complete_recovery_d7ac_validation": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.validation.json",
+      "bytes": 3784,
+      "sha256": "945abac95f18e389843dca689bf7365740f82e7d037ae7218b8ccbf88e0b0170"
+    },
+    "complete_recovery_d7ac_preservation": {
+      "basename": "complete-recovery-d7acfd98-preservation.json",
+      "bytes": 3576,
+      "sha256": "590bcf0b1dba8aa7dd78c42849e5c644fee0f54b8a14e9f18569c21fbf531508"
+    },
+    "complete_recovery_d7ac_zip": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.zip",
+      "bytes": 99251267,
+      "sha256": "11758027e90feb8824f36c119cc418cda1c2036b9dafce0297c2a62135d71916"
+    },
+    "complete_recovery_d7ac_manifest": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.manifest.json",
+      "bytes": 60698,
+      "sha256": "fe23f2a9af7a6c0e96778055df54e023b47bf896ae7328a3f02894b728eca72d"
+    },
+    "complete_recovery_d7ac_readme_original": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.README.md",
+      "bytes": 12369,
+      "sha256": "2a410cafc3face971bedcd6780cb35f53b3eba6e95bfd6b14729bceedb918121"
+    },
+    "controller_v3_native_display": {
+      "basename": "native-log-display-v3.result.json",
+      "bytes": 8468,
+      "sha256": "0d101235069c408bdd78e88784929062e0da662016c3cb86eea80ec684517935"
+    },
+    "controller_v3_display_bridge": {
+      "basename": "bcd8edb9e2674e68a69b48ea03da7ef8.result.json",
+      "bytes": 706,
+      "sha256": "f43bf3eea3a1bc7779b7863b8382e774469e9eb4a11eafc7f0d9c08078a3454d"
+    },
+    "controller_v3_display_tests": {
+      "basename": "native-log-display-v3-tests-v2.xml",
+      "bytes": 12891,
+      "sha256": "57a057bc892567ae6827db8d461a0c20f862648d8298a5b8013bf542304873fc"
+    },
+    "controller_v3_display_reader": {
+      "basename": "controller_native_log_display_v3.py",
+      "bytes": 51315,
+      "sha256": "7573ec78a82d6dbca93b317e6b8c2e442f46f9244157f872e05aba25d5af51ab"
+    },
+    "controller_v3_display_entry": {
+      "basename": "controller_network_check_native_log_display_v3_entry.py",
+      "bytes": 1169,
+      "sha256": "3b96665f16c5d51f95a08aa013e97edf6ffbaec23bcabf9bbe6ffc2fcabc51c0"
+    },
+    "controller_v3_display_review": {
+      "basename": "controller_native_log_display_v3_reviewed.json",
+      "bytes": 1765,
+      "sha256": "ab51b78c9b0a375eff59b058706a150e1ff04f8ad8222a2fd815fcddb5ecf4ce"
+    },
+    "complete_recovery_d7ac_readme_v1": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.README.v1.md",
+      "bytes": 13293,
+      "sha256": "b22b1e6532d7c66503aaa7780406baa4cb0cd7fa1e46f34b60efbe8e075a171b"
+    },
+    "complete_recovery_d7ac_readme_v1_errata": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.README.v1.errata.json",
+      "bytes": 3216,
+      "sha256": "d693b77b380e5dd63f77f0243e12794ca21fbceda0275722635319f568807234"
+    },
+    "complete_recovery_d7ac_readme_v1_diff": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.README.v1.diff",
+      "bytes": 3381,
+      "sha256": "3ddb79e112af482ea2d46170974051489b50c21ff586b370a3814f88c59ec8ac"
+    },
+    "complete_recovery_d7ac_readme_v1_sanity": {
+      "basename": "Thozha-Revenue-d7acfd98-Complete-Recovery.README.v1.sanity.json",
+      "bytes": 2495,
+      "sha256": "54fdedaf31458e0da601f092cec282b80005d8b9de1fc05db0e93499bf309e94"
+    },
+    "complete_recovery_d7ac_instructions_v1_preservation": {
+      "basename": "complete-recovery-d7acfd98-instructions-v1-preservation.json",
+      "bytes": 4129,
+      "sha256": "93af88b56383ddb0cb38ac75c5f9ab9f55bd70b0333ace9b4965f2a8f7c64f61"
+    },
+    "loopback_nine_reconciliation_junit": {
+      "basename": "thozha-followup-loopback.xml",
+      "bytes": 1451,
+      "sha256": "ba4957c7750929e6ab7bdc0a892491e7d49cd3eaa51bb073c3de9dc26126508b"
+    },
+    "unix_ipc_eight_reconciliation_junit": {
+      "basename": "guest-junit.xml",
+      "bytes": 1358,
+      "sha256": "d80ae5ccc27a89290180cbfb3f05bcbf04067f6409597655c298f6defbc00d28"
+    },
+    "ipc_reconciliation_payload_manifest": {
+      "basename": "manifest.json",
+      "bytes": 387900,
+      "sha256": "7f134269b89016f5b6042b0e39ded58b82a0d5efe7479cdcedf9663087565b93"
+    },
+    "ipc_reconciliation_cleanup": {
+      "basename": "evidence.json",
+      "bytes": 4334,
+      "sha256": "851a1d95912ebcfa8fbe0c2b6495e4a66ab62d8f517509a781003c48ebd6ffbe"
+    },
+    "loopback_reconciliation_runner": {
+      "basename": "reviewed_loopback_checks.py",
+      "bytes": 8424,
+      "sha256": "fc9165b5f327d1ec648b5498c2e7ad2875d970a1c17b8f1cd19c1ed4ce8f054c"
+    },
+    "controller_v3_native_endpoint": {
+      "basename": "native-log-endpoint-v3.result.json",
+      "bytes": 9192,
+      "sha256": "1b66a18efdd99d13d1b0faf1bcc6e2622807fc0aa8c1e9a9c96a9ce9eb98671f"
+    },
+    "controller_v3_endpoint_bridge": {
+      "basename": "f94ff65b3118494f8f8e8122b8f6e42b.result.json",
+      "bytes": 706,
+      "sha256": "e8e5aefce5286ea90913a19f41c9ec791b5280b7da2aad8b66dce7709c9af984"
+    },
+    "controller_v3_endpoint_tests": {
+      "basename": "native-log-endpoint-v3-tests.xml",
+      "bytes": 10912,
+      "sha256": "3f36476935842a0965c8d8b752b75e75e1bb40b8e1381c31a0d3167be6f93f01"
+    },
+    "controller_v3_endpoint_reader": {
+      "basename": "controller_native_log_endpoint_v3.py",
+      "bytes": 55653,
+      "sha256": "948f6f935b0055df8efeb284102a1e78e2bc5459c0999090172617dd6660862c"
+    },
+    "controller_v3_endpoint_entry": {
+      "basename": "controller_network_check_native_log_endpoint_v3_entry.py",
+      "bytes": 1169,
+      "sha256": "dfcff1c036199c85fd2f4102e4b00fa2e3e325409e6223ac3392262047296a45"
+    },
+    "controller_v3_endpoint_review": {
+      "basename": "controller_native_log_endpoint_v3_reviewed.json",
+      "bytes": 1999,
+      "sha256": "d408cd155919ce76f6f3732d539fcaa330068d62f3e38b05936d1cd5c2c66f75"
+    },
+    "publication_capability_recheck": {
+      "basename": "publication-capability-2026-12-06.json",
+      "bytes": 1431,
+      "sha256": "c8c890e973775d4a63077e31d850ea3347976b097149281615b19e257ea2c540"
     }
   },
   "history": {
@@ -1572,24 +2040,79 @@
       "artifacts": [
         "historical_network_check"
       ]
+    },
+    "preservation_24fc015_before_v3": {
+      "runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+      "commits_above_baseline": 19,
+      "archive_bytes": 1620425,
+      "archive_sha256": "d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4",
+      "durable_save_confirmed": true,
+      "archive_members_verified": true,
+      "git_bundle_verified_against_recovered_repository": true,
+      "fresh_empty_repository_restore_of_this_continuation": false,
+      "supplements_prior_full_source_archive": true,
+      "archive_snapshot_precedes_v3_attempt": true,
+      "artifacts": [
+        "continuation_24fc_zip",
+        "continuation_24fc_preservation"
+      ]
     }
   },
-  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and two completed bounded native-log classification reads; no model retry or inferred successful execution.",
+  "snapshot_scope": "After actual v3 text failure, confirmed owned stop, typed API-log observation and five completed bounded native-log reads identifying the displayed OAuth endpoint; routing correction remains inactive. Complete source recovery and corrected instructions are durably saved; exact17 environment failures reconciled to separate prior passes; no model retry or inferred successful execution.",
   "preservation": {
-    "runtime_checkpoint": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
-    "commits_above_baseline": 19,
-    "archive_bytes": 1620425,
-    "archive_sha256": "d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4",
+    "snapshot_commit": "d7acfd98527f29834488ff1be524cfb43de06e76",
+    "snapshot_tree": "b80d56afd1ce02b404a9162bcd5ae84f9f1b4de8",
+    "runtime_source_commit": "24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675",
+    "commits_above_baseline": 22,
+    "archive_bytes": 99251267,
+    "archive_sha256": "11758027e90feb8824f36c119cc418cda1c2036b9dafce0297c2a62135d71916",
     "durable_save_confirmed": true,
     "archive_members_verified": true,
-    "git_bundle_verified_against_recovered_repository": true,
-    "fresh_empty_repository_restore_of_this_continuation": false,
-    "supplements_prior_full_source_archive": true,
-    "archive_snapshot_precedes_v3_attempt": true,
+    "zip_member_count": 72,
+    "sha256sums_entry_count": 71,
+    "fresh_empty_bare_repository_restore_passed": true,
+    "exact_ordered_22_commit_ancestry_verified": true,
+    "reachable_objects": 3792,
+    "missing_objects": 0,
+    "strict_full_fsck_passed": true,
+    "external_alternates": false,
+    "binary_patch_temporary_index_tree_equals_target": true,
+    "original_config_hooks_auth_copied": false,
+    "source_checkout_performed": false,
+    "history_before_shallow_baseline_available": false,
+    "archive_includes_native_classifier_refinement": true,
+    "archive_includes_later_framing_observation": false,
+    "remote_publication_performed": false,
+    "runtime_acceptance_passed": false,
+    "archive_recorded_at_utc": "2026-12-05T18:30:18.495669+00:00",
     "artifacts": [
-      "continuation_24fc_zip",
-      "continuation_24fc_preservation"
-    ]
+      "complete_recovery_d7ac_zip",
+      "complete_recovery_d7ac_manifest",
+      "complete_recovery_d7ac_readme_original",
+      "complete_recovery_d7ac_validation",
+      "complete_recovery_d7ac_preservation"
+    ],
+    "instruction_erratum": {
+      "revision": 1,
+      "use_corrected_standalone_readme": true,
+      "corrected_readme_sha256": "b22b1e6532d7c66503aaa7780406baa4cb0cd7fa1e46f34b60efbe8e075a171b",
+      "durably_saved": true,
+      "root_and_independent_review_completed": true,
+      "original_archive_and_metadata_unchanged": true,
+      "actual_recovery_proof_unaffected": true,
+      "new_full_project_restore_performed": false,
+      "corrections": [
+        "Fail immediately on a failed restore command.",
+        "Pass the optional separate GIT_INDEX_FILE explicitly inside env -i."
+      ],
+      "artifacts": [
+        "complete_recovery_d7ac_readme_v1",
+        "complete_recovery_d7ac_readme_v1_errata",
+        "complete_recovery_d7ac_readme_v1_diff",
+        "complete_recovery_d7ac_readme_v1_sanity",
+        "complete_recovery_d7ac_instructions_v1_preservation"
+      ]
+    }
   },
   "publication": {
     "exact_native_git_push_completed": false,
@@ -1598,7 +2121,21 @@
     "blocker": "Authenticated native Git transport unavailable; connected app commit API cannot preserve exact original commit identities.",
     "last_saved_status_is_not_fresh_GitHub_check": true,
     "target_pr_base": "codex/production-integration",
-    "merge_or_main_or_Mac_production_modified": false
+    "merge_or_main_or_Mac_production_modified": false,
+    "current_read_only_recheck": {
+      "recorded_at_utc": "2026-12-05T18:45:33Z",
+      "connector_push_permission": true,
+      "remote_branch_count": 21,
+      "revenue_branch_present": false,
+      "workflow_run_count": 0,
+      "integration_head": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+      "no_supported_existing_import_route_evidenced": true,
+      "remote_mutations_performed": false,
+      "blocker": "Write authorization is present, but this session lacks an authenticated native Git transport or an exposed operation capable of importing the preserved commit objects. No existing supported import workflow was evidenced.",
+      "artifacts": [
+        "publication_capability_recheck"
+      ]
+    }
   },
   "baseline_recovery_preparation": {
     "status": "exact_baseline_preserved_and_fresh_bare_restore_verified",

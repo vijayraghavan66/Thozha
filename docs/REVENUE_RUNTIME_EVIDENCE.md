@@ -1,6 +1,6 @@
 # Revenue runtime continuation and evidence
 
-Reviewed: **5 December 2026**. Branch: `codex/revenue-mode`.
+Reviewed: **6 December 2026 (IST)**. Branch: `codex/revenue-mode`.
 
 This continuation preserves the exact recovered head
 `9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae` and all eleven original commits above
@@ -60,6 +60,13 @@ The exact cumulative bundle and prepared draft-PR text must be preserved while
 publication is blocked. The intended PR base remains
 `codex/production-integration`.
 
+A fresh read-only connector check confirmed repository push permission, the
+unchanged production-integration baseline, 21 remote branches without
+`codex/revenue-mode`, and zero recorded Actions runs. Independent inspection
+found no existing supported import workflow. Write authorization is present;
+an exact-history-capable publication mechanism is still missing. No remote
+files, refs, workflows or credentials were changed during that check.
+
 The nineteen-commit continuation ZIP was saved and rechecked with SHA-256
 `d7b73333f47e20d73bdbc35468ef891a60f2effb7e20773313b7cc229d49c8e4`.
 It contains the cumulative Git bundle, patch and selected safe evidence and
@@ -75,8 +82,32 @@ into a fresh bare repository without external alternates, copied configuration,
 hooks, authentication or a checkout. All 3,157 baseline objects were present and
 `git fsck --strict` passed. The original 41-byte shallow boundary is retained;
 history before that baseline is unavailable and is not invented. This is
-verified preparation for a self-contained recovery archive. Final cumulative
-import, archive creation and durable saving are separate packaging gates.
+verified preparation for a self-contained recovery archive.
+
+Those packaging gates subsequently completed at documentation checkpoint
+`d7acfd98527f29834488ff1be524cfb43de06e76`, twenty-two commits above the baseline.
+The complete recovery ZIP is 99,251,267 bytes with SHA-256
+`11758027e90feb8824f36c119cc418cda1c2036b9dafce0297c2a62135d71916`.
+A fresh independent bare restore reproduced the exact head, tree and ordered
+22-commit ancestry, with 3,792 reachable objects, no missing objects and strict
+full integrity checks. The binary patch separately reproduced the target tree
+in a temporary Git index. Every ZIP member and all 71 checksum entries verified;
+the ZIP, manifest, validation receipt and instructions were saved successfully.
+History before the original shallow baseline remains unavailable. This archive
+preserves the complete tracked source and known history from that boundary; it
+does not establish runtime acceptance or remote publication. The application
+source tested in the controller remains `24fc015`.
+
+Independent review then corrected two repeat-instruction defects: the restore
+shell block now fails immediately on a failed command, and the optional patch
+check passes its separate `GIT_INDEX_FILE` explicitly inside `env -i`.
+The complete corrected standalone README v1, exact two-hunk diff, errata and
+instruction-only sanity receipt were separately saved. Use README v1, SHA-256
+`b22b1e6532d7c66503aaa7780406baa4cb0cd7fa1e46f34b60efbe8e075a171b`,
+with the original ZIP. The ZIP and its original metadata remain unchanged.
+The actual restoration already used checked subprocess results and the correct
+explicit index environment; its recorded verification is unaffected. The small
+instruction sanity check is not a second project restore or runtime acceptance.
 
 ## Actual runtime observations
 
@@ -222,7 +253,45 @@ after. Its 82.668 ms query time and 65 passing focused offline tests describe
 this diagnostic only. The fallback event establishes neither successful HTTPS
 transport nor a completed model request. No new model request was issued.
 
-**The underlying controller failure remains unresolved in this snapshot.** The
+A third read checked only the framing of those same nine sampling warnings.
+All nine were single-line records with one error field, the expected source
+header, matching retry counters, a complete matching frame and an unquoted
+error value. None began with the four previously approved error wrappers.
+This resolves the earlier parser ambiguity: the unknown error classification
+was not a field-order, header, counter or full-frame mismatch. It does not
+identify the underlying error. The original snapshot stayed stable, private
+cleanup passed and the unit remained inactive/dead with MainPID 0. Its query
+took 48.733 ms; 39 focused offline framing tests passed. No new model request,
+restart, credential read or raw error export occurred.
+
+A fourth read matched all nine complete retry frames to the source-defined
+request-sending display family, `error sending request`, optionally followed by
+a discarded URL. The exact pinned HTTP client does not include its inner error
+chain in that display. This identifies the display family without establishing
+the endpoint, credential state, TLS/proxy/DNS cause or successful request.
+The query took 57.967 ms, with stable original files, confirmed private cleanup
+and the unit inactive/dead before and after. The reader's 59 focused offline
+tests passed. It did not issue a provider/model request or change any route.
+
+A fifth, whole-value-only read resolved the displayed endpoint: all nine of
+those retry fields exactly name the official OAuth token endpoint at
+`https://auth.openai.com/oauth/token`. Its 48 focused offline tests passed;
+the actual query took 53.718 ms with the same stable source files, verified
+schema, confirmed cleanup and stopped unit. Unknown URL variants remain opaque.
+No token, credential, arbitrary URL, header or raw field was exported.
+
+This identifies an actionable configuration mismatch: the current isolated
+gateway permits `chatgpt.com:443` but deliberately denies `auth.openai.com:443`,
+which the intended SDK attempted to use for authentication. A narrowly bounded
+two-host correction is being prepared and independently reviewed; **it has not
+been activated in this snapshot**. The previous broader API-route rejection is
+preserved. The prospective CONNECT rule can restrict hosts and ports, not an
+HTTPS path. API-key endpoints, arbitrary destinations and direct guest egress
+must remain denied. No token expiry, invalidity, successful authentication or
+completed provider request follows from these observations.
+
+**The OAuth routing mismatch is identified; successful repair and the lower-level
+transport outcome remain unverified in this snapshot.** The
 probe's own `RuntimeError` is its failed-completion assertion. The pinned native
 source logs only a `Tls` or `Unknown` stage on its WebSocket connection-failure
 line, not the underlying error object. The observation therefore narrows the
@@ -297,13 +366,20 @@ will pass. **The latest broad result remains 39 failures.** A derived matching
 selection is not another test run. The differing console/JUnit durations are
 retained without claiming they measure the same scope.
 
-The original 17 host failures remain visible even though separately scoped diagnostics
-establish suitable-environment results for the nine loopback and eight IPC
-cases. The guest IPC payload snapshot preceded the wrapper metadata follow-up;
-AST comparison confirmed the selected IPC test and authorization statements
-were unchanged. The later missing-model fix added an explicit model value to
-the shared Web test fixture; the metadata-only difference and exact tested
-source identities are recorded instead of claiming a final-file guest rerun.
+The original 17 host failures remain visible even though separately scoped
+diagnostics passed the exact nine loopback and eight IPC cases. A fresh
+read-only identity reconciliation found no missing, extra or overlapping IDs.
+Independent review compared 180 public files in the older pinned IPC payload
+against exact `24fc015` objects. Its three differing files affect uncalled
+streaming/readiness methods and add only `app.state.model = "fixture-model"` to
+the shared Web fixture. The eight selected test bodies and examined
+authorization helpers remain AST-identical; the selected loopback source is
+unchanged from baseline. No concrete changed assertion or exercised path
+warranted another optional run. This source review does not relabel the older
+diagnostics as a new current-controller run or change the full-suite result.
+The loopback audit policy is not a kernel sandbox. Disposable HTTP fixtures,
+AF_UNIX sockets, synthetic state and the IPC `cat` helper are test effects;
+they do not start the managed Thozha backend or execute a provider/model job.
 
 The pinned Playwright Chromium download failed with an official-CDN HTTP 403.
 Full Debian Chromium also hit this host's named Unix-socket restriction. The
