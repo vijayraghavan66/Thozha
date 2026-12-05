@@ -30,16 +30,15 @@ class TestAgentRoutes:
     def test_list_agents(self):
         client = TestClient(_make_app())
         resp = client.get("/v1/agents")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "registered" in data
-        assert "running" in data
+        # Agent listing is task-owned and must fail closed outside a bound task.
+        assert resp.status_code == 400
+        assert "registered" not in resp.json()
 
     def test_create_agent(self):
         client = TestClient(_make_app())
         resp = client.post("/v1/agents", json={"agent_type": "simple"})
-        # May succeed or fail depending on agent_tools availability
-        assert resp.status_code in (200, 501)
+        # The legacy endpoint cannot create an agent without an owner task.
+        assert resp.status_code == 400
 
     def test_kill_nonexistent(self):
         client = TestClient(_make_app())
@@ -72,7 +71,7 @@ class TestAgentRoutes:
         ]
         assert denied[-1].data == {
             "agent_id": "server:api",
-            "capability": "system:admin",
+            "capability": "agent:spawn",
             "tool": "agent_spawn",
         }
 
@@ -101,7 +100,7 @@ class TestAgentRoutes:
             and event.data
             == {
                 "agent_id": "server:api",
-                "capability": "system:admin",
+                "capability": "agent:spawn",
                 "tool": "agent_list",
             }
             for event in app.state.bus.history

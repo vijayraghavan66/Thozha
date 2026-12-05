@@ -711,6 +711,7 @@ def run_public_research(
             raise SafariMCPError("SAFARI_RESEARCH_TIMEOUT")
 
     try:
+        check_cancelled()
         from openjarvis.mac_desktop_mcp import _run_opencomputer
 
         before_frontmost = _run_opencomputer("status").get("frontmostApp")
@@ -1259,6 +1260,7 @@ def run_youtube_search(
     try:
         # Apple documents this first navigation as opening a separate agent-owned
         # Safari window. Existing personal tabs are never enumerated or selected.
+        check_cancelled()
         from openjarvis.mac_desktop_mcp import _run_opencomputer
 
         before_frontmost = _run_opencomputer("status").get("frontmostApp")

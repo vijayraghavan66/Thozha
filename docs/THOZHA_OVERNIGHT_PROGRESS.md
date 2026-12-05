@@ -130,3 +130,15 @@ This work is on isolated branch `codex/production-integration`, created from ver
 4. Replace child summary polling with safe persisted activity delivery only if existing Supervisor events can support it without new polling load.
 5. Keep computer-child and real overlay acceptance blocked until the desktop single-owner lease and a fresh disposable native fixture workflow are verifiably available.
 6. Continue staging readiness without opening or restarting production. Any cutover remains explicitly blocked pending owner approval.
+
+## Regression remediation follow-up — 2026-12-05
+
+- Fixed the current-only child identity test drift and aligned the frontend test fixtures with `Codex Analysis · task context` for context-only child tasks.
+- Safari's public research and YouTube search paths now check cancellation before invoking the native helper to inspect foreground state. The cancelled Safari fixture passes without requiring the OpenComputer helper.
+- The canonical AgentList tool inventory now matches its task-scoped `agent:spawn` declaration, preventing policy/test mismatch while preserving owner task scoping.
+- Updated credential-redaction test fixtures from non-secret placeholder words to generated, nonfunctional credential-shaped strings (GitHub token, AWS key, JWT). Updated MCP HTTP fixtures to set `status_code=200`; the transport's redirect/status validation remains intact.
+- Agent tests now use the real in-tree Calculator and Think tools rather than test-module classes imitating privileged built-in names. Generic `code_interpreter` actions remain denied without exact Supervisor approval; related tests now assert that boundary instead of silently counting a denied request as successful execution.
+- Updated confirmation wording assertions and isolated the ElevenLabs trace test's explicit exact-operation approval in a temporary test Supervisor database. No production credentials or database were used.
+- Post-fix focused regression set: **342 passed** (60.96s; one Starlette/httpx deprecation warning). Web tests: **70/70**, TypeScript typecheck passed. Full Playwright: **48/48** in **202.1s**, fixture server ports were closed afterward.
+- Final fixture timing: p95 rAF ~16.7–16.8 ms; maximum observed frame 233.3 ms in the reduced-motion path under system load. This is not a native Mac overlay metric.
+- The 12m28 full backend run and 60-failure baseline subset occurred before these remediations. A full post-fix backend run has not been repeated; an exact failed-node subset and Codex interpreter-path tests remain outstanding.

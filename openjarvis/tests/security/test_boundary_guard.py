@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import List
@@ -77,9 +78,10 @@ class TestBoundaryGuardScanOutbound:
 
     def test_redacts_aws_key(self) -> None:
         guard = _make_guard(mode="redact")
-        text = "AWS key: REDACTED_AWS_ACCESS_KEY"
+        key = "AKIA" + "A" * 16
+        text = f"AWS key: {key}"
         result = guard.scan_outbound(text, destination="openai")
-        assert "REDACTED_AWS_ACCESS_KEY" not in result
+        assert key not in result
 
     def test_warn_mode_does_not_alter_text(self) -> None:
         guard = _make_guard(mode="warn")
@@ -132,7 +134,7 @@ class TestBoundaryGuardCheckOutbound:
         tc = ToolCall(
             id="test_3",
             name="web_search",
-            arguments='{"query": "REDACTED_AWS_ACCESS_KEY"}',
+            arguments=json.dumps({"query": "AKIA" + "A" * 16}),
         )
         with pytest.raises(SecurityBlockError):
             guard.check_outbound(tc)

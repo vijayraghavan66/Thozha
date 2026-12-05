@@ -177,7 +177,7 @@ def test_granted_shell_still_requires_user_confirmation(
     ) as execute:
         result = CliRunner().invoke(cli, ["skill", "run", "shell"], input=answer + "\n")
     assert execute.call_count == expected_calls
-    assert "Allow execution" in result.output
+    assert "Allow exact operation 'shell_exec'" in result.output
     assert (result.exit_code == 0) is bool(expected_calls), result.output
     assert ("STEP_RAN" in result.output) is bool(expected_calls)
 

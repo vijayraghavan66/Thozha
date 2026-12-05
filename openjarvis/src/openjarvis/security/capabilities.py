@@ -210,7 +210,10 @@ class CapabilityPolicy:
 # an omitted future built-in can be distinguished from a reviewed safe one.
 DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "agent_kill": [Capability.SYSTEM_ADMIN],
-    "agent_list": [Capability.SYSTEM_ADMIN],
+    # Listing is restricted to the current task's own child set and shares the
+    # task-scoped delegation capability; the generic server route still needs
+    # an explicit grant before it can disclose any rows.
+    "agent_list": [Capability.AGENT_SPAWN],
     "agent_send": [Capability.SYSTEM_ADMIN],
     "agent_spawn": [Capability.AGENT_SPAWN],
     "apply_patch": [Capability.FILE_WRITE],

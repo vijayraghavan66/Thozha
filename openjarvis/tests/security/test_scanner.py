@@ -26,7 +26,7 @@ class TestSecretScanner:
 
     def test_secret_scanner_aws_key(self) -> None:
         scanner = SecretScanner()
-        result = scanner.scan("REDACTED_AWS_ACCESS_KEY")
+        result = scanner.scan("AKIA" + "A" * 16)
         assert not result.clean
         assert any(f.pattern_name == "aws_access_key" for f in result.findings)
 

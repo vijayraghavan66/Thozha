@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import types
 
+import pytest
+
 from openjarvis.engine import codex_sdk
 
 
@@ -30,7 +32,8 @@ def test_codex_python_skips_runtime_override_missing_mcp_dependencies(tmp_path, 
     monkeypatch.setenv("OPENJARVIS_PYTHON", str(configured))
     monkeypatch.setattr(codex_sdk, "get_config_dir", lambda: tmp_path / "unused")
 
-    expected = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    project_python = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    expected = project_python if project_python.is_file() else Path(sys.executable)
     assert codex_sdk._resolve_codex_python() == expected
 
 
@@ -44,12 +47,17 @@ def test_codex_python_preserves_existing_venv_and_falls_back_to_current_runtime(
     monkeypatch.delenv("OPENJARVIS_PYTHON", raising=False)
     monkeypatch.setattr(codex_sdk, "get_config_dir", lambda: root)
     repository_python = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
-    assert codex_sdk._resolve_codex_python() == repository_python
+    expected = repository_python if repository_python.is_file() else Path(sys.executable)
+    assert codex_sdk._resolve_codex_python() == expected
 
     source_python.unlink()
     current_python = Path(tmp_path / "portable" / "python3")
     monkeypatch.setattr(codex_sdk.sys, "executable", str(current_python))
-    assert codex_sdk._resolve_codex_python() == repository_python
+    if repository_python.is_file():
+        assert codex_sdk._resolve_codex_python() == repository_python
+    else:
+        with pytest.raises(codex_sdk.EngineConnectionError):
+            codex_sdk._resolve_codex_python()
 
 
 def test_non_link_working_directory_uses_configured_openjarvis_home(

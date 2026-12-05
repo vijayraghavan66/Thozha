@@ -271,7 +271,7 @@ class TestAskAgentOption:
             ("", "dangerous"),
         ],
     )
-    def test_agent_uses_configured_tools_by_default(
+    def test_agent_tool_configuration_does_not_bypass_confirmation(
         self,
         runner,
         agent_setup,
@@ -287,7 +287,8 @@ class TestAskAgentOption:
         )
 
         assert result.exit_code == 0
-        assert "executed!" in result.output
+        assert "Authorization denied by user." in result.output
+        assert "executed!" not in result.output
         agent_setup.engine.generate.assert_not_called()
 
 

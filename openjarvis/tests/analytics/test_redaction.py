@@ -59,13 +59,13 @@ from openjarvis.analytics.redaction import (
         "sk-abcdefghijklmnop123456",
         "sk-proj-AbCdEfGhIjKlMnOpQrStUv",
         "xoxb-1234567890-abcdefghij-1234567890abcdef",
-        "REDACTED_GITHUB_TOKEN",
-        "REDACTED_GITHUB_TOKEN",
-        "REDACTED_AWS_ACCESS_KEY",
+        "ghp_" + "a" * 36,
+        "gho_" + "b" * 36,
+        "AKIA" + "A" * 16,
         "AIzaSyD-1234567890abcdefghij1234567890",
         "ya29.a0AfH6SMBabc123def456ghi789jkl",
         # JWT
-        "REDACTED_JWT_FIXTURE",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0." + "A" * 32,
         # Bearer tokens
         "Bearer abc123def456",
         "bearer xyz789",

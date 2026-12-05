@@ -648,7 +648,7 @@ def test_child_task_status_is_owner_scoped_and_never_returns_prompts_or_raw_resu
     assert child_body["task_id"] == child["task_id"]
     assert child_body["parent_task_id"] == parent["task_id"]
     assert child_body["state"] == "COMPLETED"
-    assert child_body["agent_identity"] == "Codex Link · read-only"
+    assert child_body["agent_identity"] == "Codex Analysis · task context"
     assert child_body["assigned_task_title"]
     assert child_body["progress_summary"] == "Child result is ready."
     assert child_body["latest_activity"] == "Child task state updated."

@@ -11,56 +11,12 @@ from openjarvis.agents.orchestrator import OrchestratorAgent
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import Conversation, Message, Role, ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.calculator import CalculatorTool as _CalculatorStub
+from openjarvis.tools.think import ThinkTool as _ThinkStub
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-class _CalculatorStub(BaseTool):
-    tool_id = "calculator"
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="calculator",
-            description="Math calculator.",
-            parameters={
-                "type": "object",
-                "properties": {"expression": {"type": "string"}},
-                "required": ["expression"],
-            },
-        )
-
-    def execute(self, **params) -> ToolResult:
-        expr = params.get("expression", "0")
-        try:
-            val = eval(expr)  # noqa: S307 — safe in tests
-        except Exception as e:
-            return ToolResult(tool_name="calculator", content=str(e), success=False)
-        return ToolResult(tool_name="calculator", content=str(val), success=True)
-
-
-class _ThinkStub(BaseTool):
-    tool_id = "think"
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="think",
-            description="Thinking tool.",
-            parameters={
-                "type": "object",
-                "properties": {"thought": {"type": "string"}},
-            },
-        )
-
-    def execute(self, **params) -> ToolResult:
-        return ToolResult(
-            tool_name="think",
-            content=params.get("thought", ""),
-            success=True,
-        )
 
 
 def _make_engine_no_tools(content: str = "Final answer.") -> MagicMock:
@@ -180,7 +136,7 @@ class TestOrchestratorAgent:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
 
     def test_multiple_tool_calls_same_turn(self):
         engine = _make_engine_multi_tool()
@@ -416,8 +372,8 @@ class TestOrchestratorAgent:
         result = agent.run("Calculate")
         assert result.turns == 3
         assert len(result.tool_results) == 2
-        assert result.tool_results[0].content == "4"
-        assert result.tool_results[1].content == "12"
+        assert result.tool_results[0].content == "4.0"
+        assert result.tool_results[1].content == "12.0"
 
     def test_tool_result_latency_tracked(self):
         engine = _make_engine_with_tool_call()
@@ -548,7 +504,7 @@ class TestOrchestratorStructuredMode:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
 
     def test_structured_mode_enriched_descriptions(self):
         """Structured mode system prompt should contain enriched tool descriptions."""
@@ -691,7 +647,7 @@ class TestOrchestratorGovernanceHook:
         result = agent.run("What is 2+2?")
         assert result.content == "The answer is 4."
         assert result.tool_results[0].success is True
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
 
     def test_hook_returning_true_allows_tool(self):
         """Hook returning True allows the tool to execute normally."""
@@ -704,7 +660,7 @@ class TestOrchestratorGovernanceHook:
         )
         result = agent.run("What is 2+2?")
         assert result.tool_results[0].success is True
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
 
     def test_hook_returning_false_blocks_tool(self):
         """Hook returning False injects a denial; the tool is never executed."""

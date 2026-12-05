@@ -27,6 +27,7 @@ def test_tool_events_and_persisted_trace_keep_credentials_private(
     from openjarvis.core.types import StepType, ToolCall
     from openjarvis.tools._stubs import ToolExecutor
     from openjarvis.tools.text_to_speech import TextToSpeechTool
+    from openjarvis.tasks.supervisor import SupervisorStore
     from openjarvis.traces.collector import TraceCollector
     from openjarvis.traces.store import TraceStore
 
@@ -35,7 +36,16 @@ def test_tool_events_and_persisted_trace_keep_credentials_private(
     post = Mock(side_effect=error_type(f"provider diagnostic: {_KEY}"))
     monkeypatch.setattr(elevenlabs_tts.httpx, "post", post)
     bus = EventBus(record_history=True)
-    executor = ToolExecutor([TextToSpeechTool()], bus=bus)
+    supervisor_store = SupervisorStore(
+        db_path=str(tmp_path / "supervisor.db"), run_recovery=False
+    )
+    executor = ToolExecutor(
+        [TextToSpeechTool()],
+        bus=bus,
+        interactive=True,
+        confirm_callback=lambda _prompt: True,
+        supervisor_store=supervisor_store,
+    )
 
     class SpeechAgent:
         agent_id = "speech-credential-regression"
@@ -77,6 +87,7 @@ def test_tool_events_and_persisted_trace_keep_credentials_private(
         assert _KEY not in recorded
     finally:
         store.close()
+        supervisor_store.close()
 
 
 def test_audio_read_failure_has_a_safe_logged_traceback(monkeypatch, caplog):

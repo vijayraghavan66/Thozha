@@ -586,6 +586,7 @@ class TestStreamableHTTPTransport:
     def _make_mock_response(self, body: dict) -> MagicMock:
         """Create a mock httpx.Response with the given JSON body."""
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.text = json.dumps(body)
         mock_response.headers = {}
         mock_response.raise_for_status = MagicMock()

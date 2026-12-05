@@ -37,12 +37,13 @@ class TestSanitizingFormatter:
             level=logging.INFO,
             pathname="",
             lineno=0,
-            msg="AWS: REDACTED_AWS_ACCESS_KEY",
+            msg="AWS: " + "AKIA" + "A" * 16,
             args=(),
             exc_info=None,
         )
         result = fmt.format(record)
-        assert "REDACTED_AWS_ACCESS_KEY" not in result
+        assert "AKIA" not in result
+        assert "[REDACTED" in result
 
     def test_clean_message_unchanged(self) -> None:
         from openjarvis.cli.log_config import SanitizingFormatter

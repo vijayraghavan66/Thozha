@@ -17,7 +17,7 @@ from openjarvis.engine import codex_sdk
 from openjarvis.tasks.supervisor import SupervisorStore
 
 
-def test_configured_codex_python_without_dependencies_falls_back_to_project_venv(
+def test_configured_codex_python_without_dependencies_falls_back_to_working_runtime(
     tmp_path, monkeypatch
 ):
     from pathlib import Path
@@ -27,7 +27,8 @@ def test_configured_codex_python_without_dependencies_falls_back_to_project_venv
     launcher.symlink_to(sys.executable)
     monkeypatch.setenv("OPENJARVIS_PYTHON", str(launcher))
 
-    expected = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    project_python = Path(codex_sdk.__file__).resolve().parents[3] / ".venv" / "bin" / "python"
+    expected = project_python if project_python.is_file() else Path(sys.executable)
     assert codex_sdk._resolve_codex_python() == expected
 
 

@@ -11,7 +11,7 @@ const childTaskId = 'b'.repeat(32);
 const child = (state: SupervisorChildTask['state']): SupervisorChildTask => ({
   task_id: childTaskId,
   parent_task_id: parentTaskId,
-  agent_identity: 'Codex Link · read-only',
+  agent_identity: 'Codex Analysis · task context',
   assigned_task_title: 'Read the fixture summary',
   state,
   progress_summary: state === 'COMPLETED' ? 'Child result is ready.' : 'Executing an independent read-only task.',
@@ -64,7 +64,7 @@ describe('child task status panel', () => {
     renderPanel(listChildTasks);
 
     expect(await screen.findByText(childTaskId)).toBeVisible();
-    expect(screen.getByText('Codex Link · read-only')).toBeVisible();
+    expect(screen.getByText('Codex Analysis · task context')).toBeVisible();
     expect(screen.getByText('Read the fixture summary')).toBeVisible();
     expect(screen.getByText('COMPLETED')).toBeVisible();
     expect(screen.getByText('Child result is ready.')).toBeVisible();

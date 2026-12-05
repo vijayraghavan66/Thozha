@@ -172,7 +172,7 @@ class TestReActPipeline:
 
 
 class TestOpenHandsPipeline:
-    """End-to-end: OpenHands agent with code execution."""
+    """End-to-end: generic code execution remains behind exact approval."""
 
     def test_openhands_code_execution_e2e(self):
         _register_all()
@@ -202,8 +202,11 @@ class TestOpenHandsPipeline:
         assert isinstance(result, AgentResult)
         assert result.turns == 2
         assert len(result.tool_results) == 1
-        # The code_interpreter actually runs print(2+2)
-        assert "4" in result.tool_results[0].content
+        # An unbound generic agent cannot execute code without a Supervisor
+        # approval. Development execution uses the isolated VM taskflow.
+        assert result.tool_results[0].success is False
+        assert result.tool_results[0].metadata["error_code"] == "APPROVAL_REQUIRED"
+        assert "Approval required for this exact operation." == result.tool_results[0].content
 
     def test_openhands_direct_answer(self):
         """OpenHands returns directly when no code is needed."""

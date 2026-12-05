@@ -17,7 +17,7 @@ describe('browser Web API', () => {
           {
             task_id: childTaskId,
             parent_task_id: parentTaskId,
-            agent_identity: 'Codex Link · read-only',
+            agent_identity: 'Codex Analysis · task context',
             assigned_task_title: 'Read the fixture summary',
             state: 'COMPLETED',
             progress_summary: 'Child result is ready.',

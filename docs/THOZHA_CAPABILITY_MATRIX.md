@@ -1,8 +1,8 @@
 # Thozha capability and parity matrix
 
-Last reviewed: 2026-12-04
-Branch: `feature/native-mac-computer-control`  
-Evidence baseline: `7b78fe726e2e13c5ffe4e95d99f2e7947c96b2f7`, with native-control, overlay, child-agent, chat-task, and event-stream follow-ups recorded below.
+Last reviewed: 2026-12-05
+Branch: `codex/production-integration` (created from `feature/native-mac-computer-control` commit `966417699a9c129fa1481e33c73feacc2210efe2`).
+Evidence baseline: `966417699a9c129fa1481e33c73feacc2210efe2`, with the historical native-control, overlay, child-agent, chat-task, and event-stream acceptances below.
 
 This is an evidence ledger, not a feature promise. Status labels describe the strongest verification available in the current checkout and prior isolated acceptance. Mocked or synthetic tests do not establish live OS, microphone, speaker, Android-device, or production acceptance.
 
@@ -30,8 +30,10 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 | Routines | PARTIAL | `openjarvis/src/openjarvis/goals/`, automation APIs | Durable finite-step goal/scheduler components have tests; live restart recovery, notification, and duplicate-prevention acceptance remains. |
 | App integrations | PARTIAL | MCP tools and `openjarvis/src/openjarvis/mac_desktop_mcp.py` | Structured integrations exist; reliability and permissions are tool-specific. No universal app-control claim. |
 | File processing | VERIFIED | `openjarvis/src/openjarvis/tasks/workspace_bridge.py`, artifact services | Coding changes stayed in the selected disposable workspace. Research/coding ZIPs passed SHA-256 verification; corrupted and unauthorized downloads were rejected. |
-| Coding agents | VERIFIED | workspace bridge, `RemoteMcpWorkerClient`, Codex SDK | A disposable project moved from two failing tests to four passing after a real Codex repair; imported changes were limited to selected source files. |
+| Coding agents | PARTIAL | workspace bridge, `RemoteMcpWorkerClient`, Codex SDK | A historical isolated top-level development task repaired a disposable project and passed its tests. A Coding child role is not implemented. No supported `JARVIS_DEV_WORKER_CONFIG` or VM provider is configured on the current host, so that VM path cannot be repeated from this staging worktree. |
 | Research agents | VERIFIED | `openjarvis/src/openjarvis/tools/repository_research.py`, Supervisor | A real task read public sources, wrote a report, and emitted persisted research events. External-source failures remain possible and are reported. |
+| Code/test verification child | NOT_IMPLEMENTED | Supervisor child roles | The current verifier independently checks public README claims; it cannot inspect a project patch or run the VM test plan. |
+| Computer-use child | NOT_IMPLEMENTED | Existing HeyClicky/OpenComputer task tools | Top-level native tools and the historical disposable counter acceptance exist, but no separate child role or serialized child desktop lease is implemented. Native live acceptance remains pending on this branch. |
 | Artifact generation | VERIFIED | `openjarvis/src/openjarvis/tasks/artifact_store.py`, Web artifact UI | Actual ZIPs were downloaded through Web UI and verified by SHA-256 and contents. Corruption and cross-task access were tested. |
 | Task recovery | VERIFIED | `openjarvis/src/openjarvis/server/link_task_runner.py`, `openjarvis/src/openjarvis/tasks/supervisor.py`, `web/e2e/serve_fixture.py` | The isolated backend was killed while a read-only fixture task was RUNNING, then restarted on the same persistent test database. It recovered to PAUSED/NEEDS_REVIEW, persisted cleanup confirmation, exposed “Continue as a new task,” and did not start or complete the task again. This is Supervisor recovery with `FixtureAgent`, not a Codex/VM restart test. |
 | Task conversation continuity | IMPLEMENTED_UNVERIFIED | `openjarvis/src/openjarvis/server/thozha_web_supervisor.py`, `openjarvis/src/openjarvis/tasks/supervisor.py`, `web/src/pages/AutonomousWorkspace.tsx`, `web/src/pages/DeveloperStudio.tsx` | Optional conversation IDs are bound to the task's owner actor and passed through Supervisor persistence. Completed follow-ups create a new task; paused tasks require a fresh objective and explicit scope/workspace. The cleared prompt, approval and operation digest are never replayed. Backend/UI tests pass; no real model-backed follow-up was submitted. |
@@ -73,6 +75,15 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 - The Web walkthrough reported 16.7 ms p95 requestAnimationFrame intervals in navigation and 16.7 ms p95 during recorded interactions; this is fixture-browser data, not a universal 60 FPS guarantee.
 - Ruff reports 70 E501 findings in the previously checked authorization-policy files; a broader scan finds legacy E501/F findings across old Python files, with zero E501 on lines added since the 247 baseline. No wholesale reformat was applied.
 - Two stale overlay IPC pytest processes were verified by exact command, current-user ownership, repository working directory, Codex app-server parent, lack of children, and lack of open sockets after more than 22 hours idle. They received SIGINT and exited; no service or unrelated process was stopped.
+
+## Integration branch follow-up (2026-12-05)
+
+- Isolated production reconciliation worktree: `codex/production-integration`, based on feature commit `966417699a9c129fa1481e33c73feacc2210efe2`. Production remains untouched at `298d8d8393560fc06aea3a82ef5bbacff57681ea`; PID 2624 remains on loopback port 8000. The production checkout is 68 commits ahead of its upstream and still has 20 dirty/untracked paths.
+- Isolated database rehearsal: five protected SQLite backups; all original row counts preserved, all integrity checks passed, and three Supervisor tables were added only in staging copies. Copies were deleted after verification.
+- CI-safe backend lane before fixes: 10,037 passed, 61 failed, 103 skipped, 33 deselected. Sixty of the failing node IDs reproduced on clean baseline `f6197ed7`; the sole current-only case was a stale child display label and its backend/Web test fixtures are corrected.
+- Post-fix targeted group covering the failed agent, API, secret, MCP, Safari, speech and approval paths: 342 passed. Additional analytics/CLI/Web-child cases passed; the three Codex interpreter-path cases now pass with portable expectations when this worktree intentionally lacks its own `.venv`.
+- Web Vitest 70/70 and TypeScript typecheck passed. Full Playwright passed 48/48 in 202.1s. Test-browser rAF p95 was 16.7–16.8 ms, maximum 233.3 ms; this is not a native overlay metric.
+- Remaining blocked acceptance: no configured isolated Linux VM worker, coding child, code/test verification child, computer-use child, fresh physical Mac overlay task, real Android device approval, or production cutover. The Mac computer-use child must remain deferred until single-owner input coordination and live OS acceptance are available.
 
 ## Next acceptance gates
 

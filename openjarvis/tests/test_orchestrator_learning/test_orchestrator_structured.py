@@ -8,6 +8,7 @@ from openjarvis.agents.orchestrator import OrchestratorAgent
 from openjarvis.core.types import ToolResult
 from openjarvis.engine._stubs import InferenceEngine
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.calculator import CalculatorTool
 
 # -- Mocks -------------------------------------------------------------------
 
@@ -180,7 +181,7 @@ class TestStructuredMode:
         agent = OrchestratorAgent(
             engine=engine,
             model="test",
-            tools=[_MockTool()],
+            tools=[CalculatorTool()],
             mode="structured",
         )
         result = agent.run("What is 2+2?")
@@ -188,7 +189,7 @@ class TestStructuredMode:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].success is True
-        assert result.tool_results[0].content == "2+2"
+        assert result.tool_results[0].content == "4.0"
 
     @pytest.mark.parametrize(
         ("raw_input", "expected"),

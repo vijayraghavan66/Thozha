@@ -10,6 +10,7 @@ from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.registry import AgentRegistry
 from openjarvis.core.types import Conversation, Message, Role, ToolCall, ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.calculator import CalculatorTool as _CalculatorStub
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -55,30 +56,6 @@ class _CodeInterpreterStub(BaseTool):
             content=f"Executed: {code}",
             success=True,
         )
-
-
-class _CalculatorStub(BaseTool):
-    tool_id = "calculator"
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="calculator",
-            description="Math calculator.",
-            parameters={
-                "type": "object",
-                "properties": {"expression": {"type": "string"}},
-                "required": ["expression"],
-            },
-        )
-
-    def execute(self, **params) -> ToolResult:
-        expr = params.get("expression", "0")
-        try:
-            val = eval(expr)  # noqa: S307
-        except Exception as e:
-            return ToolResult(tool_name="calculator", content=str(e), success=False)
-        return ToolResult(tool_name="calculator", content=str(val), success=True)
 
 
 def _engine_response(content, **extra):
@@ -161,7 +138,7 @@ class TestNativeOpenHandsAgent:
 
         assert result.content == "The result is 4."
         assert result.turns == 2
-        assert [tr.content for tr in result.tool_results] == ["4"]
+        assert [tr.content for tr in result.tool_results] == ["4.0"]
 
     def test_simple_response(self):
         """No code -> direct answer."""
@@ -193,6 +170,8 @@ class TestNativeOpenHandsAgent:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "code_interpreter"
+        assert result.tool_results[0].success is False
+        assert result.tool_results[0].metadata["error_code"] == "APPROVAL_REQUIRED"
 
     def test_multi_step_code(self):
         """Multiple code blocks across turns."""
@@ -212,6 +191,8 @@ class TestNativeOpenHandsAgent:
         assert result.turns == 3
         assert len(result.tool_results) == 2
         assert result.content == "First was 2, second was 9."
+        assert all(not item.success for item in result.tool_results)
+        assert all(item.metadata["error_code"] == "APPROVAL_REQUIRED" for item in result.tool_results)
 
     def test_max_turns(self):
         """Engine keeps generating code -> hits max_turns."""
@@ -259,8 +240,8 @@ class TestNativeOpenHandsAgent:
         )
         agent.run("Run code")
         event_types = [e.event_type for e in bus.history]
-        assert EventType.TOOL_CALL_START in event_types
-        assert EventType.TOOL_CALL_END in event_types
+        assert EventType.TOOL_CALL_START not in event_types
+        assert EventType.TOOL_CALL_END not in event_types
 
     def test_context_passing(self):
         """Pass AgentContext with conversation history."""
@@ -299,7 +280,7 @@ class TestNativeOpenHandsAgent:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
-        assert result.tool_results[0].content == "42"
+        assert result.tool_results[0].content == "42.0"
 
     def test_no_code_interpreter_tool(self):
         """Agent has code but no code_interpreter -> tool not found."""
@@ -457,7 +438,7 @@ class TestNativeOpenHandsAgent:
         result = agent.run("What is 7 times 6?")
         assert result.content == "The answer is 42."
         assert len(result.tool_results) == 1
-        assert result.tool_results[0].content == "42"
+        assert result.tool_results[0].content == "42.0"
 
     def test_observation_truncation(self):
         """Long tool results are truncated in observations."""

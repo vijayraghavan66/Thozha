@@ -58,7 +58,7 @@ class TestToolConfirmation:
         call = ToolCall(id="1", name="dangerous", arguments="{}")
         result = executor.execute(call)
         assert result.success is False
-        assert "requires confirmation" in result.content
+        assert result.content == "Approval required for this exact operation."
 
     def test_requires_confirmation_not_interactive(self) -> None:
         """Tool requiring confirmation but interactive=False → blocked."""
@@ -70,7 +70,7 @@ class TestToolConfirmation:
         call = ToolCall(id="1", name="dangerous", arguments="{}")
         result = executor.execute(call)
         assert result.success is False
-        assert "requires confirmation" in result.content
+        assert result.content == "Approval required for this exact operation."
 
     def test_requires_confirmation_denied(self) -> None:
         """Tool requiring confirmation, callback returns False → denied."""

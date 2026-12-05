@@ -12,57 +12,12 @@ from openjarvis.agents.native_react import NativeReActAgent
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.registry import AgentRegistry
 from openjarvis.core.types import Conversation, Message, Role, ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.calculator import CalculatorTool as _CalculatorStub
+from openjarvis.tools.think import ThinkTool as _ThinkStub
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-class _CalculatorStub(BaseTool):
-    tool_id = "calculator"
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="calculator",
-            description="Math calculator.",
-            parameters={
-                "type": "object",
-                "properties": {"expression": {"type": "string"}},
-                "required": ["expression"],
-            },
-        )
-
-    def execute(self, **params) -> ToolResult:
-        expr = params.get("expression", "0")
-        try:
-            val = eval(expr)  # noqa: S307
-        except Exception as e:
-            return ToolResult(tool_name="calculator", content=str(e), success=False)
-        return ToolResult(tool_name="calculator", content=str(val), success=True)
-
-
-class _ThinkStub(BaseTool):
-    tool_id = "think"
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="think",
-            description="Thinking tool.",
-            parameters={
-                "type": "object",
-                "properties": {"thought": {"type": "string"}},
-            },
-        )
-
-    def execute(self, **params) -> ToolResult:
-        return ToolResult(
-            tool_name="think",
-            content=params.get("thought", ""),
-            success=True,
-        )
 
 
 def _engine_response(content, **extra):
@@ -315,11 +270,11 @@ class TestNativeReActAgent:
         assert result.turns == 2
         assert result.metadata["total_tokens"] == 30
         tool.execute.assert_called_once_with(expression="2+2")
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
         assert result.tool_results[0].success is True
         messages = engine.generate.call_args_list[1].args[0]
         assert messages[-1].role == Role.USER
-        assert messages[-1].content == "Observation: 4"
+        assert messages[-1].content == "Observation: 4.0"
         event_types = [event.event_type for event in bus.history]
         assert EventType.TOOL_CALL_START in event_types
         assert EventType.TOOL_CALL_END in event_types
@@ -345,7 +300,7 @@ class TestNativeReActAgent:
         assert result.content == "Permission required."
         assert len(result.tool_results) == 1
         assert result.tool_results[0].success is False
-        assert "confirmation" in result.tool_results[0].content
+        assert result.tool_results[0].content == "Approval required for this exact operation."
         tool.execute.assert_not_called()
 
     def test_parse_error_preserves_previous_tool_results(self):
@@ -359,7 +314,7 @@ class TestNativeReActAgent:
         agent = NativeReActAgent(engine, "test-model", tools=[_CalculatorStub()])
         result = agent.run("Calculate")
         assert result.turns == 2
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
         assert result.metadata["response_parse_error"]
         assert result.metadata["total_tokens"] == 30
 
@@ -401,7 +356,7 @@ class TestNativeReActAgent:
         assert result.turns == 2
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
-        assert result.tool_results[0].content == "4"
+        assert result.tool_results[0].content == "4.0"
 
     def test_calculator_tool_use(self):
         """Verify calculator tool execution produces correct result."""
@@ -416,7 +371,7 @@ class TestNativeReActAgent:
         ]
         agent = NativeReActAgent(engine, "test-model", tools=[_CalculatorStub()])
         result = agent.run("3 times 7")
-        assert result.tool_results[0].content == "21"
+        assert result.tool_results[0].content == "21.0"
         assert result.tool_results[0].success is True
 
     def test_multi_tool_turns(self):

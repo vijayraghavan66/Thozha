@@ -18,7 +18,8 @@ def test_strips_aws_key():
     from openjarvis.security.credential_stripper import CredentialStripper
 
     stripper = CredentialStripper()
-    text = "Using credentials REDACTED_AWS_ACCESS_KEY for access"
+    fake_key = "AKIA" + "A" * 16
+    text = f"Using credentials {fake_key} for access"
     result = stripper.strip(text)
     assert "AKIA" not in result
     assert "[REDACTED:" in result

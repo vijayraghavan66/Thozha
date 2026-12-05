@@ -22,6 +22,7 @@ def _mock_httpx_client():
 def _make_http_response(result, *, session_id=None):
     """Build a mock httpx.Response with the given JSON-RPC result."""
     resp = MagicMock()
+    resp.status_code = 200
     resp.text = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
     resp.raise_for_status = MagicMock()
     headers = {}
