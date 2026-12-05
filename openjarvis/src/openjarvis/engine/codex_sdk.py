@@ -659,6 +659,132 @@ def _codex_error_diagnostics(
     }
 
 
+def _bind_async_read_only_approval_handler(codex: Any) -> None:
+    """Bind the pinned SDK's real transport before it can start a process.
+
+    SDK 0.169 has no public async approval hook. Assigning a callback to its
+    async wrapper silently leaves the underlying accepting default in place.
+    This private compatibility adapter refuses an unknown or started client.
+    """
+    from openai_codex.api import AsyncCodex
+    from openai_codex.async_client import AsyncCodexClient
+    from openai_codex.client import CodexClient
+
+    client = getattr(codex, "_client", None)
+    transport = getattr(client, "_sync", None)
+    if (
+        type(codex) is not AsyncCodex
+        or type(client) is not AsyncCodexClient
+        or type(transport) is not CodexClient
+        or getattr(codex, "_initialized", None) is not False
+        or getattr(codex, "_init", False) is not None
+        or getattr(transport, "_proc", False) is not None
+    ):
+        raise EngineConnectionError("Unsupported or started Codex async client.")
+    handler = _approval_handler("none")
+    transport._approval_handler = handler
+    if transport._approval_handler is not handler:
+        raise EngineConnectionError("Codex async approval binding failed.")
+
+
+def _codex_stream_exception_details(error: BaseException) -> dict[str, Any]:
+    """Classify bounded causes without reading exception text or native stderr."""
+    from openai_codex import errors
+    from pydantic import ValidationError
+
+    known_types = (
+        errors.RetryLimitExceededError,
+        errors.ServerBusyError,
+        errors.ParseError,
+        errors.InvalidRequestError,
+        errors.MethodNotFoundError,
+        errors.InvalidParamsError,
+        errors.InternalRpcError,
+        errors.CodexRpcError,
+        errors.JsonRpcError,
+        errors.TransportClosedError,
+        errors.CodexError,
+        ValidationError,
+        EngineConnectionError,
+        TimeoutError,
+        ConnectionError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+    )
+    seen: set[int] = set()
+    chain: list[dict[str, Any]] = []
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(chain) < 6:
+        seen.add(id(current))
+        item: dict[str, Any] = {
+            "type": next(
+                (kind.__name__ for kind in known_types if isinstance(current, kind)),
+                "UnknownException",
+            ),
+        }
+        if isinstance(current, errors.JsonRpcError):
+            code = current.code
+            if type(code) is int and -(2**31) <= code < 2**31:
+                item["rpc_code"] = code
+        if isinstance(current, OSError):
+            code = current.errno
+            if type(code) is int and 0 < code < 4096:
+                item["errno"] = code
+        chain.append(item)
+        current = current.__cause__ or current.__context__
+    return {"chain": chain, "exception_text_captured": False}
+
+
+def _codex_stream_turn_error(error: Any) -> dict[str, Any]:
+    """Project only declared typed error categories and numeric HTTP status."""
+    from openai_codex.generated import v2_all as wire
+
+    result: dict[str, Any] = {"category": "unknown"}
+    if type(error) is not wire.TurnError:
+        return result
+    info = error.codex_error_info
+    if type(info) is not wire.CodexErrorInfo:
+        return result
+    root = info.root
+    # This SDK enum accepts arbitrary future strings through _missing_().
+    # Keep a literal allowlist instead of treating enum membership as safe.
+    categories = {
+        "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded",
+        "rateLimitExceeded", "flexUnavailable", "serverOverloaded",
+        "modelNotFound", "policyCapacityUnavailable", "cyberPolicy",
+        "misalignmentPolicyViolation", "tooManyDenials", "internalServerError",
+        "unauthorized", "badRequest", "threadRollbackFailed", "sandboxError",
+        "other",
+    }
+    if type(root) is wire.CodexErrorInfoValue and root.value in categories:
+        result["category"] = root.value
+    elif type(root) is str and root == "inferenceHookDenied":
+        result["category"] = "inferenceHookDenied"
+    elif type(root) is wire.ActiveTurnNotSteerableCodexErrorInfo:
+        result["category"] = "activeTurnNotSteerable"
+    else:
+        variants = (
+            (wire.HttpConnectionFailedCodexErrorInfo,
+             "httpConnectionFailed", "http_connection_failed"),
+            (wire.ResponseStreamConnectionFailedCodexErrorInfo,
+             "responseStreamConnectionFailed", "response_stream_connection_failed"),
+            (wire.ResponseStreamDisconnectedCodexErrorInfo,
+             "responseStreamDisconnected", "response_stream_disconnected"),
+            (wire.ResponseTooManyFailedAttemptsCodexErrorInfo,
+             "responseTooManyFailedAttempts", "response_too_many_failed_attempts"),
+        )
+        for kind, category, field in variants:
+            if type(root) is kind:
+                result["category"] = category
+                code = getattr(root, field).http_status_code
+                if type(code) is int and 100 <= code <= 599:
+                    result["http_status_code"] = code
+                break
+    return result
+
+
 def _audit_open_app_event(
     stage: str,
     *,
@@ -2332,7 +2458,9 @@ class CodexSDKEngine(InferenceEngine):
             else "buffered"
         )
 
-    async def _stream_web_chat(self, messages: list[Message]) -> AsyncIterator[str]:
+    async def _stream_web_chat(
+        self, messages: list[Message], *, diagnostics: dict[str, Any]
+    ) -> AsyncIterator[str]:
         from openai_codex import (
             ApprovalMode,
             AsyncCodex,
@@ -2343,6 +2471,7 @@ class CodexSDKEngine(InferenceEngine):
         from openai_codex.generated.v2_all import (
             AgentMessageDeltaNotification,
             AgentMessageThreadItem,
+            ErrorNotification,
             ItemCompletedNotification,
             ItemStartedNotification,
             MessagePhase,
@@ -2350,6 +2479,19 @@ class CodexSDKEngine(InferenceEngine):
             TurnStatus,
         )
 
+        started_ns = time.perf_counter_ns()
+
+        def advance(stage: str) -> None:
+            diagnostics["stage"] = stage
+            PERF_LOGGER.info(
+                "web_chat event=codex_stage stream=%s stage=%s "
+                "wall_ms=%d elapsed_ms=%.3f",
+                diagnostics["stream_id"], stage,
+                time.time_ns() // 1_000_000,
+                (time.perf_counter_ns() - started_ns) / 1_000_000,
+            )
+
+        advance("prepare_input")
         turn_input = _serialize_codex_input(messages)
         cwd = _working_directory_for_current_task()
         config = CodexConfig(
@@ -2363,8 +2505,12 @@ class CodexSDKEngine(InferenceEngine):
         unphased_text = None
         completed = False
         last_delta_ms = None
-        async with AsyncCodex(config=config) as codex:
-            codex._client._approval_handler = _approval_handler("none")
+        advance("approval_binding")
+        codex = AsyncCodex(config=config)
+        _bind_async_read_only_approval_handler(codex)
+        advance("initialize")
+        async with codex:
+            advance("thread_start")
             thread = await codex.thread_start(
                 model=MODEL,
                 approval_mode=ApprovalMode.auto_review,
@@ -2373,6 +2519,7 @@ class CodexSDKEngine(InferenceEngine):
                 cwd=cwd,
                 base_instructions=_WEB_CHAT_INSTRUCTIONS,
             )
+            advance("turn_start")
             turn = await thread.turn(
                 turn_input,
                 model=MODEL,
@@ -2380,16 +2527,42 @@ class CodexSDKEngine(InferenceEngine):
                 approval_mode=ApprovalMode.auto_review,
                 sandbox=Sandbox.read_only,
             )
+            advance("stream")
             try:
                 async with aclosing(turn.stream()) as events:
                     async for event in events:
                         payload = event.payload
+                        if isinstance(payload, ErrorNotification):
+                            if payload.turn_id != turn.id:
+                                continue
+                            last_error = _codex_stream_turn_error(payload.error)
+                            diagnostics["provider_error_events"] = min(
+                                diagnostics.get("provider_error_events", 0) + 1,
+                                2**31 - 1,
+                            )
+                            if type(payload.will_retry) is bool:
+                                last_error["will_retry"] = payload.will_retry
+                            diagnostics["last_error_notification"] = last_error
+                            continue
                         if isinstance(payload, TurnCompletedNotification):
                             if payload.turn.id != turn.id:
                                 continue
                             completed = True
+                            status = payload.turn.status
+                            diagnostics["turn_status"] = (
+                                status.value
+                                if type(status) is TurnStatus and status.value in {
+                                    "completed", "failed", "interrupted", "inProgress",
+                                }
+                                else "unknown"
+                            )
                             if payload.turn.status != TurnStatus.completed:
-                                raise EngineConnectionError("Codex Web chat turn did not complete.")
+                                diagnostics["turn_error"] = _codex_stream_turn_error(
+                                    getattr(payload.turn, "error", None)
+                                )
+                                raise EngineConnectionError(
+                                    "Codex Web chat turn did not complete."
+                                )
                             break
                         if isinstance(
                             payload, (ItemStartedNotification, ItemCompletedNotification)
@@ -2431,10 +2604,17 @@ class CodexSDKEngine(InferenceEngine):
                     try:
                         await asyncio.wait_for(turn.interrupt(), timeout=2)
                     except (TimeoutError, OSError, RuntimeError, CodexError) as exc:
-                        PERF_LOGGER.warning(
-                            "Codex Web chat interrupt failed error_type=%s",
-                            type(exc).__name__,
+                        interrupt_failure = _codex_stream_exception_details(exc)
+                        diagnostics["interrupt_failure"] = interrupt_failure
+                        PERF_LOGGER.error(
+                            "web_chat event=codex_interrupt_failure stream=%s "
+                            "wall_ms=%d details=%s",
+                            diagnostics["stream_id"],
+                            time.time_ns() // 1_000_000,
+                            json.dumps(interrupt_failure, separators=(",", ":")),
                         )
+            advance("close")
+        advance("canonical_response")
         if not completed:
             raise EngineConnectionError("Codex Web chat ended without a completion event.")
         canonical = final_text if final_text is not None else unphased_text
@@ -2466,14 +2646,30 @@ class CodexSDKEngine(InferenceEngine):
             and self.web_chat_stream_mode() == "engine_stream"
         ):
             message_list = list(messages)
+            started_ns = time.perf_counter_ns()
+            diagnostics: dict[str, Any] = {
+                "stage": "prepare", "stream_id": os.urandom(8).hex(),
+            }
             try:
-                async with aclosing(self._stream_web_chat(message_list)) as chunks:
+                async with aclosing(self._stream_web_chat(
+                    message_list, diagnostics=diagnostics
+                )) as chunks:
                     async for chunk in chunks:
                         yield chunk
             except Exception as exc:
-                if any(message.images for message in message_list[-24:]):
-                    raise EngineConnectionError(f"Codex image turn failed: {type(exc).__name__}") from None
-                raise
+                # Native stderr, JSON-RPC data and provider error messages can
+                # contain prompts, credentials or images. Retain only typed
+                # allowlisted fields; ERROR survives the quiet launcher.
+                details = diagnostics | _codex_stream_exception_details(exc)
+                details["elapsed_ms"] = round(
+                    (time.perf_counter_ns() - started_ns) / 1_000_000, 3
+                )
+                PERF_LOGGER.error(
+                    "web_chat event=codex_stream_failure wall_ms=%d details=%s",
+                    time.time_ns() // 1_000_000,
+                    json.dumps(details, separators=(",", ":"), ensure_ascii=True),
+                )
+                raise EngineConnectionError("Codex Web chat failed.") from None
             return
         result = await asyncio.to_thread(
             self.generate,

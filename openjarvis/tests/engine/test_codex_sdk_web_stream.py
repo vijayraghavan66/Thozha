@@ -70,10 +70,10 @@ async def test_codex_web_stream_only_yields_final_answer_and_checks_canonical(
             )
 
     class FakeCodex:
-        def __init__(self, *, config):
-            self._client = SimpleNamespace()
-
         async def __aenter__(self):
+            assert self._client._sync._handle_server_request({
+                "method": "item/commandExecution/requestApproval",
+            }) == {"decision": "decline"}
             return self
 
         async def __aexit__(self, *args):
@@ -85,7 +85,10 @@ async def test_codex_web_stream_only_yields_final_answer_and_checks_canonical(
 
             return SimpleNamespace(turn=turn)
 
-    monkeypatch.setattr(sdk, "AsyncCodex", FakeCodex)
+    # Keep the real inert wrapper/transport shape so approval registration is
+    # exercised before our offline context entry, without spawning the CLI.
+    for name in ("__aenter__", "__aexit__", "thread_start"):
+        monkeypatch.setattr(sdk.AsyncCodex, name, getattr(FakeCodex, name))
     monkeypatch.setattr(
         "openjarvis.engine.codex_sdk._config_overrides", lambda *a, **k: ()
     )

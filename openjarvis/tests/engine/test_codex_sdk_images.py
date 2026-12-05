@@ -147,10 +147,10 @@ async def test_sync_and_stream_transports_receive_identical_real_image_inputs(
             )
 
     class FakeAsync:
-        def __init__(self, **_kwargs):
-            self._client = SimpleNamespace()
-
         async def __aenter__(self):
+            assert self._client._sync._handle_server_request({
+                "method": "item/fileChange/requestApproval",
+            }) == {"decision": "decline"}
             return self
 
         async def __aexit__(self, *_args):
@@ -166,7 +166,8 @@ async def test_sync_and_stream_transports_receive_identical_real_image_inputs(
             return SimpleNamespace(turn=turn)
 
     monkeypatch.setattr(sdk, "Codex", FakeSync)
-    monkeypatch.setattr(sdk, "AsyncCodex", FakeAsync)
+    for name in ("__aenter__", "__aexit__", "thread_start"):
+        monkeypatch.setattr(sdk.AsyncCodex, name, getattr(FakeAsync, name))
     monkeypatch.setattr(codex_sdk, "CODEX_HOME", tmp_path / "isolated-home")
     monkeypatch.setattr(codex_sdk, "_config_overrides", lambda *a, **k: ())
     monkeypatch.setattr(
