@@ -118,6 +118,48 @@ Model data travels over stdin as JSON-RPC, never as shell command text. Worker
 preparation, execution, cancellation, and cleanup use the same validated profile.
 Cancellation must confirm the unit stopped before deleting the task directory.
 
+## Durable worker identity and configuration changes
+
+Before the first remote operation, the Supervisor binds the selected task
+snapshot to a versioned SHA-256 fingerprint of its worker profile. The
+fingerprint covers the normalized SSH endpoint and users, guest workspace and
+worker paths, architecture and isolation marker settings, host-side workspace
+and credential paths, and the contents of the SSH identity and pinned-host file.
+Only the aggregate fingerprint is stored in the snapshot and binding event.
+Private key bytes, host-pin contents, and individual credential hashes are not
+written into those records or exposed through model tools.
+
+Coding and verification children inherit the parent's binding. Parent and child
+clients revalidate it before remote reads, writes, tests, staging, cancellation,
+and cleanup, and before accepting a transport result. Read-only verification
+setup retains the same guard. A changed endpoint, guest root, credential path,
+identity, or host-pin file cannot silently move an existing task to another
+worker. Configuration files can be relocated without changing their effective
+profile, but moving a referenced key or pin file changes the binding.
+
+Finish or cancel and confirm cleanup for active tasks before rotating their
+worker profile. If configuration changes while cleanup is pending, restore the
+original owner-controlled profile and credentials to retry against the same
+worker. A mismatch remains pending; successful cleanup of an empty directory
+on a replacement worker is not accepted as cleanup of the original task. There
+is no model-facing override that rebinds an existing task.
+
+The additive workspace schema migration preserves existing source snapshots,
+workspace identities, and task records. Migrated snapshots have binding version
+zero and no fingerprint: their original worker cannot be inferred safely from
+the current configuration. This includes interrupted staging, whose state may
+still be `SNAPSHOTTED`. Such tasks remain blocked or pending owner review; use
+independent records to inspect and clean the original worker, then create a new
+task. Do not edit the database to adopt the current profile or erase uncertainty.
+The migration does not add an automatic manual-review resolution route.
+
+A snapshot created by the new implementation can be cancelled locally before
+any remote operation when it has no fingerprint and no durable binding or
+staging event. Cleanup records `worker_never_started` with
+`remote_cleanup_performed=false`; it does not claim that SSH ran or stopped a
+guest. Missing bindings with prior remote evidence remain pending. This local
+case works even when no worker configuration is currently available.
+
 Version 1 and verification clients require runtime namespace evidence. Internal
 coding clients also pass `require_task_isolation=True`, including when using a
 legacy profile. The worker refuses startup/test execution unless its task parent
@@ -136,8 +178,14 @@ from openjarvis.tasks.remote_dev_worker import (
     RemoteMcpWorkerClient,
     RemoteWorkspace,
     source_manifest_sha256,
+    worker_profile_fingerprint,
 )
+from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
+registry = WorkspaceRegistry(supervisor)
+registry.bind_worker_profile(
+    verifier_task_id, owner_actor, worker_profile_fingerprint(config)
+)
 client = RemoteMcpWorkerClient(
     config,
     task_id=verifier_task_id,
@@ -145,6 +193,9 @@ client = RemoteMcpWorkerClient(
     source_digest=source_manifest_sha256(sealed_manifest),
     source_paths=sorted(sealed_manifest),
     require_task_isolation=True,
+    profile_guard=lambda fingerprint, cleanup: registry.validate_worker_profile(
+        verifier_task_id, owner_actor, fingerprint, for_cleanup=cleanup
+    ),
 )
 workspace = RemoteWorkspace(config.workspace_root, client)
 workspace.stage_snapshot(sealed_files, sealed_manifest)
@@ -156,6 +207,9 @@ Here `sealed_manifest` is the supervisor's complete `{relative_path: sha256}`
 mapping and `sealed_files` contains its verified bytes. The shared digest is
 SHA-256 of that map encoded as JSON with sorted keys and separators `(',', ':')`.
 Task IDs, source paths and digests come from persisted supervisor state.
+The `supervisor` store and `owner_actor` likewise come from the validated task
+context. A verifier snapshot already inherits its parent's fingerprint, so this
+binding call validates that identity instead of selecting a different worker.
 
 Snapshot staging is a separate trusted setup path. It validates the full path
 set and every byte hash before sending any write, and only stages those sealed
@@ -220,3 +274,10 @@ or model authentication was available for live acceptance. The implementation
 therefore remains fail-closed there. Focused regression tests exercise the
 transport construction, profile validation and receipt boundaries with fixtures;
 they must not be described as a live isolated worker run.
+
+The worker-binding migration has two real-store regression cases: an old staged
+snapshot and an old snapshot interrupted before its stage marker. Both preserve
+their original source/task data and refuse to adopt the current worker. Separate
+cancel/restart cases cover newly created, provably uncontacted snapshots, while
+binding/staging-evidence cases retain ambiguous cleanup. Transport doubles test
+profile rotation and restoration; these checks do not authenticate to a worker.

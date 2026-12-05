@@ -753,8 +753,9 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
     import openjarvis.engine.codex_sdk as codex_sdk
     import openjarvis.tasks.dev_capability as dev_capability
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+    from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _runner = web_client
     owner_actor = f"device:{DEVICE_A}"
@@ -769,16 +770,19 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
     (project / "README.md").write_text("disposable task input\n", encoding="utf-8")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
     stopped = []
 
-    class FakeWorkerConfig:
-        pass
-
     class FakeWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             stopped.append(self.task_id)
 
     monkeypatch.setattr(
@@ -791,8 +795,7 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
         "capability_db_path",
         lambda: str(tmp_path / "missing-capabilities.db"),
     )
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(tmp_path / "worker.json"))
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeWorkerConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FakeWorker)
 
     response = client.post(f"/v1/web/tasks/{run['task_id']}/cancel")

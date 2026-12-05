@@ -53,6 +53,17 @@ then the shared parent capability budget. The verifier reserves one test run;
 the coder has a bounded portion of the remaining allowance. Exhaustion or a
 failed authorization does not create extra attempts.
 
+Before any remote operation, the parent snapshot is durably bound to its worker
+profile, including the SSH identity and pinned host keys. Both children inherit
+that fingerprint. Changing the configured endpoint, guest root, credentials, or
+host pins does not move an existing task or its cleanup to the replacement
+worker. Restore the original profile to retry pending cleanup. Snapshots
+migrated from an older version without a recorded worker identity remain
+blocked or pending review; the current profile is never assumed to be their
+original worker. A new snapshot cancelled before any binding or staging can be
+closed locally with an explicit `worker_never_started` record. See
+[DEVELOPMENT_WORKER.md](DEVELOPMENT_WORKER.md) for migration and rotation details.
+
 The coder can change only selected source files. All selected files under
 `tests/` remain immutable, and this flow cannot add a file outside the original
 selection. `finalize_candidate` reads the complete candidate and checks every

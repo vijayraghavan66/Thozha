@@ -1509,8 +1509,9 @@ def test_android_cancel_stops_snapshotted_workspace_even_before_stage_marker(
     link_client, tmp_path, monkeypatch
 ):
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+    from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _agent = link_client
     owner_actor = "device:" + "7" * 32
@@ -1521,23 +1522,25 @@ def test_android_cancel_stops_snapshotted_workspace_even_before_stage_marker(
     (project / "README.md").write_text("safe project input\n")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
     assert registry.has_task_workspace(run["task_id"], owner_actor)
     assert not registry.is_staged(run["task_id"], owner_actor)
 
     calls = []
 
-    class FakeConfig:
-        pass
-
     class FakeWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
+            self.guard = profile_guard
             calls.append(("constructed", task_id))
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             calls.append(("cancelled", run["task_id"]))
 
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", "/private/test-worker.json")
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FakeWorker)
 
     response = client.post(
@@ -1562,8 +1565,9 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
 ):
     from types import SimpleNamespace
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig, RemoteWorkerError
+    from openjarvis.tasks.remote_dev_worker import RemoteWorkerError, worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _agent = link_client
     owner_actor = "device:" + "6" * 32
@@ -1574,19 +1578,21 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
     (project / "README.md").write_text("safe project input\n")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
-
-    class FakeConfig:
-        pass
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
 
     class FailingWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             raise RemoteWorkerError("test transport unavailable")
 
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", "/private/test-worker.json")
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FailingWorker)
     response = client.post(
         f"/v1/jarvis/link/tasks/{idempotency_key}/cancel",
@@ -1601,10 +1607,12 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
     recovered = []
 
     class RecoveringWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             recovered.append(self.task_id)
 
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", RecoveringWorker)

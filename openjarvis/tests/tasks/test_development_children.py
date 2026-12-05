@@ -11,10 +11,12 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from tests.worker_profile_fixture import make_worker_profile
 
 from openjarvis.tasks.dev_capability import CapabilityError, CapabilityStore
 from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
 from openjarvis.tasks.development_children import DevelopmentChildren
+from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
 from openjarvis.tasks.supervisor import SupervisorStore
 from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
@@ -110,6 +112,11 @@ def world(tmp_path, monkeypatch):
     selected = registry.register_for_task(
         parent, OWNER, str(root), ["calc.py", "tests/test_calc.py"]
     )
+    worker_path, worker_config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        parent, OWNER, worker_profile_fingerprint(worker_config)
+    )
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(worker_path))
     registry.mark_staged(parent, selected["workspace_id"])
     claim(store, parent)
     adapter = DevelopmentCapabilityMCPAdapter(
@@ -136,6 +143,7 @@ def world(tmp_path, monkeypatch):
         "capability": authorization.capability_id,
         "broker": broker,
         "adapter": adapter,
+        "worker_config": worker_config,
     }
     capabilities.close()
     store.close()
@@ -149,6 +157,47 @@ def pair(world):
         json.loads(item["scope"])[0]: item["task_id"] for item in result["children"]
     }
     return roles["coding_child"], roles["code_verification_child"]
+
+
+def test_children_inherit_parent_worker_identity_and_refuse_unbound_parent(world):
+    registry = WorkspaceRegistry(world["store"])
+    expected = registry.bound_worker_profile(world["parent"], OWNER)
+    coder, verifier = pair(world)
+    assert registry.bound_worker_profile(coder, OWNER) == expected
+    assert registry.bound_worker_profile(verifier, OWNER) == expected
+    with world["store"]._tx() as db:
+        db.execute(
+            "UPDATE workspace_task_snapshots SET worker_binding_version=0,"
+            "worker_profile_sha256=NULL WHERE task_id=?", (world["parent"],),
+        )
+    with pytest.raises(CapabilityError, match="WORKER_PROFILE_UNBOUND"):
+        pair(world)
+
+
+@pytest.mark.parametrize("verifier", [False, True])
+def test_child_workspace_refuses_changed_worker_before_transport(
+    world, monkeypatch, verifier
+):
+    from dataclasses import replace
+
+    from openjarvis.tasks import remote_dev_worker
+
+    if verifier:
+        _, child, _, _ = code(world)
+    else:
+        child, _ = pair(world)
+    claim(world["store"], child)
+    changed = replace(world["worker_config"], host="replacement.example.invalid")
+    monkeypatch.setenv("JARVIS_DEV_EXECUTION_MODE", "vm")
+    monkeypatch.setattr(
+        remote_dev_worker.RemoteWorkerConfig, "load", lambda _path: changed
+    )
+    monkeypatch.setattr(
+        remote_dev_worker, "RemoteMcpWorkerClient",
+        lambda *args, **kwargs: pytest.fail("changed worker must not receive source"),
+    )
+    with pytest.raises(CapabilityError, match="WORKER_PROFILE_MISMATCH"):
+        world["broker"].workspace(child)
 
 
 def code(world):
@@ -411,8 +460,6 @@ def test_mcp_cannot_accept_parent_capability_or_import_tools(world, monkeypatch)
 def test_cancellation_reports_started_child_work_and_cleans_every_guest(
     world, monkeypatch
 ):
-    from types import SimpleNamespace
-
     from openjarvis.engine import codex_sdk
     from openjarvis.server.supervisor_routes import _post_cancel_link_task_cleanup
     from openjarvis.tasks import remote_dev_worker
@@ -431,22 +478,25 @@ def test_cancellation_reports_started_child_work_and_cleans_every_guest(
     assert event["payload"]["action_may_have_started"] is True
     pending = WorkspaceRegistry(world["store"]).pending_cleanup_workspaces()
     assert {item["task_id"] for item in pending} == {world["parent"], coder, verifier}
+    assert set(world["store"].pending_model_process_cleanup_tasks()) == {
+        world["parent"], coder, verifier
+    }
     stopped = []
 
     class Client:
-        def __init__(self, config, *, task_id):
+        def __init__(self, config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
+            self.config = config
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(self.config), True)
             stopped.append(self.task_id)
 
     monkeypatch.setattr(
         codex_sdk,
         "cancel_active_codex_task",
         lambda task_id: {"active": False, "confirmed": True},
-    )
-    monkeypatch.setattr(
-        remote_dev_worker.RemoteWorkerConfig, "load", lambda path: SimpleNamespace()
     )
     monkeypatch.setattr(remote_dev_worker, "RemoteMcpWorkerClient", Client)
     outcome = _post_cancel_link_task_cleanup(

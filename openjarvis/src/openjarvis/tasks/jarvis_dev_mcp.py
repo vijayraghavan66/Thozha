@@ -163,16 +163,25 @@ def _workspace() -> Any:
         RemoteMcpWorkerClient,
         RemoteWorkerConfig,
         RemoteWorkspace,
+        worker_profile_fingerprint,
     )
+    from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
     config = RemoteWorkerConfig.load(config_path)
-    task_id = os.environ.get("JARVIS_SUPERVISOR_TASK_ID", "")
+    task_id, _, _ = _bound_task()
+    task = _store().get_task(task_id)
+    owner = json.loads(task["recovery_json"])["owner_actor"]
+    registry = WorkspaceRegistry(_store())
+    registry.bind_worker_profile(task_id, owner, worker_profile_fingerprint(config))
     return RemoteWorkspace(
         config.workspace_root,
         RemoteMcpWorkerClient(
             config,
             task_id=task_id,
             trace_id=os.environ.get("JARVIS_PERF_TRACE_ID"),
+            profile_guard=lambda fingerprint, cleanup: registry.validate_worker_profile(
+                task_id, owner, fingerprint, for_cleanup=cleanup
+            ),
         ),
     )
 

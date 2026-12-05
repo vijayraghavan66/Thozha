@@ -434,6 +434,61 @@ class RemoteWorkerConfig:
         )
 
 
+def worker_profile_fingerprint(config: RemoteWorkerConfig) -> str:
+    """Hash the complete owner-controlled transport identity without exposing it.
+
+    Credential and host-pin bytes are read through the bounded private-file
+    boundary each time. Neither their bytes nor their individual digests are
+    returned, logged, or persisted; only this versioned aggregate is public.
+    """
+    if not isinstance(config, RemoteWorkerConfig):
+        raise RemoteWorkerError("worker profile binding requires a validated profile")
+    for path in (config.identity_file, config.known_hosts_file, config.workspace_root):
+        if not path.is_absolute() or not _no_symlink_components(path):
+            raise RemoteWorkerError("worker profile binding path is invalid")
+    try:
+        identity = _read_profile_file(
+            config.identity_file, max_bytes=MAX_SSH_IDENTITY_BYTES
+        )
+        pins = _read_profile_file(
+            config.known_hosts_file,
+            max_bytes=MAX_KNOWN_HOSTS_BYTES,
+            public_pins=True,
+        )
+    except OSError as exc:
+        raise RemoteWorkerError(
+            "worker profile identity could not be verified"
+        ) from exc
+    if not identity or not pins:
+        raise RemoteWorkerError("worker profile identity is empty")
+    try:
+        host = ipaddress.ip_address(config.host).compressed
+    except ValueError:
+        host = config.host.lower()
+    payload = {
+        "format": "thozha-worker-profile-v1",
+        "profile_version": config.profile_version,
+        "host": host,
+        "port": config.port,
+        "ssh_user": config.ssh_user,
+        "worker_path": config.worker_path,
+        "guest_workspace_root": config.guest_workspace_root,
+        "architecture": config.architecture,
+        "worker_user": config.worker_user,
+        "expected_marker_sha256": config.expected_marker_sha256,
+        "host_only_sentinel_path": config.host_only_sentinel_path,
+        "identity_sha256": hashlib.sha256(identity).hexdigest(),
+        "known_hosts_sha256": hashlib.sha256(pins).hexdigest(),
+        **{
+            name: os.path.normcase(os.path.normpath(str(getattr(config, name))))
+            for name in ("identity_file", "known_hosts_file", "workspace_root")
+        },
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 class RemoteMcpWorkerClient:
     """One-shot MCP JSON-RPC over pinned SSH, with tool arguments on stdin."""
 
@@ -449,6 +504,7 @@ class RemoteMcpWorkerClient:
         source_digest: str | None = None,
         source_paths: list[str] | tuple[str, ...] | None = None,
         require_task_isolation: bool = False,
+        profile_guard: Callable[[str, bool], None] | None = None,
     ):
         if not re.fullmatch(r"[0-9a-f]{32}", task_id):
             raise RemoteWorkerError("VM worker requires a supervisor-bound task ID")
@@ -456,6 +512,9 @@ class RemoteMcpWorkerClient:
         self.runner = runner
         self.process_factory = process_factory
         self.task_id = task_id
+        if profile_guard is not None and not callable(profile_guard):
+            raise RemoteWorkerError("worker profile guard is invalid")
+        self.profile_guard = profile_guard
         if not isinstance(read_only, bool) or not isinstance(
             require_task_isolation, bool
         ):
@@ -500,6 +559,10 @@ class RemoteMcpWorkerClient:
             if isinstance(trace_id, str) and re.fullmatch(r"[0-9a-f]{12}", trace_id)
             else hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:12]
         )
+
+    def _check_profile(self, *, cleanup: bool = False) -> None:
+        if self.profile_guard is not None:
+            self.profile_guard(worker_profile_fingerprint(self.config), cleanup)
 
     def call_tool(
         self,
@@ -593,6 +656,7 @@ class RemoteMcpWorkerClient:
         if len(payload.encode("utf-8")) > MAX_MESSAGE_BYTES:
             raise RemoteWorkerError("remote worker request exceeds the size limit")
 
+        self._check_profile()
         unit = "jarvis-dev-" + self.task_id
         workspace = f"{self.config.guest_workspace_root}/.tasks/{self.task_id}"
         self.guest_workspace = workspace
@@ -812,6 +876,7 @@ class RemoteMcpWorkerClient:
         structured = result.get("structuredContent")
         if not isinstance(structured, dict):
             raise RemoteWorkerError("isolated worker response was malformed")
+        self._check_profile()
         PERF_LOGGER.info(
             "perf trace=%s event=vm_rpc_completed wall_ms=%d mono_ns=%d "
             "elapsed_ms=%.3f task_id=%s operation=%s",
@@ -826,6 +891,7 @@ class RemoteMcpWorkerClient:
 
     def _ensure_guest_task_workspace(self, workspace: str) -> None:
         """Create only this task's private project directory in the pinned guest."""
+        self._check_profile()
         if workspace != f"{self.config.guest_workspace_root}/.tasks/{self.task_id}":
             raise RemoteWorkerError("guest workspace identity is invalid")
         remote_command = (
@@ -917,6 +983,7 @@ class RemoteMcpWorkerClient:
 
     def cleanup_task_workspace(self) -> None:
         """Remove only this task's directory beneath the pinned guest root."""
+        self._check_profile(cleanup=True)
         workspace = f"{self.config.guest_workspace_root}/.tasks/{self.task_id}"
         remote_command = shlex.join(["sudo", "-n", "rm", "-rf", "--", workspace])
         argv = [
@@ -958,17 +1025,21 @@ class RemoteMcpWorkerClient:
             ) from exc
         if result.returncode != 0:
             raise RemoteWorkerError("task-scoped guest workspace cleanup failed")
+        self._check_profile(cleanup=True)
 
     def cancel_task(self) -> None:
         """Stop the task's active guest unit, then remove only its scoped directory."""
+        self._check_profile(cleanup=True)
         self._stop_guest_unit("jarvis-dev-" + self.task_id)
         self.cleanup_task_workspace()
+        self._check_profile(cleanup=True)
 
     def _stop_guest_unit(self, unit: str) -> None:
         if not re.fullmatch(r"jarvis-dev-[0-9a-f]{16}|jarvis-dev-[0-9a-f]{32}", unit):
             raise RemoteWorkerError("task-scoped guest unit identity is invalid")
 
         def systemctl(*arguments: str) -> subprocess.CompletedProcess[bytes]:
+            self._check_profile(cleanup=True)
             argv = [
                 _ssh_executable(),
                 "-T",
@@ -994,7 +1065,7 @@ class RemoteMcpWorkerClient:
                 shlex.join(["sudo", "-n", "systemctl", *arguments, unit]),
             ]
             try:
-                return subprocess.run(
+                result = subprocess.run(
                     argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
@@ -1002,6 +1073,8 @@ class RemoteMcpWorkerClient:
                     timeout=8,
                     check=False,
                 )
+                self._check_profile(cleanup=True)
+                return result
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise RemoteWorkerError(
                     "task-scoped guest unit state could not be confirmed"
@@ -1142,6 +1215,7 @@ class RemoteWorkspace:
                 task_id=self.client.task_id,
                 trace_id=self.client.trace_id,
                 require_task_isolation=self.client.require_task_isolation,
+                profile_guard=self.client.profile_guard,
             )
             result = RemoteWorkspace(self.root, setup).stage_snapshot(
                 files, expected_manifest

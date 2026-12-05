@@ -2745,6 +2745,7 @@ def _post_cancel_link_task_cleanup(
 
     cleanup_confirmed = True
     guest_workspace_present = False
+    guest_cleanup_performed = False
     guest_cleanup_pending: list[str] = []
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
@@ -2760,15 +2761,32 @@ def _post_cancel_link_task_cleanup(
             guest_workspace_present = guest_workspace_present or present
             if not present:
                 continue
+            if registry.complete_unstarted_worker_cleanup(cleanup_task_id, owner_actor):
+                continue
             from openjarvis.tasks.remote_dev_worker import (
                 RemoteMcpWorkerClient,
                 RemoteWorkerConfig,
+                worker_profile_fingerprint,
             )
 
             config_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG", "")
             config = RemoteWorkerConfig.load(config_path)
-            RemoteMcpWorkerClient(config, task_id=cleanup_task_id).cancel_task()
+            registry.validate_worker_profile(
+                cleanup_task_id, owner_actor, worker_profile_fingerprint(config),
+                for_cleanup=True,
+            )
+            RemoteMcpWorkerClient(
+                config, task_id=cleanup_task_id,
+                profile_guard=lambda fingerprint, cleanup: registry.validate_worker_profile(
+                    cleanup_task_id, owner_actor, fingerprint, for_cleanup=cleanup
+                ),
+            ).cancel_task()
+            registry.validate_worker_profile(
+                cleanup_task_id, owner_actor, worker_profile_fingerprint(config),
+                for_cleanup=True,
+            )
             registry.mark_cancelled(cleanup_task_id, cleanup_succeeded=True)
+            guest_cleanup_performed = True
         except Exception as exc:
             cleanup_confirmed = False
             guest_cleanup_pending.append(cleanup_task_id)
@@ -2805,6 +2823,8 @@ def _post_cancel_link_task_cleanup(
         result["summary"] = (
             "Task cancelled. A Mac action had already started; check its result before retrying."
         )
+    elif guest_workspace_present and not guest_cleanup_performed:
+        result["summary"] = "Task cancelled. No isolated worker operation had started."
     elif guest_workspace_present:
         result["summary"] = "Task cancelled. The VM worker stopped and its task workspace was cleaned up."
     else:

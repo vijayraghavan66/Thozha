@@ -2352,6 +2352,34 @@ class SupervisorStore:
         history.append({"role": "user", "content": current})
         return history
 
+    def _queue_cancel_cleanup(
+        self, db: sqlite3.Connection, task_id: str, *, now: str, reason: str
+    ) -> None:
+        """Record cleanup intent in the cancellation transaction, without I/O.
+
+        A confirmed cleanup must not become pending again on a repeated cancel
+        or restart. The cleanup worker alone records successful termination.
+        """
+        if db.execute(
+            "INSERT OR IGNORE INTO task_process_cleanup(task_id,state,updated_at) "
+            "VALUES(?,'PENDING',?)",
+            (task_id, now),
+        ).rowcount:
+            self._event(
+                db, task_id, "task.model_process_cleanup_pending", {"reason": reason}
+            )
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='workspace_task_snapshots'"
+        ).fetchone() and db.execute(
+            "UPDATE workspace_task_snapshots SET state='CLEANUP_PENDING',updated_at=? "
+            "WHERE task_id=? AND state IN ('SNAPSHOTTED','STAGED')",
+            (now, task_id),
+        ).rowcount:
+            self._event(
+                db, task_id, "workspace.guest_cleanup_pending", {"reason": reason}
+            )
+
     def cancel_link_task(self, task_id: str, *, actor: str) -> dict[str, Any]:
         """Cancel a Link task and revoke any not-yet-consumed approval atomically.
 
@@ -2402,6 +2430,10 @@ class SupervisorStore:
                     "AND (writes>0 OR test_runs>0) LIMIT 1", (task_id, task_id),
                 ).fetchone() is not None
             if terminal and not children:
+                if state == "CANCELLED":
+                    self._queue_cancel_cleanup(
+                        db, task_id, now=now, reason="task_cancelled"
+                    )
                 return {
                     "state": state, "cancelled": state == "CANCELLED",
                     "action_may_have_started": claimed if state == "CANCELLED" else False,
@@ -2449,6 +2481,10 @@ class SupervisorStore:
                 self._event(db, task_id, "task.state", {"from": state, "to": "CANCELLED", "step": "cancelled"})
                 for approval in pending:
                     self._event(db, task_id, "approval.expired", {"approval_id": approval["id"], "reason": "task_cancelled"})
+            if cancelled or state == "CANCELLED":
+                self._queue_cancel_cleanup(
+                    db, task_id, now=now, reason="task_cancelled"
+                )
 
             child_task_ids: list[str] = []
             for child in children:
@@ -2487,6 +2523,9 @@ class SupervisorStore:
                 self._event(db, child_id, "task.state", {
                     "from": child_state, "to": "CANCELLED", "step": "parent_cancelled",
                 })
+                self._queue_cancel_cleanup(
+                    db, child_id, now=now, reason="parent_cancelled"
+                )
                 child_task_ids.append(child_id)
             if child_task_ids:
                 self._event(db, task_id, "agent.child_tasks.cancelled", {
@@ -3300,6 +3339,28 @@ class SupervisorStore:
         """Pause in-flight work and preserve only durably established approval waits."""
         now = utc_now()
         with self._tx() as db:
+            # Older versions recorded cancellation before entering the cleanup
+            # helper. Recover a crash in that gap without replaying any work or
+            # treating missing process handles as confirmed termination.
+            workspace_schema = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='workspace_task_snapshots'"
+            ).fetchone()
+            missing_guest_cleanup = (
+                " OR EXISTS(SELECT 1 FROM workspace_task_snapshots s "
+                "WHERE s.task_id=t.id AND s.state IN ('SNAPSHOTTED','STAGED'))"
+                if workspace_schema else ""
+            )
+            cancelled = db.execute(
+                "SELECT t.id FROM tasks t JOIN link_task_runs r ON r.task_id=t.id "
+                "LEFT JOIN task_process_cleanup c ON c.task_id=t.id "
+                "WHERE t.state='CANCELLED' AND (c.task_id IS NULL"
+                + missing_guest_cleanup + ")"
+            ).fetchall()
+            for task in cancelled:
+                self._queue_cancel_cleanup(
+                    db, task["id"], now=now, reason="cancelled_before_cleanup_recorded"
+                )
             # Creation and publication span two stores. A crash before the
             # derived lease is published must not leave an immortal queue item.
             orphans = db.execute(

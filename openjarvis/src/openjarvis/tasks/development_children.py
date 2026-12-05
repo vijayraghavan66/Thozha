@@ -130,6 +130,7 @@ class DevelopmentChildren:
         workspace_id, original, manifest = self.registry.snapshot_for_task(
             parent_task_id, owner, require_staged=True
         )
+        worker_profile = self.registry.bound_worker_profile(parent_task_id, owner)
         if not any(
             name.startswith("tests/test") and name.endswith(".py") for name in original
         ):
@@ -241,8 +242,9 @@ class DevelopmentChildren:
                     db.execute(
                         "INSERT INTO "
                         "workspace_task_snapshots(task_id,workspace_id,manifest_j"
-                        "son,snapshot_json,state,created_at,updated_at) "
-                        "VALUES(?,?,?,?,'SNAPSHOTTED',?,?)",
+                        "son,snapshot_json,state,created_at,updated_at,"
+                        "worker_binding_version,worker_profile_sha256) "
+                        "VALUES(?,?,?,?,'SNAPSHOTTED',?,?,1,?)",
                         (
                             task_id,
                             workspace_id,
@@ -250,6 +252,7 @@ class DevelopmentChildren:
                             _encode(original),
                             now,
                             now,
+                            worker_profile,
                         ),
                     )
                 self.store._event(
@@ -360,6 +363,7 @@ class DevelopmentChildren:
             RemoteMcpWorkerClient,
             RemoteWorkerConfig,
             RemoteWorkspace,
+            worker_profile_fingerprint,
         )
 
         grant = self.validate_child(task_id)
@@ -370,6 +374,9 @@ class DevelopmentChildren:
                 "configure the isolated Linux worker before execution",
             )
         config = RemoteWorkerConfig.load(Path(config_path))
+        self.registry.bind_worker_profile(
+            task_id, grant["owner_actor"], worker_profile_fingerprint(config)
+        )
         files, digest = self._files(grant)
         verifier = grant["role"] == "code_verification_child"
         workspace = RemoteWorkspace(
@@ -381,6 +388,12 @@ class DevelopmentChildren:
                 read_only=verifier,
                 source_digest=digest if verifier else None,
                 source_paths=sorted(files) if verifier else None,
+                profile_guard=lambda fingerprint, cleanup: (
+                    self.registry.validate_worker_profile(
+                        task_id, grant["owner_actor"], fingerprint,
+                        for_cleanup=cleanup,
+                    )
+                ),
             ),
         )
         if not self.registry.is_staged(task_id, grant["owner_actor"]):

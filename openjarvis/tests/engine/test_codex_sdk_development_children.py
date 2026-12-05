@@ -17,7 +17,9 @@ from openjarvis.tasks import supervisor
 from openjarvis.tasks.dev_capability import CapabilityStore
 from openjarvis.tasks.dev_capability_adapter import DevelopmentCapabilityMCPAdapter
 from openjarvis.tasks.development_children import DevelopmentChildren
+from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
 from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+from tests.worker_profile_fixture import make_worker_profile
 
 OWNER = "device:" + "d" * 32
 
@@ -61,7 +63,8 @@ def development(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(project))
     # Stale process/config values must not override server-owned task binding.
     monkeypatch.setenv("JARVIS_SUPERVISOR_DB", str(tmp_path / "wrong.db"))
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(tmp_path / "worker.json"))
+    worker_path, worker_config = make_worker_profile(tmp_path / "worker-fixture")
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(worker_path))
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     (codex_home / "config.toml").write_text(
@@ -79,6 +82,9 @@ def development(tmp_path, monkeypatch):
     )["task_id"]
     registry = WorkspaceRegistry(store)
     selected = registry.register_for_task(parent, OWNER, str(project), list(files))
+    registry.bind_worker_profile(
+        parent, OWNER, worker_profile_fingerprint(worker_config)
+    )
     registry.mark_staged(parent, selected["workspace_id"])
     _claim(store, parent)
     adapter = DevelopmentCapabilityMCPAdapter(

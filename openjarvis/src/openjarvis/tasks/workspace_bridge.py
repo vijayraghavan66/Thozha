@@ -45,8 +45,26 @@ def _ensure_schema(store: SupervisorStore) -> None:
             task_id TEXT PRIMARY KEY REFERENCES tasks(id),
             workspace_id TEXT NOT NULL REFERENCES authorized_workspaces(workspace_id),
             manifest_json TEXT NOT NULL, snapshot_json TEXT NOT NULL,
-            state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"""
+            state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            worker_binding_version INTEGER NOT NULL DEFAULT 0,
+            worker_profile_sha256 TEXT)"""
         )
+        snapshot_columns = {
+            row["name"]
+            for row in db.execute("PRAGMA table_info(workspace_task_snapshots)")
+        }
+        if "worker_binding_version" not in snapshot_columns:
+            # Existing snapshots may already have contacted a worker even when
+            # staging was interrupted. Never attach them to the current profile.
+            db.execute(
+                "ALTER TABLE workspace_task_snapshots ADD COLUMN "
+                "worker_binding_version INTEGER NOT NULL DEFAULT 0"
+            )
+        if "worker_profile_sha256" not in snapshot_columns:
+            db.execute(
+                "ALTER TABLE workspace_task_snapshots ADD COLUMN "
+                "worker_profile_sha256 TEXT"
+            )
         db.execute(
             """CREATE TABLE IF NOT EXISTS workspace_patches(
             patch_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -191,8 +209,8 @@ class WorkspaceRegistry:
             db.execute(
                 "INSERT INTO workspace_task_snapshots("
                 "task_id,workspace_id,manifest_json,snapshot_json,state,"
-                "created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET "
+                "created_at,updated_at,worker_binding_version) "
+                "VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(task_id) DO UPDATE SET "
                 "workspace_id=excluded.workspace_id, "
                 "manifest_json=excluded.manifest_json, "
                 "snapshot_json=excluded.snapshot_json, state='SNAPSHOTTED', "
@@ -230,6 +248,164 @@ class WorkspaceRegistry:
             "total_bytes": sum(map(len, files.values())),
         }
 
+    @staticmethod
+    def _worker_binding_row(db, task_id: str, owner_actor: str):
+        row = db.execute(
+            "SELECT s.workspace_id,s.state,s.worker_binding_version,s.worker_profile_sha256,"
+            "w.owner_actor,w.scope,w.revoked_at,t.state AS task_state,"
+            "r.owner_actor AS run_owner FROM workspace_task_snapshots s "
+            "JOIN authorized_workspaces w USING(workspace_id) "
+            "JOIN tasks t ON t.id=s.task_id "
+            "JOIN link_task_runs r ON r.task_id=s.task_id WHERE s.task_id=?",
+            (task_id,),
+        ).fetchone()
+        if (
+            row is None
+            or row["owner_actor"] != owner_actor
+            or row["run_owner"] != owner_actor
+            or row["scope"] != "development"
+        ):
+            raise CapabilityError(
+                "WORKSPACE_NOT_AUTHORIZED", "worker binding has no matching owner task"
+            )
+        return row
+
+    def bound_worker_profile(self, task_id: str, owner_actor: str) -> str:
+        """Return only the aggregate identity already durably bound to this task."""
+        with self.supervisor._lock:
+            row = self._worker_binding_row(self.supervisor._db, task_id, owner_actor)
+            digest = row["worker_profile_sha256"]
+            if row["worker_binding_version"] != 1 or not re.fullmatch(
+                r"[0-9a-f]{64}", digest or ""
+            ):
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "worker identity is unknown; existing guest cleanup needs review",
+                )
+            return str(digest)
+
+    def bind_worker_profile(
+        self, task_id: str, owner_actor: str, fingerprint: str
+    ) -> None:
+        """Bind a new snapshot before any transport, or validate its existing pin."""
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", fingerprint
+        ):
+            raise CapabilityError(
+                "WORKER_PROFILE_INVALID", "worker fingerprint is invalid"
+            )
+        with self.supervisor._tx() as db:
+            row = self._worker_binding_row(db, task_id, owner_actor)
+            if (
+                row["revoked_at"] is not None
+                or row["task_state"] not in {
+                    "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"
+                }
+                or row["state"] not in {"SNAPSHOTTED", "STAGED"}
+            ):
+                raise CapabilityError("TASK_INACTIVE", "task cannot enter its worker")
+            previous = row["worker_profile_sha256"]
+            if row["worker_binding_version"] != 1 or (
+                previous is None and row["state"] != "SNAPSHOTTED"
+            ):
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "legacy or staged workspace has no trustworthy worker binding",
+                )
+            if previous is not None:
+                if previous != fingerprint:
+                    raise CapabilityError(
+                        "WORKER_PROFILE_MISMATCH",
+                        "configured worker differs from this task's bound identity",
+                    )
+                return
+            now = __import__(
+                "openjarvis.tasks.supervisor", fromlist=["utc_now"]
+            ).utc_now()
+            db.execute(
+                "UPDATE workspace_task_snapshots SET "
+                "worker_profile_sha256=?,updated_at=? "
+                "WHERE task_id=? AND worker_profile_sha256 IS NULL",
+                (fingerprint, now, task_id),
+            )
+            self.supervisor._event(
+                db, task_id, "workspace.worker_profile_bound",
+                {"binding_version": 1, "worker_profile_sha256": fingerprint},
+            )
+
+    def validate_worker_profile(
+        self, task_id: str, owner_actor: str, fingerprint: str, *,
+        for_cleanup: bool = False,
+    ) -> None:
+        """Never establish or change a binding while running or cleaning a guest."""
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", fingerprint
+        ):
+            raise CapabilityError(
+                "WORKER_PROFILE_INVALID", "worker fingerprint is invalid"
+            )
+        with self.supervisor._lock:
+            row = self._worker_binding_row(self.supervisor._db, task_id, owner_actor)
+            if row["worker_binding_version"] != 1 or not row["worker_profile_sha256"]:
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "worker identity is unknown; existing guest cleanup needs review",
+                )
+            if row["worker_profile_sha256"] != fingerprint:
+                raise CapabilityError(
+                    "WORKER_PROFILE_MISMATCH",
+                    "configured worker differs from this task's bound identity",
+                )
+            if not for_cleanup and (
+                row["revoked_at"] is not None
+                or row["task_state"] not in {
+                    "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"
+                }
+                or row["state"] not in {"SNAPSHOTTED", "STAGED"}
+            ):
+                raise CapabilityError("TASK_INACTIVE", "task cannot enter its worker")
+
+    def complete_unstarted_worker_cleanup(
+        self, task_id: str, owner_actor: str
+    ) -> bool:
+        """Close a new snapshot with durable proof that no worker was contacted.
+
+        Legacy rows, missing/deleted bindings, and any staging evidence are
+        ambiguous. Those still require their original worker or owner review.
+        """
+        with self.supervisor._tx() as db:
+            row = self._worker_binding_row(db, task_id, owner_actor)
+            if (
+                row["worker_binding_version"] != 1
+                or row["worker_profile_sha256"] is not None
+                or row["state"] not in {"SNAPSHOTTED", "CLEANUP_PENDING"}
+                or row["task_state"] not in {
+                    "CANCELLED", "FAILED", "COMPLETED", "REJECTED", "PAUSED"
+                }
+                or db.execute(
+                    "SELECT 1 FROM task_events WHERE task_id=? AND event_type IN "
+                    "('workspace.worker_profile_bound','workspace.snapshot_staged') "
+                    "LIMIT 1", (task_id,),
+                ).fetchone()
+            ):
+                return False
+            now = __import__(
+                "openjarvis.tasks.supervisor", fromlist=["utc_now"]
+            ).utc_now()
+            db.execute(
+                "UPDATE workspace_task_snapshots SET state='CANCELLED',updated_at=? "
+                "WHERE task_id=?", (now, task_id),
+            )
+            self.supervisor._event(
+                db, task_id, "workspace.guest_cleanup_completed",
+                {
+                    "workspace_id": row["workspace_id"],
+                    "reason": "worker_never_started",
+                    "remote_cleanup_performed": False,
+                },
+            )
+            return True
+
     def snapshot_for_task(
         self, task_id: str, owner_actor: str, *, require_staged: bool = False
     ) -> tuple[str, dict[str, bytes], dict[str, str]]:
@@ -251,11 +427,6 @@ class WorkspaceRegistry:
                 "WORKSPACE_NOT_AUTHORIZED",
                 "task has no active owner-authorized workspace",
             )
-        if require_staged and row["state"] != "STAGED":
-            raise CapabilityError(
-                "WORKSPACE_NOT_STAGED",
-                "workspace snapshot has not been staged into the guest",
-            )
         if row["task_state"] not in {
             "CREATED",
             "PLANNING",
@@ -265,6 +436,11 @@ class WorkspaceRegistry:
         }:
             raise CapabilityError(
                 "TASK_INACTIVE", "workspace is not staged for an active supervisor task"
+            )
+        if require_staged and row["state"] != "STAGED":
+            raise CapabilityError(
+                "WORKSPACE_NOT_STAGED",
+                "workspace snapshot has not been staged into the guest",
             )
         encoded = json.loads(row["snapshot_json"])
         files = {

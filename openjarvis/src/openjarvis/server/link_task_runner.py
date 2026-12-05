@@ -198,12 +198,8 @@ class LinkTaskExecutionRunner:
             )
             pending_model = []
         try:
-            pending_guest = (
-                await asyncio.to_thread(
-                    registry.pending_cleanup_workspaces, limit=4
-                )
-                if config is not None
-                else []
+            pending_guest = await asyncio.to_thread(
+                registry.pending_cleanup_workspaces, limit=4
             )
         except Exception as exc:
             logger.warning(
@@ -217,17 +213,40 @@ class LinkTaskExecutionRunner:
                 return
             await self._stop_model_process(task_id)
 
-        if config is None or not pending_guest:
+        if not pending_guest:
             return
-        from openjarvis.tasks.remote_dev_worker import RemoteMcpWorkerClient
+        from openjarvis.tasks.remote_dev_worker import (
+            RemoteMcpWorkerClient,
+            worker_profile_fingerprint,
+        )
 
         for binding in pending_guest:
             if self._stopping:
                 return
             task_id = binding["task_id"]
             try:
-                client = RemoteMcpWorkerClient(config, task_id=task_id)
+                owner_actor = binding["owner_actor"]
+                if registry.complete_unstarted_worker_cleanup(task_id, owner_actor):
+                    continue
+                if config is None:
+                    continue
+                registry.validate_worker_profile(
+                    task_id, owner_actor, worker_profile_fingerprint(config),
+                    for_cleanup=True,
+                )
+                client = RemoteMcpWorkerClient(
+                    config, task_id=task_id,
+                    profile_guard=lambda fingerprint, cleanup: (
+                        registry.validate_worker_profile(
+                            task_id, owner_actor, fingerprint, for_cleanup=cleanup
+                        )
+                    ),
+                )
                 await asyncio.to_thread(client.cancel_task)
+                registry.validate_worker_profile(
+                    task_id, owner_actor, worker_profile_fingerprint(config),
+                    for_cleanup=True,
+                )
                 await asyncio.to_thread(
                     registry.mark_cancelled, task_id, cleanup_succeeded=True
                 )
