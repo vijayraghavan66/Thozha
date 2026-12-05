@@ -35,10 +35,10 @@ if missing:
         "native artifacts. JVM contract checks do not validate an APK."
     )
 
-# Only this inventory gates the genuine Android Gradle tasks. A successful
-# inventory step is not a packaging success; its output remains false until the
-# actual files exist. No credentials, substitute JNI library, or generated stub
-# is provisioned by this script.
+# This presence inventory is separate from the JNI provenance verification and
+# genuine Gradle tasks. A successful inventory step is not a packaging success;
+# its output remains false until the actual files exist. No credentials,
+# substitute JNI library, or generated stub is provisioned by this script.
 if output := os.environ.get("GITHUB_OUTPUT"):
     with open(output, "a", encoding="utf-8") as stream:
         stream.write(f"packaging_ready={str(not missing).lower()}\n")

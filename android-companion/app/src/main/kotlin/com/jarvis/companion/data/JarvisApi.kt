@@ -566,6 +566,28 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         return parseApproval(json.optJSONObject("approval") ?: json)
     }
 
+    /** Push supplies only an opaque ID. Fetch against the exact profile captured at receipt. */
+    internal fun getNotificationApproval(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Approval =
+        readNotificationApproval(approvalId, profile).first
+
+    internal fun getNotificationApprovalReview(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Pair<Approval, ApprovalReview> {
+        val (approval, record) = readNotificationApproval(approvalId, profile)
+        return approval to parseSupervisorApprovalReview(record.toKotlinMap(), approval)
+    }
+
+    private fun readNotificationApproval(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Pair<Approval, JSONObject> {
+        require(approvalId.matches(Regex("[0-9a-f]{32}")))
+        val json = request(
+            profile.baseUrl, "/v1/jarvis/approvals/" + pathSegment(approvalId), "GET", null, profile.bearerToken,
+            connectTimeoutMs = 5_000, readTimeoutMs = 8_000, allowLocalWifi = true, expectedRequestProfile = profile,
+        )
+        val record = json.optJSONObject("approval") ?: json
+        if (record.opt("status") !is String) throw ApiException("Approval response has no authoritative status.")
+        val approval = parseApproval(record)
+        if (approval.id != approvalId) throw ApiException("Approval response identity did not match the notification.")
+        return approval to record
+    }
+
     private fun parseApproval(item: JSONObject): Approval {
         val arguments = item.opt("canonical_arguments")
             ?: item.opt("arguments")
@@ -588,35 +610,51 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         )
     }
 
-    fun registerFcmToken(registrationToken: String) {
+    internal fun registerFcmToken(registrationToken: String, profile: SecureStore.RequestProfileSnapshot) {
         require(registrationToken.isNotBlank() && registrationToken.length <= 4096)
         val body = JSONObject().put("token", registrationToken)
         request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/devices/fcm-token",
             "POST",
             body,
-            secureStore.token(),
+            profile.bearerToken,
             allowLocalWifi = true,
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 8_000,
+            expectedRequestProfile = profile,
         )
     }
 
-    fun unregisterFcmToken() {
+    internal fun unregisterFcmToken(profile: SecureStore.RequestProfileSnapshot) {
         request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/devices/fcm-token",
             "DELETE",
             null,
-            secureStore.token(),
+            profile.bearerToken,
             allowLocalWifi = true,
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 8_000,
+            expectedRequestProfile = profile,
         )
     }
 
-    fun getTaskDetail(taskId: String): TaskDetail {
-        val base = requireBaseUrl()
-        val json = request(base, "/v1/jarvis/tasks/${pathSegment(taskId)}", "GET", null, secureStore.token(), allowLocalWifi = true)
+    fun getTaskDetail(taskId: String): TaskDetail = fetchTaskDetail(taskId)
+
+    internal fun getNotificationTaskDetail(taskId: String, profile: SecureStore.RequestProfileSnapshot): TaskDetail {
+        require(taskId.matches(Regex("[0-9a-f]{32}")))
+        return fetchTaskDetail(taskId, profile)
+    }
+
+    private fun fetchTaskDetail(taskId: String, profile: SecureStore.RequestProfileSnapshot? = null): TaskDetail {
+        val base = profile?.baseUrl ?: requireBaseUrl()
+        val json = request(base, "/v1/jarvis/tasks/${pathSegment(taskId)}", "GET", null, profile?.bearerToken ?: secureStore.token(),
+            allowLocalWifi = true, connectTimeoutMs = if (profile != null) 5_000 else 10_000,
+            readTimeoutMs = if (profile != null) 8_000 else 25_000, expectedRequestProfile = profile)
         val taskJson = json.optJSONObject("task") ?: json
         val id = taskJson.requiredString("id", "task_id")
+        if (profile != null && id != taskId) throw ApiException("Task response identity did not match the notification.")
         val task = JarvisTask(
             id = id,
             title = taskJson.optString("title").ifBlank {
@@ -926,10 +964,11 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         allowLocalWifi: Boolean = false,
         localGatewayPin: LocalGatewayPin? = null,
         traceId: String? = null,
+        expectedRequestProfile: SecureStore.RequestProfileSnapshot? = null,
     ): JSONObject {
         val requestStartedNs = System.nanoTime()
         val requestProfile = if (!token.isNullOrBlank()) {
-            secureStore.requestProfileSnapshot()
+            expectedRequestProfile ?: secureStore.requestProfileSnapshot()
                 ?: throw ApiException("The active Mac pairing is incomplete. Reconnect to the selected server.")
         } else null
         val alternateUsbBase = if (BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB) {

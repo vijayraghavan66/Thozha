@@ -22,6 +22,11 @@ import com.jarvis.companion.link.LinkService
 import com.jarvis.companion.link.LinkSettings
 import com.jarvis.companion.link.AssistantNamePolicy
 import com.jarvis.companion.link.OwnerNamePolicy
+import com.jarvis.companion.link.NotificationBindings
+import com.jarvis.companion.link.NotificationPolicy
+import com.jarvis.companion.link.NotificationScope
+import com.jarvis.companion.link.NotificationTarget
+import com.jarvis.companion.link.PushNotifications
 import com.jarvis.companion.fastpath.FastCommand
 import com.jarvis.companion.fastpath.FastCommandClassifier
 import com.jarvis.companion.fastpath.DevelopmentIntentClassifier
@@ -145,9 +150,16 @@ class JarvisStore(private val app: Context) {
                 supervisorApprovals = emptyMap()
                 supervisorResolvedApprovalIds = emptySet()
                 approvals = emptyList()
+                if (notificationTarget?.scope?.source == NotificationPolicy.SUPERVISOR) {
+                    notificationTaskSnapshot = null
+                    notificationTaskLoading = false
+                    notificationRouteError = if (notificationTarget?.let { NotificationBindings.isCurrent(app, it) } == true) ""
+                        else "The selected server changed. Select the notification's original profile to review it."
+                }
                 localWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
                 lastMacApiTransport = secureStore.lastMacConnection().second
                 macApiPaired = hasMacApiPairing()
+                PushNotifications.reconcile(app)
                 refreshLocal()
             }
         }
@@ -229,6 +241,103 @@ class JarvisStore(private val app: Context) {
         private set
     var notice by mutableStateOf("")
     var now by mutableStateOf(System.currentTimeMillis())
+    var notificationTarget by mutableStateOf<NotificationTarget?>(null)
+        private set
+    var notificationRouteVersion by mutableStateOf(0L)
+        private set
+    var notificationRouteError by mutableStateOf("")
+        private set
+    var notificationTaskSnapshot by mutableStateOf<JarvisTask?>(null)
+        private set
+    var notificationTaskLoading by mutableStateOf(false)
+        private set
+    private var linkApprovalScope: NotificationScope? = null
+    private var linkApprovalIds: Set<String> = emptySet()
+
+    /** A tap only selects a verified context. Existing detail buttons still own every decision. */
+    fun openNotification(target: NotificationTarget) = ui {
+        notificationTarget = target
+        notificationTaskSnapshot = null
+        notificationTaskLoading = false
+        notificationRouteVersion += 1L
+        overlay = null
+        if (!NotificationBindings.isCurrent(app, target)) {
+            notificationRouteError = "This notification belongs to another or no longer paired server. Select its original profile to review it."
+            return@ui
+        }
+        notificationRouteError = ""
+        lastMacApiProbeAttemptMs = 0L
+        lastSupervisorApprovalPollMs = 0L
+        notice = ""
+        refreshLocal()
+        if (target.scope.source == NotificationPolicy.SUPERVISOR && target.kind == NotificationPolicy.TASK) retryNotificationTarget()
+        if (target.scope.source == NotificationPolicy.LINK && LinkBackgroundSync.canRun(app)) syncNow()
+    }
+
+    fun rejectNotification(message: String) = ui {
+        notificationTarget = null
+        notificationTaskSnapshot = null
+        notificationRouteError = message
+        notificationRouteVersion += 1L
+        overlay = null
+    }
+
+    fun clearNotificationTarget() = ui {
+        notificationTarget = null
+        notificationTaskSnapshot = null
+        notificationTaskLoading = false
+        notificationRouteError = ""
+    }
+
+    /** One bounded exact-record read; a recent-list window must not make a durable task unreviewable. */
+    fun retryNotificationTarget() = ui {
+        val target = notificationTarget ?: return@ui
+        if (target.scope.source != NotificationPolicy.SUPERVISOR || target.kind != NotificationPolicy.TASK) {
+            retryTaskHistory()
+            return@ui
+        }
+        if (notificationTaskLoading || !NotificationBindings.isCurrent(app, target)) return@ui
+        val profile = secureStore.requestProfileSnapshot() ?: return@ui
+        if (NotificationBindings.supervisor(profile) != target.scope) return@ui
+        val version = notificationRouteVersion
+        notificationTaskLoading = true
+        background(lanes.notification) {
+            val result = runCatching { jarvisApi.getNotificationTaskDetail(target.id, profile).task }
+            ui {
+                if (destroyed || notificationTarget != target || notificationRouteVersion != version ||
+                    !secureStore.isVisibleProfileGeneration(profile.generation)
+                ) return@ui
+                notificationTaskLoading = false
+                result.onSuccess { task -> notificationTaskSnapshot = task; notificationRouteError = "" }
+                    .onFailure { failure ->
+                        notificationRouteError = if ((failure as? ApiException)?.statusCode == 404) "This task is no longer stored on its original server."
+                            else "The exact task could not be checked. Its last known record is shown when available; retry after reconnecting."
+                    }
+            }
+        }
+    }
+
+    fun notificationApprovalMatches(target: NotificationTarget, review: ApprovalReview): Boolean {
+        if (target.kind != NotificationPolicy.APPROVAL || target.id != review.approvalId ||
+            !NotificationBindings.isCurrent(app, target)
+        ) return false
+        return when (target.scope.source) {
+            NotificationPolicy.SUPERVISOR -> hasSupervisorApproval(review.approvalId) && isApprovalStateFresh()
+            NotificationPolicy.LINK -> linkApprovalScope == target.scope && review.approvalId in linkApprovalIds &&
+                !hasSupervisorApproval(review.approvalId)
+            else -> false
+        }
+    }
+
+    fun notificationTaskMatches(target: NotificationTarget, taskId: String, requestId: String): Boolean {
+        if (!NotificationBindings.isCurrent(app, target) || !NotificationPolicy.matchesTask(target, taskId, requestId)) return false
+        return when (target.scope.source) {
+            NotificationPolicy.SUPERVISOR -> notificationTaskSnapshot?.id == taskId || macSupervisorTasks.any { it.id == taskId }
+            NotificationPolicy.PHONE -> taskRegistry.any { it["request_id"] == requestId && it["execution_target"] == "PHONE" }
+            NotificationPolicy.LINK -> LinkService.runtime(app).notificationTaskRecord(taskId, requestId) != null
+            else -> false
+        }
+    }
     /** Set by the host activity; asks Android for one runtime permission, on the user's tap only. */
     var permissionRequester: ((String) -> Unit)? = null
 
@@ -238,6 +347,17 @@ class JarvisStore(private val app: Context) {
     fun updateTaskNotificationsEnabled(enabled: Boolean) = ui {
         LinkSettings(app).taskNotificationsEnabled = enabled
         taskNotificationsEnabled = enabled
+    }
+    var pushNotificationsEnabled by mutableStateOf(secureStore.pushNotificationsEnabled())
+        private set
+    fun updatePushNotificationsEnabled(enabled: Boolean) = ui {
+        val wasEnabled = secureStore.pushNotificationsEnabled()
+        secureStore.setPushNotificationsEnabled(enabled)
+        pushNotificationsEnabled = enabled
+        if (wasEnabled && !enabled) PushNotifications.revoke(app) else PushNotifications.reconcile(app)
+        if (enabled && android.os.Build.VERSION.SDK_INT >= 33 && !LinkAlerts.canPost(app)) {
+            permissionRequester?.invoke(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     var aiRequestMode by mutableStateOf(loadAiRequestMode())
     var localAiSnapshot by mutableStateOf(localAi.status())
@@ -251,6 +371,7 @@ class JarvisStore(private val app: Context) {
     fun updateAiRequestMode(mode: LocalAiRequestMode) = ui {
         app.getSharedPreferences("jarvis_ai_routing", Context.MODE_PRIVATE).edit().putString("mode", mode.name).apply()
         aiRequestMode = mode
+        PushNotifications.reconcile(app)
     }
 
     fun updateAssistantName(value: String): Boolean {
@@ -466,6 +587,7 @@ class JarvisStore(private val app: Context) {
                     .onSuccess { tasks ->
                         val fetchedAt = System.currentTimeMillis()
                         runCatching { companionHistory.saveTasks(profile, tasks, fetchedAt) }
+                            .onSuccess { LinkAlerts.notifySupervisorTaskUpdates(app, profile, tasks) }
                         macTasksSnapshot = tasks
                         reachableAt = fetchedAt
                         apiError = ""
@@ -531,7 +653,17 @@ class JarvisStore(private val app: Context) {
                 val approvalPollTime = System.currentTimeMillis()
                 if (approvalPollTime - lastSupervisorApprovalPollMs >= SUPERVISOR_APPROVAL_POLL_INTERVAL_MS) {
                     lastSupervisorApprovalPollMs = approvalPollTime
-                    runCatching { jarvisApi.getApprovalReviews() }
+                    runCatching {
+                        val listed = jarvisApi.getApprovalReviews()
+                        val requested = notificationTarget?.takeIf {
+                            it.kind == NotificationPolicy.APPROVAL && it.scope == NotificationBindings.supervisor(profile)
+                        }
+                        if (requested != null && listed.none { it.first.id == requested.id }) {
+                            // A notification may refer to a pending approval outside the list's 100-row window.
+                            val exact = runCatching { jarvisApi.getNotificationApprovalReview(requested.id, profile) }.getOrNull()
+                            if (exact != null && exact.first.status == "PENDING") listed + exact else listed
+                        } else listed
+                    }
                         .onSuccess { latest ->
                             approvalProfileGeneration = profile.generation
                             lastSuccessfulSupervisorApprovalPollMs = System.currentTimeMillis()
@@ -581,7 +713,9 @@ class JarvisStore(private val app: Context) {
         }
         conversation = runtime.conversation()
         ensureLocalTaskEventWatches(conversation)
-        val pending = runtime.pendingApprovals()
+        val pendingLinkSnapshot = runtime.notificationApprovals()
+        val pending = pendingLinkSnapshot?.second.orEmpty()
+        val pendingLinkScope = pendingLinkSnapshot?.first?.let { NotificationBindings.link(app, it) }
         val combinedApprovals = linkedMapOf<String, ApprovalReview>()
         pending.filter { review ->
             ApprovalDecisionPresentation.isActionable(
@@ -604,7 +738,7 @@ class JarvisStore(private val app: Context) {
         val updatesSnapshot = runtime.recentUpdates()
         val taskRegistrySnapshot = runtime.taskRegistry()
         val taskEventSnapshot = runtime.taskEventHistory()
-        LinkAlerts.notifyTaskUpdates(app, updatesSnapshot + taskEventSnapshot)
+        LinkAlerts.notifyPhoneTaskUpdates(app, taskEventSnapshot, taskRegistrySnapshot)
         val decisionIds = (approvalDecisions.keys + combinedApprovals.keys).distinct()
         val runtimeDecisionStates = decisionIds.mapNotNull { id ->
             runtime.approvalDecisionState(id)?.let { id to it }
@@ -639,6 +773,8 @@ class JarvisStore(private val app: Context) {
             if (profile == null) taskHistoryAvailability = HistoryAvailability.UNPAIRED
             localAiSnapshot = localAi.status()
             approvals = combinedApprovals.values.toList()
+            linkApprovalScope = pendingLinkScope
+            linkApprovalIds = pending.mapTo(mutableSetOf()) { it.approvalId }
             supervisorApprovals = directApprovalMap
             supervisorResolvedApprovalIds = resolvedApprovalIdsSnapshot
             reconcileRuntimeDecisionStates(pending, runtimeDecisionStates)
@@ -1353,7 +1489,7 @@ class JarvisStore(private val app: Context) {
     private fun refreshTaskRegistry(runtime: com.jarvis.link.LinkRuntime) {
         taskRegistry = runtime.taskRegistry()
         taskEventHistory = runtime.taskEventHistory()
-        LinkAlerts.notifyTaskUpdates(app, taskEventHistory)
+        LinkAlerts.notifyPhoneTaskUpdates(app, taskEventHistory, taskRegistry)
     }
 
     /**

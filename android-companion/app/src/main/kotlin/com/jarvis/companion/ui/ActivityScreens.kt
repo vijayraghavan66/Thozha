@@ -48,6 +48,8 @@ import com.jarvis.companion.presentation.ApprovalDecisionStatus
 import com.jarvis.link.ApprovalReview
 import com.jarvis.link.DevelopmentPlanReview
 import com.jarvis.companion.model.TaskArtifact
+import com.jarvis.companion.link.NotificationPolicy
+import com.jarvis.companion.presentation.mergeNotificationTaskSnapshot
 
 @Composable
 fun ScreenHeader(title: String, subtitle: String) {
@@ -67,7 +69,7 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
         pendingArtifact = null
         if (uri != null && artifact != null) store.saveTaskArtifact(artifact, uri)
     }
-    val sections = remember(store.entries, store.taskRegistry, store.macSupervisorTasks, store.now) {
+    val sections = remember(store.entries, store.taskRegistry, store.macSupervisorTasks, store.notificationTaskSnapshot, store.now) {
         val entriesById = store.entries.associateBy { it["message_id"] as? String ?: "" }
         val merged = mutableListOf<Map<String, Any?>>().apply { addAll(store.entries) }
         val representedSupervisorIds = buildSet {
@@ -100,13 +102,27 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
             merged.add(row)
         }
         merged.addAll(supervisorTaskSnapshotRecords(store.macSupervisorTasks, representedSupervisorIds))
-        TimelinePresentation.sections(orderActivityRecordsNewestFirst(merged)) { clockTime(it) }
+        TimelinePresentation.sections(orderActivityRecordsNewestFirst(mergeNotificationTaskSnapshot(merged, store.notificationTaskSnapshot))) { clockTime(it) }
     }
+    val focused = store.notificationTarget?.takeIf { it.kind == NotificationPolicy.TASK }
+    val visibleSections = if (focused == null) sections else sections.map { section ->
+        section.copy(rows = section.rows.filter { store.notificationTaskMatches(focused, it.taskId, it.requestId) })
+    }.filter { it.rows.isNotEmpty() }
+    BackHandler(enabled = focused != null) { store.clearNotificationTarget() }
     val connection = if (store.macApiPaired) store.taskHistoryAvailability else HistoryAvailability.UNPAIRED
     val syncMessage = connection.message(sections.isNotEmpty())
     Column(Modifier.fillMaxSize()) {
         if (showHeader) ScreenHeader("Activity", "Tasks as the Mac has reported them. Unconfirmed requests stay marked as such.")
-        if (sections.isEmpty() && connection == HistoryAvailability.READY) {
+        if (focused != null) {
+            Column(Modifier.padding(horizontal = JarvisSpace.Page, vertical = 8.dp)) {
+                BasicText("Task from notification", style = JarvisType.Section.copy(color = JarvisColor.Text))
+                TextAction("Check status", filled = false, enabled = !store.notificationTaskLoading, onClick = store::retryNotificationTarget)
+                TextAction("Show all tasks", filled = false, onClick = store::clearNotificationTarget)
+            }
+        }
+        if (focused != null && visibleSections.isEmpty()) {
+            EmptyNote(if (store.notificationTaskLoading) "Checking task" else "Task not available", "This view is reserved for the exact task on its original profile. It may be offline, no longer stored, or belong to a different selected server.")
+        } else if (visibleSections.isEmpty() && connection == HistoryAvailability.READY) {
             EmptyNote("No tasks yet", "Requests you send and the Mac's real results appear here, with the state the Mac reports.")
         } else {
             LazyColumn(
@@ -126,7 +142,7 @@ fun ActivityScreen(store: JarvisStore, showHeader: Boolean = true) {
                         }
                     }
                 }
-                sections.forEach { section ->
+                visibleSections.forEach { section ->
                     item(key = "header-${section.title}") {
                         Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) { SectionLabel(section.title) }
                     }
@@ -304,9 +320,24 @@ private fun TaskRow(row: TimelineRow, progress: List<TaskProgressEvent>, store: 
 @Composable
 fun ApprovalsScreen(store: JarvisStore, showHeader: Boolean = true) {
     var selectedId by remember { mutableStateOf<String?>(null) }
-    val selected = store.approvals.firstOrNull { it.approvalId == selectedId }
-    if (selectedId != null && selected == null) selectedId = null
-    BackHandler(enabled = selected != null) { selectedId = null }
+    val focused = store.notificationTarget?.takeIf { it.kind == NotificationPolicy.APPROVAL }
+    val selected = if (focused != null) store.approvals.firstOrNull { store.notificationApprovalMatches(focused, it) }
+        else store.approvals.firstOrNull { it.approvalId == selectedId }
+    if (focused == null && selectedId != null && selected == null) selectedId = null
+    val back = { store.clearNotificationTarget(); selectedId = null }
+    BackHandler(enabled = selected != null || focused != null, onBack = back)
+
+    if (focused != null && selected == null) {
+        Column(Modifier.fillMaxSize().padding(horizontal = JarvisSpace.Page)) {
+            TextAction("Back to approvals", filled = false, onClick = back)
+            EmptyNote(
+                "Approval not available",
+                "Checking the exact approval on its original profile. It may have expired, already been decided, or be unavailable while disconnected. No decision was sent.",
+            )
+            TextAction("Check status", filled = false, onClick = store::retryTaskHistory)
+        }
+        return
+    }
 
     val reduced = LocalReducedMotion.current
     AnimatedContent(
@@ -318,7 +349,7 @@ fun ApprovalsScreen(store: JarvisStore, showHeader: Boolean = true) {
         if (current == null) {
             ApprovalList(store, showHeader) { selectedId = it.approvalId }
         } else {
-            ApprovalDetail(store, current) { selectedId = null }
+            ApprovalDetail(store, current, onBack = back)
         }
     }
 }

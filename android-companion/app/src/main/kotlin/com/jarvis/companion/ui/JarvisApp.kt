@@ -101,10 +101,19 @@ fun JarvisApp(store: JarvisStore) {
         .filter(store::isApprovalActionable)
         .map { it.approvalId }
         .toList()
-    LaunchedEffect(promptableApprovalIds, dismissedApprovalId) {
-        promptApprovalId = promptableApprovalIds.firstOrNull { it != dismissedApprovalId }
+    LaunchedEffect(promptableApprovalIds, dismissedApprovalId, store.notificationTarget, store.notificationRouteError) {
+        promptApprovalId = if (store.notificationTarget != null || store.notificationRouteError.isNotBlank()) null
+            else promptableApprovalIds.firstOrNull { it != dismissedApprovalId }
     }
-    val approvalPrompt = promptApprovalId?.let { id -> store.approvals.firstOrNull { it.approvalId == id } }
+    LaunchedEffect(store.notificationRouteVersion) {
+        if (store.notificationTarget != null || store.notificationRouteError.isNotBlank()) {
+            destination = ThozhaDestination.TASKS
+            callActive = false
+            promptApprovalId = null
+        }
+    }
+    val approvalPrompt = if (store.notificationTarget != null || store.notificationRouteError.isNotBlank()) null
+        else promptApprovalId?.let { id -> store.approvals.firstOrNull { it.approvalId == id } }
     val imeVisible = WindowInsets.isImeVisible
     SideEffect {
         context.findActivity()?.window?.let { window ->
@@ -154,7 +163,10 @@ fun JarvisApp(store: JarvisStore) {
     }
 
     BackHandler(enabled = callActive || store.overlay != null || destination != ThozhaDestination.HOME) {
-        if (callActive) callActive = false else if (store.overlay != null) store.openOverlay(null) else destination = ThozhaDestination.HOME
+        if (callActive) callActive = false else if (store.overlay != null) store.openOverlay(null) else {
+            store.clearNotificationTarget()
+            destination = ThozhaDestination.HOME
+        }
     }
 
     CompositionLocalProvider(LocalReducedMotion provides reduced) {
@@ -219,7 +231,7 @@ fun JarvisApp(store: JarvisStore) {
                     enter = fadeIn(motionSpring<Float>(reduced)),
                     exit = fadeOut(motionSpring<Float>(reduced)),
                 ) {
-                    BottomTabs(selected = destination, onSelect = { destination = it })
+                    BottomTabs(selected = destination, onSelect = { store.clearNotificationTarget(); destination = it })
                 }
             }
 

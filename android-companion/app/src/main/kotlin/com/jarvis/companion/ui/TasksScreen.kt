@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,15 +22,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.jarvis.companion.link.NotificationPolicy
 
 private enum class TaskPanel(val label: String) { ACTIVITY("Activity"), GOALS("Goals"), APPROVALS("Approvals") }
 
 @Composable
 fun TasksScreen(store: JarvisStore) {
     var panel by rememberSaveable { mutableStateOf(TaskPanel.ACTIVITY) }
+    LaunchedEffect(store.notificationRouteVersion) {
+        store.notificationTarget?.let { target ->
+            panel = if (target.kind == NotificationPolicy.APPROVAL) TaskPanel.APPROVALS else TaskPanel.ACTIVITY
+        }
+    }
     val reduced = LocalReducedMotion.current
     val actionableApprovals = store.approvals.count(store::isApprovalActionable)
     Column(Modifier.fillMaxSize()) {
+        if (store.notificationRouteError.isNotBlank()) Column(Modifier.padding(horizontal = JarvisSpace.Page, vertical = 8.dp)) {
+            BasicText(store.notificationRouteError, style = JarvisType.Caption.copy(color = JarvisColor.TextMuted))
+            TextAction("Dismiss notification", filled = false, onClick = store::clearNotificationTarget)
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = JarvisSpace.Page, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -52,7 +63,7 @@ fun TasksScreen(store: JarvisStore) {
                     } else item.label,
                     filled = isSelected,
                     modifier = Modifier.weight(1f).semantics { selected = isSelected },
-                ) { panel = item }
+                ) { store.clearNotificationTarget(); panel = item }
             }
         }
         AnimatedContent(

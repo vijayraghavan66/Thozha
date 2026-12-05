@@ -4,6 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.jarvis.companion.link.NotificationBindings
+import com.jarvis.companion.link.PushRegistrationPolicy
+import com.jarvis.companion.link.PushRegistrationTicket
 import java.io.Closeable
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -93,7 +96,9 @@ class SecureStore(context: Context) {
             val binding = historyBinding(profile, kind) ?: return@withCurrentRequestProfile
             if (value.toByteArray(Charsets.UTF_8).size > MAX_HISTORY_BYTES) return@withCurrentRequestProfile
             val (iv, ciphertext) = encrypt(value, binding)
-            prefs.edit().putString("history_v1_${kind.key}", "${encode(iv)}.${encode(ciphertext)}").apply()
+            check(prefs.edit().putString("history_v1_${kind.key}", "${encode(iv)}.${encode(ciphertext)}").commit()) {
+                "Paired history could not be saved."
+            }
         }
     }
 
@@ -499,19 +504,38 @@ class SecureStore(context: Context) {
         prefs.getBoolean(KEY_PUSH_NOTIFICATIONS_ENABLED, false)
 
     fun setPushNotificationsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_PUSH_NOTIFICATIONS_ENABLED, enabled).apply()
+        synchronized(PROFILE_LOCK) {
+            if (pushNotificationsEnabled() == enabled) return
+            prefs.edit().putBoolean(KEY_PUSH_NOTIFICATIONS_ENABLED, enabled)
+                .putLong("push_consent_version", pushConsentVersion() + 1L)
+                .remove(KEY_FCM_TOKEN_HASH).remove("fcm_registration_v2").apply()
+        }
     }
 
-    /** Store only a one-way digest; the FCM registration token is not persisted locally. */
-    fun isFcmTokenRegistered(token: String): Boolean =
-        prefs.getString(KEY_FCM_TOKEN_HASH, null) == fcmTokenHash(token)
+    internal fun pushConsentVersion(): Long = prefs.getLong("push_consent_version", 0L)
 
-    fun markFcmTokenRegistered(token: String) {
-        prefs.edit().putString(KEY_FCM_TOKEN_HASH, fcmTokenHash(token)).apply()
+    internal fun pushTicket(profile: RequestProfileSnapshot): PushRegistrationTicket? =
+        withCurrentRequestProfile(profile) {
+            if (!pushNotificationsEnabled()) return@withCurrentRequestProfile null
+            NotificationBindings.supervisor(profile)?.let { PushRegistrationTicket(it, pushConsentVersion()) }
+        }
+
+    /** Only an endpoint/server/device-bound digest is saved. The raw FCM token is never persisted. */
+    internal fun isFcmTokenRegistered(profile: RequestProfileSnapshot, ticket: PushRegistrationTicket, token: String): Boolean =
+        withCurrentRequestProfile(profile) {
+            PushRegistrationPolicy.acceptsCompletion(ticket, pushTicket(profile)) &&
+                PushRegistrationPolicy.marker(ticket, token)?.let { it == prefs.getString("fcm_registration_v2", null) } == true
+        }
+
+    internal fun markFcmTokenRegistered(profile: RequestProfileSnapshot, ticket: PushRegistrationTicket, token: String): Boolean =
+        withCurrentRequestProfile(profile) {
+            if (!PushRegistrationPolicy.acceptsCompletion(ticket, pushTicket(profile))) return@withCurrentRequestProfile false
+            val marker = PushRegistrationPolicy.marker(ticket, token) ?: return@withCurrentRequestProfile false
+            prefs.edit().putString("fcm_registration_v2", marker).remove(KEY_FCM_TOKEN_HASH).commit()
     }
 
     fun clearFcmTokenRegistration() {
-        prefs.edit().remove(KEY_FCM_TOKEN_HASH).apply()
+        prefs.edit().remove(KEY_FCM_TOKEN_HASH).remove("fcm_registration_v2").apply()
     }
 
     /** Stable across retries/process death so an uncertain decision cannot become a second action. */

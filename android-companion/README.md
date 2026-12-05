@@ -51,10 +51,12 @@ The v2 backend is not yet live or enabled. See the current checkpoint in `~/Docu
 
 ## Verification
 
+Notification opt-in, exact profile-bound routing, task milestone behavior, and the remaining device checks are documented in [NOTIFICATIONS.md](NOTIFICATIONS.md). The Firebase adapter is optional; a build without a real `app/google-services.json` keeps cloud push disabled.
+
 Focused Android protocol and identity checks:
 
     ./gradlew :app:verifyPairingInvitationProtocol :app:verifyMigrationIdentity :app:verifyLocalGatewayRouting
 
-Other checks include `:app:verifyPresentation`, `:app:verifyLinkProtocol`, `:app:testDebugUnitTest`, and `:app:assembleDebug`. The current project has JVM assertion harnesses; the Gradle JUnit task may report zero discovered JUnit cases. See `PROGRESS.md` for actual test counts and device evidence.
+Other checks include `:app:verifyPresentation`, `:app:verifyLinkProtocol`, `:app:verifyTaskNotifications`, `:app:testDebugUnitTest`, and `:app:assembleDebug`. The project has both JUnit tests and explicit JVM assertion harnesses. The production notification policies and Link protocol also run without the Android SDK using `bash android-companion/gradlew -p scripts/cloud/android-contracts check` from the repository root. An SDK-free contract run does not establish APK or device acceptance.
 
 The Mac supervisor remains authoritative for pairing expiry, replay protection, device revocation, task ownership, approval digest matching and privileged tool authorization.

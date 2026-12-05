@@ -9,7 +9,7 @@ kotlin {
     jvmToolchain(17)
     sourceSets {
         main {
-            kotlin.setSrcDirs(listOf(companion.resolve("main/kotlin")))
+            kotlin.setSrcDirs(listOf(companion.resolve("main/kotlin"), rootDir.resolve("../../../jarvis-link/companion/src/main/kotlin")))
             kotlin.include(
                 "com/jarvis/companion/model/Models.kt",
                 "com/jarvis/companion/model/GoalModels.kt",
@@ -17,15 +17,23 @@ kotlin {
                 "com/jarvis/companion/data/ServerProfileRecords.kt",
                 "com/jarvis/companion/fastpath/DevelopmentIntentClassifier.kt",
                 "com/jarvis/companion/presentation/GoalFailurePresentation.kt",
+                "com/jarvis/companion/link/TaskNotificationPolicy.kt",
+                "com/jarvis/companion/link/NotificationPolicy.kt",
+                "com/jarvis/companion/presentation/PresentationModels.kt",
+                "com/jarvis/companion/presentation/TaskPresentation.kt",
+                "com/jarvis/link/**",
             )
         }
         test {
-            kotlin.setSrcDirs(listOf(companion.resolve("test/kotlin")))
+            kotlin.setSrcDirs(listOf(companion.resolve("test/kotlin"), rootDir.resolve("../../../jarvis-link/companion/src/test/kotlin")))
             kotlin.include(
                 "com/jarvis/companion/data/GoalApiParserTest.kt",
                 "com/jarvis/companion/data/ServerProfileRecordsChecks.kt",
                 "com/jarvis/companion/fastpath/DevelopmentScopeCheck.kt",
                 "com/jarvis/companion/presentation/GoalFailurePresentationTest.kt",
+                "com/jarvis/companion/link/TaskNotificationChecks.kt",
+                "com/jarvis/companion/link/NotificationPolicyTest.kt",
+                "com/jarvis/link/CompanionProtocolTest.kt",
             )
         }
     }
@@ -41,6 +49,8 @@ tasks.test { useJUnit() }
 val checks = mapOf(
     "verifyServerProfiles" to "com.jarvis.companion.data.ServerProfileRecordsChecks",
     "verifyDevelopmentScope" to "com.jarvis.companion.fastpath.DevelopmentScopeCheckKt",
+    "verifyTaskNotifications" to "com.jarvis.companion.link.TaskNotificationChecksKt",
+    "verifyLinkProtocol" to "com.jarvis.link.CompanionProtocolTest",
 )
 checks.forEach { (taskName, entry) ->
     val task = tasks.register<JavaExec>(taskName) {
@@ -48,6 +58,7 @@ checks.forEach { (taskName, entry) ->
         dependsOn(tasks.testClasses)
         classpath = sourceSets.test.get().runtimeClasspath
         mainClass.set(entry)
+        if (taskName == "verifyLinkProtocol") args(rootDir.resolve("../../../jarvis-link/fixtures/envelope-v1.test.json").absolutePath)
     }
     tasks.check { dependsOn(task) }
 }

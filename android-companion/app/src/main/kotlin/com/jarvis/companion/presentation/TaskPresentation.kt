@@ -150,6 +150,22 @@ fun supervisorTaskSnapshotRecords(
     }
     .toList()
 
+/** Fill a missing exact notification record without freezing newer authenticated list/stream progress. */
+fun mergeNotificationTaskSnapshot(records: List<Map<String, Any?>>, task: JarvisTask?): List<Map<String, Any?>> {
+    if (task == null) return records
+    val exact = supervisorTaskSnapshotRecords(listOf(task), emptySet()).singleOrNull() ?: return records
+    val existing = records.filter { it["task_id"] == task.id }
+    if (existing.isEmpty()) return records + exact
+    val terminal = setOf("COMPLETED", "FAILED", "REJECTED", "CANCELLED", "EXPIRED", "INDETERMINATE", "NEEDS_REVIEW")
+    val existingTerminal = existing.any { (it["state"] as? String)?.uppercase() in terminal }
+    val exactTerminal = task.state.uppercase() in terminal
+    if (existingTerminal && !exactTerminal) return records
+    val latest = existing.maxOfOrNull { (it["updated_at_unix_ms"] as? Number)?.toLong() ?: 0L } ?: 0L
+    val fetched = (exact["updated_at_unix_ms"] as? Number)?.toLong() ?: 0L
+    if (!(exactTerminal && !existingTerminal) && fetched <= latest) return records
+    return records.filterNot { it["task_id"] == task.id } + exact
+}
+
 /** Keep current Mac-reported work ahead of older local history in each Activity section. */
 fun orderActivityRecordsNewestFirst(tasks: List<Map<String, Any?>>): List<Map<String, Any?>> =
     tasks.sortedByDescending { record ->
