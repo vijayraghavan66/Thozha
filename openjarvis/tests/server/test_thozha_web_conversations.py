@@ -154,6 +154,7 @@ def test_persists_conversation_messages_events_and_real_engine_result(tmp_path):
     assert len(engine.calls) == 1
     _, kwargs = engine.calls[0]
     assert kwargs["tools"] == []
+    assert kwargs["web_chat"] is True
     assert engine.calls[0][0][-1].content == "Explain Java"
     persisted = client.get(f"/v1/web/conversations/{conversation_id}").json()
     assert [message["role"] for message in persisted["messages"]] == [

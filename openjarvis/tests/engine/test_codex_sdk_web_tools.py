@@ -333,6 +333,47 @@ def test_empty_tools_disables_every_configured_mcp_and_command_surface(
     assert denied["isError"] is True
 
 
+def test_web_chat_allows_live_search_without_enabling_local_tools(tmp_path, monkeypatch):
+    import openai_codex
+
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.node_repl]\ncommand="node-repl"\n'
+        '[mcp_servers.private_tool]\ncommand="private-tool"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(codex_sdk, "CODEX_HOME", codex_home)
+    monkeypatch.setattr(
+        codex_sdk, "_working_directory_for_current_task", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr(openai_codex, "Codex", _FakeCodex)
+
+    result = codex_sdk.CodexSDKEngine().generate(
+        [Message(role=Role.USER, content="Research this public project")],
+        model=codex_sdk.MODEL,
+        tools=[],
+        web_chat=True,
+    )
+
+    assert result["content"] == "fixture response"
+    overrides = set(_FakeCodex.last.config.config_overrides)
+    assert 'web_search="live"' in overrides
+    assert "mcp_servers.node_repl.enabled=false" in overrides
+    assert "mcp_servers.private_tool.enabled=false" in overrides
+    assert "mcp_servers.jarvis_mac.enabled=false" in overrides
+    assert "mcp_servers.jarvis_dev.enabled=false" in overrides
+    assert "mcp_servers.jarvis_supervisor.enabled=false" in overrides
+    assert "features.shell_tool=false" in overrides
+    assert "features.unified_exec=false" in overrides
+    assert "No local tools" not in _FakeCodex.last.thread_start_kwargs[
+        "base_instructions"
+    ]
+    assert "live web search" in _FakeCodex.last.thread_start_kwargs[
+        "base_instructions"
+    ]
+
+
 def test_normal_codex_turn_retains_existing_mcp_configuration(tmp_path, monkeypatch):
     import openai_codex
 
