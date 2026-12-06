@@ -204,7 +204,9 @@ class _Windows:
                 b,
             ),
             (self.security, "GetSecurityInfo", [p, u, u, p, p, p, p, p], u),
+            (self.security, "SetSecurityInfo", [p, u, u, p, p, p, p], u),
             (self.security, "GetSecurityDescriptorControl", [p, p, p], b),
+            (self.security, "GetSecurityDescriptorDacl", [p, p, p, p], b),
             (self.security, "GetAclInformation", [p, p, u, u], b),
             (self.security, "GetAce", [p, u, p], b),
             (
@@ -550,6 +552,53 @@ class _Windows:
         finally:
             self.kernel.LocalFree(descriptor)
 
+    def protect_file_acl(self, handle) -> None:
+        """Apply this user's protected DACL to an existing owned regular file."""
+        owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+        error = self.security.GetSecurityInfo(
+            handle,
+            1,
+            0x00000001,
+            ctypes.byref(owner),
+            None,
+            None,
+            None,
+            ctypes.byref(descriptor),
+        )
+        if error:
+            raise ctypes.WinError(error)
+        try:
+            if self._sid_text(owner) != self.sid:
+                raise PermissionError("private storage file is not owner-owned")
+            with self.creation_attributes(directory=False) as attributes:
+                present, acl, defaulted = ctypes.c_int(), ctypes.c_void_p(), ctypes.c_int()
+                self._require(
+                    self.security.GetSecurityDescriptorDacl(
+                        ctypes.cast(
+                            attributes, ctypes.POINTER(_SecurityAttributes)
+                        ).contents.descriptor,
+                        ctypes.byref(present),
+                        ctypes.byref(acl),
+                        ctypes.byref(defaulted),
+                    )
+                )
+                if not present.value or not acl:
+                    raise PermissionError("private storage DACL is unavailable")
+                error = self.security.SetSecurityInfo(
+                    handle,
+                    1,
+                    0x80000004,
+                    None,
+                    None,
+                    acl,
+                    None,
+                )
+                if error:
+                    raise ctypes.WinError(error)
+        finally:
+            self.kernel.LocalFree(descriptor)
+        self.check_acl(handle)
+
     @contextmanager
     def parents(self, path: Path, *, share=1, expected_ancestor=None):
         handles = []
@@ -676,6 +725,33 @@ def check_private_file(path: Path, *, shared_write: bool = False) -> None:
     deletion sharing. Immutable evidence readers use ``read_private_bytes``.
     """
     _check(path, directory=False, shared_write=shared_write)
+
+
+def protect_private_file(path: Path) -> None:
+    """Protect an existing owner-owned regular file with the current user's DACL.
+
+    Intended for files such as SQLite databases that were created by libraries
+    which inherit a private parent DACL without setting the DACL_PROTECTED bit.
+    The path is opened relative to its verified parent with reparse protection;
+    foreign-owned, linked, or non-regular objects fail closed.
+    """
+    path = _path(path)
+    if not _windows():
+        check_private_file(path)
+        return
+    api = _Windows()
+    with api.parents(path) as parent:
+        handle = api.open_relative(
+            parent,
+            path.name,
+            directory=False,
+            access=0x00020000 | 0x00000080 | 0x00040000,
+        )
+        try:
+            api.info(handle, directory=False)
+            api.protect_file_acl(handle)
+        finally:
+            api.kernel.CloseHandle(handle)
 
 
 def read_private_bytes(path: Path, *, max_bytes: int) -> bytes:

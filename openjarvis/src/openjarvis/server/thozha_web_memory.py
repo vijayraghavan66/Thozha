@@ -77,18 +77,22 @@ class WebMemoryStore:
         ).expanduser()
         if self.path.is_symlink():
             raise WebAuthConfigurationError("Web memory database must not be a symlink")
+        created_database = not self.path.exists()
         if os.name == "nt":
             from openjarvis.security.private_files import (
                 check_private_directory,
-                check_private_file,
                 ensure_private_directory,
+                protect_private_file,
+                write_private_bytes,
             )
 
             try:
                 ensure_private_directory(self.path.parent, parents=True)
                 check_private_directory(self.path.parent)
                 if self.path.exists():
-                    check_private_file(self.path)
+                    protect_private_file(self.path)
+                else:
+                    write_private_bytes(self.path, b"")
             except OSError as exc:
                 raise WebAuthConfigurationError(
                     "Web memory database directory and file must use private Windows ACLs"
@@ -103,7 +107,6 @@ class WebMemoryStore:
                 raise WebAuthConfigurationError(
                     "Web memory database directory must be owner-only"
                 )
-        created_database = not self.path.exists()
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
         self._db.row_factory = sqlite3.Row

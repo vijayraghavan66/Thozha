@@ -113,8 +113,9 @@ class GoalStore:
         if os.name == "nt":
             from openjarvis.security.private_files import (
                 check_private_directory,
-                check_private_file,
                 ensure_private_directory,
+                protect_private_file,
+                write_private_bytes,
             )
 
             try:
@@ -142,9 +143,12 @@ class GoalStore:
             )
         ):
             raise GoalValidationError("goal database must be a private owner-owned regular file")
-        if os.name == "nt" and file_info is not None:
+        if os.name == "nt":
             try:
-                check_private_file(Path(self.db_path))
+                if file_info is None:
+                    write_private_bytes(Path(self.db_path), b"")
+                else:
+                    protect_private_file(Path(self.db_path))
             except OSError as exc:
                 raise GoalValidationError(
                     "goal database must have a private Windows ACL"
