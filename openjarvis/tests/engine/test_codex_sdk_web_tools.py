@@ -319,7 +319,9 @@ def test_empty_tools_disables_every_configured_mcp_and_command_surface(
     assert (
         _FakeCodex.last.thread_start_kwargs["sandbox"] == openai_codex.Sandbox.read_only
     )
-    assert "No local tools" in _FakeCodex.last.thread_start_kwargs["base_instructions"]
+    instructions = _FakeCodex.last.thread_start_kwargs["base_instructions"]
+    assert "built-in live web search tool" in instructions
+    assert "no local MCP tools, shell, filesystem, app-control, or supervisor actions" in instructions
 
     handler = _FakeCodex.last._client._approval_handler
     denied = handler(

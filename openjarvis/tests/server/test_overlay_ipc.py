@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -203,6 +204,7 @@ def test_ipc_rejects_cross_task_and_fabricated_client_events(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="owner IPC uses Unix-domain sockets")
 def test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait(
     tmp_path,
 ):
@@ -230,7 +232,10 @@ def test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wa
         manager = NativeOverlayProcessManager(
             supervisor_store=store,
             authorize_task=lambda value: value == task_id,
-            helper_path=Path(shutil.which("cat") or "/bin/cat"),
+            # Use the active test interpreter as a portable long-lived child;
+            # common Unix coreutils paths may be symlinks, which production
+            # correctly refuses as helper executables.
+            helper_path=Path(sys.executable).resolve(strict=True),
             socket_path=bridge.socket_path,
             cursor_directory=socket_dir / "cursors",
             allowed_apps={"com.thozha.fixture"},

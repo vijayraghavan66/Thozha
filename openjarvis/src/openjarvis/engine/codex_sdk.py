@@ -172,6 +172,11 @@ def _cancel_windows_codex_task(task_id: str, codex: Any, mcp_processes: list[Any
         sys.executable, str(PYTHON),
         str(MAC_MCP.parent / "windows_control" / "build" / "Thozha.WindowsControl.exe"),
     }
+    # A venv interpreter launched with isolated mode can report its base
+    # interpreter as the executable identity of legitimate task descendants.
+    base_python = getattr(sys, "_base_executable", "")
+    if isinstance(base_python, str) and Path(base_python).is_absolute():
+        runtime_paths.add(base_python)
     configured_native = os.environ.get("THOZHA_WINDOWS_NATIVE", "")
     if configured_native and Path(configured_native).is_absolute():
         runtime_paths.add(configured_native)

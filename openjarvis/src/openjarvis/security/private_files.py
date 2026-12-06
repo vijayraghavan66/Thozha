@@ -215,6 +215,12 @@ class _Windows:
                 [p, u, p, p, p, u, u, u, u, p, u],
                 ctypes.c_int32,
             ),
+            (
+                self.native,
+                "NtSetInformationFile",
+                [p, p, p, u, ctypes.c_int],
+                ctypes.c_int32,
+            ),
             (self.native, "RtlNtStatusToDosError", [ctypes.c_int32], u),
         )
         for library, name, arguments, result in bindings:

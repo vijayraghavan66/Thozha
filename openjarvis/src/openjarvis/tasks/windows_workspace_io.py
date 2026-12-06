@@ -19,6 +19,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from openjarvis.security.private_files import (
+    _IoStatus,
     _path,
     _Windows,
     ensure_private_directory,
@@ -509,15 +510,26 @@ class _Journal:
                 "PATCH_INVALID", "rename target must be one literal basename"
             )
         encoded = name.encode("utf-16-le")
-        buffer = ctypes.create_string_buffer(ctypes.sizeof(_RenameInfo) + len(encoded))
+        # Resolve the name relative to the held parent handle. The Win32
+        # SetFileInformationByHandle wrapper rejects a non-null RootDirectory;
+        # the native call is required to preserve this race-free boundary.
+        buffer = ctypes.create_string_buffer(_RenameInfo.name.offset + len(encoded))
         info = _RenameInfo.from_buffer(buffer)
         info.replace, info.parent, info.length = 0, parent, len(encoded)
         ctypes.memmove(
             ctypes.addressof(buffer) + _RenameInfo.name.offset, encoded, len(encoded)
         )
-        self.api._require(
-            self.api.kernel.SetFileInformationByHandle(handle, 3, buffer, len(buffer))
+        io_status = _IoStatus()
+        status = self.api.native.NtSetInformationFile(
+            handle,
+            ctypes.byref(io_status),
+            buffer,
+            len(buffer),
+            10,  # FileRenameInformation
         )
+        if status != 0:
+            error = self.api.native.RtlNtStatusToDosError(status)
+            raise ctypes.WinError(error)
 
     def delete(self, handle) -> None:
         self.api.info(handle, directory=False)
@@ -605,12 +617,17 @@ class _Journal:
                 "PATCH_RECOVERY_CONFLICT", "journaled original access policy changed"
             )
 
+    def check_backup_security(self, handle) -> None:
+        """Keep the recovery object private while it resides in the journal."""
+        self.api.check_acl(handle)
+
     def inspect_recovery(self):
-        target = self.open(self.target)
-        backup = self.open(self.directory / self.record["backup"])
+        target = self.open(self.target, write=True)
+        backup = self.open(self.directory / self.record["backup"], write=True)
         stage = self.open(self.directory / self.record["stage"])
         if backup is not None:
-            self.verify(backup, "before", security=True)
+            self.verify(backup, "before")
+            self.check_backup_security(backup)
         if stage is not None:
             self.verify(stage, "after")
         if target is None:
@@ -619,8 +636,12 @@ class _Journal:
             _identity(self.api.info(target, directory=False))
             == self.record["before_id"]
         ):
-            self.verify(target, "before", security=True)
-            kind = "before"
+            self.verify(target, "before")
+            if self.security(target) == self.record["security"]:
+                kind = "before"
+            else:
+                self.api.check_acl(target)
+                kind = "before_hardened"
         elif (
             _identity(self.api.info(target, directory=False)) == self.record["after_id"]
         ):
@@ -631,7 +652,7 @@ class _Journal:
                 "PATCH_RECOVERY_CONFLICT",
                 "a concurrent target is preserved for owner review",
             )
-        if kind != "before" and backup is None:
+        if kind not in {"before", "before_hardened"} and backup is None:
             raise CapabilityError(
                 "PATCH_RECOVERY_CONFLICT", "original recovery object is unavailable"
             )
@@ -670,7 +691,7 @@ def replace_file(
                     "PATCH_RECOVERY_PENDING",
                     "an earlier native operation needs recovery",
                 )
-            original = journal.open(journal.target)
+            original = journal.open(journal.target, write=True)
             if original is None or journal.read(original) != expected_old:
                 raise CapabilityError(
                     "PATCH_STALE", "workspace file changed before import"
@@ -738,17 +759,21 @@ def replace_file(
                 journal.delete(stage)
                 raise
             journal.verify(original, "before", security=True)
+            journal.api.protect_file_acl(original)
+            _checkpoint("after_original_acl_hardening")
             _checkpoint("before_original_rename")
             journal.rename(original, journal.journal_parent, backup_name)
             _checkpoint("after_original_rename")
-            journal.verify(original, "before", security=True)
+            journal.verify(original, "before")
+            journal.check_backup_security(original)
             _checkpoint("before_stage_rename")
             journal.rename(stage, journal.parent, journal.target.name)
             _checkpoint("after_stage_rename")
             journal.copy_security(stage, policy)
             journal.api._require(journal.api.kernel.FlushFileBuffers(stage))
             journal.verify(stage, "after", security=True)
-            journal.verify(original, "before", security=True)
+            journal.verify(original, "before")
+            journal.check_backup_security(original)
             observed = journal.open(journal.target, inspect=True)
             journal.verify(observed, "after", security=True)
 
@@ -779,6 +804,10 @@ def recover_file(
             kind, target, backup, stage = journal.inspect_recovery()
             if check_only:
                 return
+            if kind == "before_hardened":
+                journal.copy_security(target, journal.record["security"])
+                journal.verify(target, "before", security=True)
+                kind = "before"
             if kind == "after":
                 _checkpoint("before_rollback_stage_rename")
                 journal.rename(target, journal.journal_parent, journal.record["stage"])
@@ -787,6 +816,7 @@ def recover_file(
             if kind != "before":
                 _checkpoint("before_restore_original")
                 journal.rename(backup, journal.parent, journal.target.name)
+                journal.copy_security(backup, journal.record["security"])
                 _checkpoint("after_restore_original")
                 journal.verify(backup, "before", security=True)
                 observed = journal.open(journal.target, inspect=True)
@@ -816,7 +846,8 @@ def finalize_file(
             backup = journal.open(journal.directory / journal.record["backup"])
             stage = journal.open(journal.directory / journal.record["stage"])
             if backup is not None:
-                journal.verify(backup, "before", security=True)
+                journal.verify(backup, "before")
+                journal.check_backup_security(backup)
             if stage is not None:
                 # A completed import cannot still have an uninstalled stage.
                 raise CapabilityError(

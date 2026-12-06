@@ -85,6 +85,7 @@ def test_windows_journal_install_and_rollback_preserve_identity_and_acl(workspac
 @pytest.mark.parametrize(
     "point",
     [
+        "after_original_acl_hardening",
         "before_original_rename",
         "after_original_rename",
         "before_stage_rename",

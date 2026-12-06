@@ -227,7 +227,10 @@ def _windows_sdk_context(monkeypatch):
         codex_sdk, "_process_table", lambda: pytest.fail("Windows must not scan ps")
     )
     monkeypatch.setattr(
-        codex_sdk.os, "getuid", lambda: pytest.fail("Windows must not call getuid")
+        codex_sdk.os,
+        "getuid",
+        lambda: pytest.fail("Windows must not call getuid"),
+        raising=False,
     )
     monkeypatch.setattr(
         remote_dev_worker,
@@ -337,7 +340,9 @@ def test_windows_native_registered_fixture_and_child_are_stopped(tmp_path):
         assert binding is not None
         assert (
             cleanup.stop_registered_processes(
-                [binding], runtime_paths={sys.executable}, preserved_app_paths=set()
+                [binding],
+                runtime_paths={sys.executable, sys._base_executable},
+                preserved_app_paths=set(),
             )
             is True
         )

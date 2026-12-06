@@ -111,7 +111,7 @@ jobs:
         working-directory: openjarvis
         run: uv sync --locked --python 3.12 --extra server --extra documents
       - name: Install OCR runtime
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y tesseract-ocr
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y tesseract-ocr ffmpeg
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
