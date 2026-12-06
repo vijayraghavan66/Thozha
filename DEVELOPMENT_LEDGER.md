@@ -1,6 +1,6 @@
 # Thozha Windows Development Ledger
 
-Checkpoint reviewed: `codex/windows-revenue-integration` at `ba4c6823c6c50d65eb70de8aeb1c204a6de68f9a` (2026-12-06).
+Checkpoint reviewed: `codex/windows-revenue-integration` at `3d12626e57664e68bc941e3ecb59489659047826` (2026-12-06).
 
 The separate `C:\Users\vijay\Projects\Thozha-Beta2` checkout remains preserved on `codex/windows-recovery-preservation-20261206` at `503d1dc0ac8b826215713def953226d9a84df270`. The live services are running from the recovery checkout, not the Beta2 path.
 
@@ -15,13 +15,13 @@ The separate `C:\Users\vijay\Projects\Thozha-Beta2` checkout remains preserved o
 | Memory and image understanding | Lead | Authenticated runtime verified | Owner memory was saved/retrieved; real uploaded image was interpreted. Memory Center does not automatically inject every saved memory. |
 | Isolated development worker | Lead + Windows capability audit agent | Integration tested | Worker profile loaded; prior direct worker coding and sealed independent verification each passed. The launcher doctor now verifies the active run record and manager process before reporting the worker loaded, without disclosing its path. Product chat child orchestration remains blocked by Supervisor owner/device mapping. |
 | Supervisor, live children, result synthesis | Lead | Blocked | Current Web owner has no real paired-device mapping; protected Supervisor endpoints reject access. No synthetic device identity permitted. |
-| Windows HeyClicky | Lead | Implemented; physical verification blocked | Native helper and disposable fixture compile; protocol/geometry self-test passes. Physical launch/input still awaits action-time confirmation. |
+| Windows HeyClicky | Lead | Implemented; physical verification blocked | Native helper and disposable fixture are built; protocol/geometry self-test passes. The user approved a Calculator/Notepad fixture run, but the active app has no mapped paired device and native desktop is disabled. A direct helper harness would bypass the supported Supervisor gate, so no OS input has been sent. |
 | TTS / voice | Lead | Authenticated runtime verified (playback path) | Installed the supported `voice` extra into the active Thozha venv. Real Kokoro synthesis produced a 24 kHz, 178,844-byte WAV (3.73 s audio) after a 123.54 s cold model/phoneme setup; synthesis took 11.12 s. After a managed app restart, Web Listen reported “Speech playback completed.” Speaker audibility still needs the user's physical confirmation. Windows `setup` now installs the locked voice extra; first-run model caching remains cold-start work. |
 | Revenue Mode | Lead | Blocked | Runtime reports no Revenue workspace or Upwork profile. In-app Supervisor mapping is also absent. No customer job has been fabricated or submitted. |
 | Performance | Lead | Authenticated runtime verified (partial) | Previous simple Codex turns completed in about 5.7–12.4 s. The live Atticus research turn took 44.0 s total and emitted its first model delta after 28.3 s. With Kokoro warm, API server working set was 1,561,481,216 bytes (about 1.45 GiB), Web was about 69 MiB, and measured API CPU increased 0.05 s over a 5 s idle sample. This captures warm voice residency, not peak load. |
-| GitHub integration checkpoint | Lead | Pushed and verified | Last source-code checkpoint `fefafc9a...` is on `codex/windows-revenue-integration`; the remote ref was verified. Local TTS and worker-health acceptance are tracked above. |
-| Android companion and physical approvals | Lead | Blocked | No APK is present in Downloads or this checkout; this host has no configured Android SDK/Java/ADB, and no connected device was reported. Physical pairing/approval remains unverified. |
-| Release verification | Lead | Not implemented | Run targeted regression and end-to-end acceptance at each integrated checkpoint; do not infer success from unit tests or compilation. |
+| GitHub integration checkpoint | Lead | Pushed and verified | `3d12626e57664e68bc941e3ecb59489659047826` is on `codex/windows-revenue-integration` and PR #3 is a draft. Commit `3d12626e` fixes a platform-neutral launcher doctor regression; its focused test passed locally. |
+| Android companion and physical approvals | Lead | Blocked locally; hosted build running | No APK is present locally; Windows has no Java, Android SDK, ADB or connected device. The hosted PR workflow is attempting a pinned ARM64 TDLib build and APK verification; physical pairing/approval remains unverified. |
+| Release verification | Lead | In progress | Initial PR CI run exposed one Linux launcher-test assertion that incorrectly required an unbuilt Web bundle. The isolated test now checks only worker reporting and passes locally (1 passed); PR run #3 is validating the pushed fix and full platform suites. |
 
 ## Current live runtime
 
@@ -29,6 +29,7 @@ The separate `C:\Users\vijay\Projects\Thozha-Beta2` checkout remains preserved o
 - Web child: Vite preview on `127.0.0.1:15174`.
 - Launcher state: `C:\Users\vijay\AppData\Local\ThozhaCloud\df29d2e4d486-reset-20261206`.
 - Worker profile is loaded. Native desktop is disabled. Revenue workspace and Upwork profile are not loaded.
+- Current host check: API `/health` returned 200 and `/v1/info` reported `gpt-6-luna`, `orchestrator`, `multi`.
 
 ## Read-only investigation workstreams
 
