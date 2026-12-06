@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
 import threading
 from typing import Any, Dict, List, Optional
@@ -1012,7 +1013,9 @@ async def _bounded_speech_form(request: Request):
         try:
             declared_length = int(content_length)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+            raise HTTPException(
+                status_code=400, detail="Invalid Content-Length"
+            ) from exc
         if declared_length < 0:
             raise HTTPException(status_code=400, detail="Invalid Content-Length")
         if declared_length > _MAX_SPEECH_FORM_BYTES:
@@ -1151,8 +1154,16 @@ async def _resolve_tts_backend(request: Request):
 
                 config = load_config()
 
-            preferred, _, _ = voice_preferences(config)
-            return get_tts_backend(preferred)
+            configured, _, _ = voice_preferences(config)
+            if os.name == "nt":
+                # Kokoro produced malformed/inaudible speech on this Windows
+                # runtime. Prefer the built-in speech engine locally, with the
+                # configured provider retained as a fallback.
+                return get_tts_backend(
+                    "windows_sapi",
+                    fallback=(configured, "kokoro", "piper"),
+                )
+            return get_tts_backend(configured)
 
         task = asyncio.create_task(asyncio.to_thread(discover))
         app.state.tts_resolution_task = task
@@ -1167,6 +1178,29 @@ async def _resolve_tts_backend(request: Request):
         app.state.tts_backend = backend
         app.state.tts_resolved = True
     return backend
+
+
+def _resolve_tts_fallback(request: Request, failed_backend: Any):
+    """Resolve a different configured/local provider after synthesis fails."""
+    from openjarvis.speech._tts_discovery import (
+        TTS_BACKEND_ORDER,
+        get_tts_backend,
+        voice_preferences,
+    )
+
+    config = getattr(request.app.state, "config", None)
+    if config is None:
+        from openjarvis.core.config import load_config
+
+        config = load_config()
+    preferred, _, _ = voice_preferences(config)
+    failed_id = getattr(failed_backend, "backend_id", "")
+    attempted = {failed_id} if failed_id else set()
+    return get_tts_backend(
+        preferred if preferred != failed_id else "",
+        attempted=attempted,
+        fallback=TTS_BACKEND_ORDER,
+    )
 
 
 def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
@@ -1210,9 +1244,7 @@ async def _synthesize_backend_cancellable(
     }
     if supports_cancellation:
         kwargs["cancelled"] = cancelled
-    worker = asyncio.create_task(
-        asyncio.to_thread(backend.synthesize, text, **kwargs)
-    )
+    worker = asyncio.create_task(asyncio.to_thread(backend.synthesize, text, **kwargs))
     try:
         # Shield the worker task so cancelling this HTTP request does not
         # discard the handle before a cooperative backend sees the event.
@@ -1258,9 +1290,38 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             voice_id=voice_id,
             speed=speed,
         )
-    except Exception as exc:
-        logger.exception("Speech synthesis failed")
-        raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc
+    except Exception as primary_exc:
+        fallback = _resolve_tts_fallback(request, backend)
+        if fallback is None:
+            logger.exception("Speech synthesis failed")
+            raise HTTPException(
+                status_code=500, detail="Speech synthesis failed"
+            ) from primary_exc
+        fallback_voice, fallback_speed = _tts_voice_and_speed(request, fallback)
+        try:
+            result = await _synthesize_backend_cancellable(
+                fallback,
+                text,
+                voice_id=fallback_voice,
+                speed=fallback_speed,
+            )
+        except Exception as fallback_exc:
+            logger.error(
+                "Speech synthesis providers failed primary=%s fallback=%s",
+                getattr(backend, "backend_id", type(backend).__name__),
+                getattr(fallback, "backend_id", type(fallback).__name__),
+                exc_info=True,
+            )
+            raise HTTPException(
+                status_code=500, detail="Speech synthesis failed"
+            ) from fallback_exc
+        request.app.state.tts_backend = fallback
+        request.app.state.tts_resolved = True
+        logger.warning(
+            "Speech provider fallback primary=%s fallback=%s",
+            getattr(backend, "backend_id", type(backend).__name__),
+            getattr(fallback, "backend_id", type(fallback).__name__),
+        )
 
     return Response(
         content=result.audio,

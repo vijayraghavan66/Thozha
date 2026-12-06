@@ -27,6 +27,7 @@ BACKEND_DEFAULT_VOICE = {
     "openai_tts": "onyx",  # deepest OpenAI preset
     "cartesia": "",  # no safe static default; let Cartesia choose
     "elevenlabs": "JBFqnCBsd6RMkjVDRZzb",  # "George", British male
+    "windows_sapi": "",  # use the installed Windows default speech voice
 }
 
 

@@ -1,6 +1,7 @@
 """Tests for speech API endpoints."""
 
 import asyncio
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -311,14 +312,73 @@ def test_synthesize_without_backend_returns_501():
     assert response.status_code == 501
 
 
-def test_synthesize_surfaces_backend_failure(mock_tts_backend):
+def test_synthesize_surfaces_backend_failure(mock_tts_backend, monkeypatch):
+    from openjarvis.server import api_routes
+
     mock_tts_backend.synthesize.side_effect = RuntimeError("voice model missing")
+    monkeypatch.setattr(api_routes, "_resolve_tts_fallback", lambda *_args: None)
     client = _tts_app(mock_tts_backend)
 
     response = client.post("/v1/speech/synthesize", json={"text": "Hallo"})
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Speech synthesis failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows uses its native speech engine first"
+)
+async def test_windows_tts_resolution_prefers_sapi_before_configured_local_backend(
+    mock_tts_backend,
+):
+    from openjarvis.server import api_routes
+
+    config = SimpleNamespace(
+        speech=SimpleNamespace(
+            tts_backend="kokoro", voice_id="bm_george", voice_speed=1.0
+        )
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(config=config, tts_resolved=False))
+    )
+
+    with patch(
+        "openjarvis.speech._tts_discovery.get_tts_backend",
+        return_value=mock_tts_backend,
+    ) as discover:
+        assert await api_routes._resolve_tts_backend(request) is mock_tts_backend
+
+    args, kwargs = discover.call_args
+    assert args == ("windows_sapi",)
+    assert "kokoro" in kwargs["fallback"]
+
+
+def test_synthesis_falls_back_and_caches_healthy_provider(
+    mock_tts_backend, monkeypatch
+):
+    from openjarvis.server import api_routes
+
+    primary = MagicMock()
+    primary.backend_id = "windows_sapi"
+    primary.synthesize.side_effect = RuntimeError("native voice unavailable")
+    config = SimpleNamespace(
+        speech=SimpleNamespace(
+            tts_backend="kokoro", voice_id="bm_george", voice_speed=1.0
+        )
+    )
+    client = _tts_app(primary, config=config)
+    monkeypatch.setattr(
+        api_routes, "_resolve_tts_fallback", lambda *_args: mock_tts_backend
+    )
+
+    response = client.post("/v1/speech/synthesize", json={"text": "Hello"})
+
+    assert response.status_code == 200
+    assert response.content == b"RIFFfake-wav-bytes"
+    assert primary.synthesize.call_args.kwargs["voice_id"] != "bm_george"
+    assert mock_tts_backend.synthesize.called
+    assert client.get("/v1/speech/tts/health").json()["backend"] == "mock_tts"
 
 
 def test_synthesize_offloads_backend_work(mock_tts_backend):
@@ -375,7 +435,7 @@ def test_tts_health_retries_after_unavailable(mock_tts_backend):
 async def test_concurrent_tts_health_requests_share_resolution(mock_tts_backend):
     app = _unresolved_tts_app()
 
-    def discover(_preferred):
+    def discover(_preferred, **_kwargs):
         time.sleep(0.05)
         return mock_tts_backend
 
@@ -390,7 +450,10 @@ async def test_concurrent_tts_health_requests_share_resolution(mock_tts_backend)
             )
 
     assert all(response.json()["available"] is True for response in responses)
-    mock_discover.assert_called_once_with("kokoro")
+    (preferred,), kwargs = mock_discover.call_args
+    assert preferred == ("windows_sapi" if os.name == "nt" else "kokoro")
+    if os.name == "nt":
+        assert "kokoro" in kwargs["fallback"]
 
 
 @pytest.mark.asyncio
@@ -398,7 +461,7 @@ async def test_concurrent_unavailable_probes_share_attempt_then_retry(mock_tts_b
     app = _unresolved_tts_app()
     attempts = 0
 
-    def discover(_preferred):
+    def discover(_preferred, **_kwargs):
         nonlocal attempts
         attempts += 1
         time.sleep(0.05)
@@ -427,9 +490,7 @@ async def test_synthesis_request_cancellation_reaches_cooperative_backend():
     started = threading.Event()
     backend_observed_cancel = threading.Event()
 
-    def cancellable_synthesize(
-        _text, *, voice_id, speed, output_format, cancelled
-    ):
+    def cancellable_synthesize(_text, *, voice_id, speed, output_format, cancelled):
         assert (voice_id, speed, output_format) == ("test-voice", 1.0, "wav")
         started.set()
         while not cancelled.wait(0.01):

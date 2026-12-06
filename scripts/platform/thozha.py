@@ -190,6 +190,25 @@ def matching_process(record: dict):
         raise LauncherError("Cannot verify recorded process ownership.") from exc
 
 
+def manager_is_this_launcher(record: dict) -> bool:
+    """Match absolute and checkout-relative script paths in a recorded argv."""
+    argv = record.get("argv")
+    if not isinstance(argv, list):
+        return False
+    for argument in argv[1:]:
+        if not isinstance(argument, str):
+            continue
+        candidate = Path(argument)
+        if not candidate.is_absolute():
+            candidate = ROOT / candidate
+        try:
+            if candidate.resolve() == SCRIPT:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def load_config(state: Path) -> dict:
     config = read_json(state / "config.json")
     if config.get("format") != FORMAT or config.get("checkout") != str(ROOT):
@@ -634,6 +653,10 @@ def runtime_environment(
             "THOZHA_BACKGROUND_ONLY": "1",
         }
     )
+    if sys.platform == "win32":
+        # The authenticated local Windows owner is sufficient to scope local
+        # tasks and exact approvals; an Android pairing is optional.
+        result["THOZHA_WEB_LOCAL_OWNER_DEVICE"] = "1"
     if native_desktop:
         result.update(native_desktop_environment())
     if worker_config is not None:
@@ -840,8 +863,8 @@ def stop(state: Path) -> int:
         print("STOPPED")
         return 0
     record = read_json(record_path)
-    if record.get("checkout") != str(ROOT) or str(SCRIPT) not in record["manager"].get(
-        "argv", []
+    if record.get("checkout") != str(ROOT) or not manager_is_this_launcher(
+        record.get("manager", {})
     ):
         raise LauncherError("Run record is not for this launcher.")
     if matching_process(record["manager"]) is None:

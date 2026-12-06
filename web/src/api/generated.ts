@@ -1107,6 +1107,7 @@ export interface components {
         WebDeviceList: {
             devices: components["schemas"]["WebDevice"][];
             count: number;
+            companion_paired?: boolean;
         };
         WebDevice: {
             device_id: string;
@@ -1114,9 +1115,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
-            expires_at: string;
+            expires_at: string | null;
             /** @constant */
             status: "active";
+            local_owner?: boolean;
         };
         WebPairingInvitationCreate: {
             /** @constant */

@@ -1,8 +1,8 @@
-"""Browser-safe status and revocation for explicitly mapped paired devices.
+"""Browser-safe status for the local owner and revocation for paired devices.
 
-This router never enrolls devices. The injected resolver must return only
-paired-device IDs explicitly mapped to the authenticated Web principal; each
-request then rechecks activity against the supervisor database.
+This router never enrolls companions. A local-owner identity is distinct from
+paired devices and is available only after authenticating the configured Web
+owner. Companion routes continue to recheck pairing state.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def _active_mapped_devices(
     store: SupervisorStore,
     resolver: Callable[[Any, SupervisorStore], set[str]],
     active_check: Callable[[str, str, SupervisorStore], bool] | None = None,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     user_id = _web_user_id(principal)
     try:
         mapped = resolver(principal, store)
@@ -122,7 +122,7 @@ def _active_mapped_devices(
             status_code=503, detail="Paired-device status is unavailable"
         ) from exc
 
-    devices: list[dict[str, str]] = []
+    devices: list[dict[str, Any]] = []
     for row in rows:
         if active_check is not None:
             try:
@@ -153,6 +153,51 @@ def _active_mapped_devices(
                 "created_at": str(row["created_at"]),
                 "expires_at": str(row["expires_at"]),
                 "status": "active",
+                "local_owner": False,
+            }
+        )
+    local_owner_reader = getattr(store, "web_local_owner_device", None)
+    local_owner = (
+        local_owner_reader(user_id, create=False)
+        if callable(local_owner_reader)
+        else None
+    )
+    if (
+        local_owner is not None
+        and local_owner.get("device_id") in device_ids
+    ):
+        local_active = False
+        if active_check is None:
+            local_active = True
+        else:
+            try:
+                local_active = active_check(
+                    user_id, local_owner["device_id"], store
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Local Web owner active-check unavailable error_type=%s",
+                    type(exc).__name__,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail="Local Web owner status is unavailable",
+                ) from exc
+    else:
+        local_active = False
+    if (
+        local_owner is not None
+        and local_owner.get("device_id") in device_ids
+        and local_active
+    ):
+        devices.append(
+            {
+                "device_id": local_owner["device_id"],
+                "device_name": "Windows desktop owner",
+                "created_at": local_owner["created_at"],
+                "expires_at": None,
+                "status": "active",
+                "local_owner": True,
             }
         )
     return devices
@@ -202,7 +247,12 @@ def create_web_devices_router(
             is_web_device_active,
         )
         response.headers["Cache-Control"] = "no-store"
-        return {"devices": devices, "count": len(devices)}
+        companion_paired = any(not item.get("local_owner", False) for item in devices)
+        return {
+            "devices": devices,
+            "count": len(devices),
+            "companion_paired": companion_paired,
+        }
 
     @router.get("/pairing-requests")
     async def list_pairing_requests(
@@ -351,6 +401,22 @@ def create_web_devices_router(
             ) from exc
         if not mapped:
             raise HTTPException(status_code=404, detail="Paired device not found")
+        if any(
+            item["device_id"] == device_id and item.get("local_owner")
+            for item in _active_mapped_devices(
+                principal,
+                store,
+                resolve_web_device_ids,
+                is_web_device_active,
+            )
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The local Web owner identity cannot be revoked "
+                    "as a companion device"
+                ),
+            )
         devices = _active_mapped_devices(
             principal,
             store,

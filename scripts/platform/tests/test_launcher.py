@@ -157,6 +157,18 @@ def test_stop_refuses_a_record_for_an_unrelated_launcher(tmp_path):
     assert not (state / "stop.json").exists()
 
 
+def test_manager_script_identity_accepts_checkout_relative_launch_path():
+    assert launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, ".\\scripts\\platform\\thozha.py", "start"]}
+    )
+    assert launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, str(launcher.SCRIPT), "start"]}
+    )
+    assert not launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, ".\\scripts\\platform\\other.py", "start"]}
+    )
+
+
 def test_owned_child_tree_is_stopped_without_touching_another_process(tmp_path):
     psutil = launcher.psutil_module()
     child_pid_file = tmp_path / "grandchild.json"
@@ -250,6 +262,23 @@ def test_backend_and_web_envs_use_only_isolated_loopback_configuration(tmp_path)
     assert env["THOZHA_NATIVE_OVERLAY_IPC_ENABLED"] == "0"
     assert env["THOZHA_BACKGROUND_ONLY"] == "1"
     assert "JARVIS_DEV_WORKER_CONFIG" not in env
+
+
+def test_local_web_owner_identity_is_windows_only(tmp_path, monkeypatch):
+    config = {
+        "codex_home": str(tmp_path / "codex"),
+        "owner_id": "owner",
+        "password_hash": "not-a-real-hash",
+        "web_port": 15174,
+    }
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    assert launcher.runtime_environment(tmp_path, config)[
+        "THOZHA_WEB_LOCAL_OWNER_DEVICE"
+    ] == "1"
+    monkeypatch.setattr(launcher.sys, "platform", "darwin")
+    assert "THOZHA_WEB_LOCAL_OWNER_DEVICE" not in launcher.runtime_environment(
+        tmp_path, config
+    )
 
 
 def test_worker_start_requires_private_profile_and_explicit_selected_files(
