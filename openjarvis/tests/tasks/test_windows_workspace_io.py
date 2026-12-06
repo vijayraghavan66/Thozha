@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -31,7 +32,34 @@ def workspace(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
     target = root / "source.py"
-    target.write_bytes(BEFORE)
+    # Hosted Windows runners may create tmp_path files with a token owner or
+    # inherited null DACL that does not satisfy the workspace-import contract.
+    # Give this controlled fixture an explicit current-owner DACL so the tests
+    # exercise journal recovery and ACL preservation rather than runner policy.
+    api = native._api()
+    with (
+        api.parents(target) as parent,
+        api.creation_attributes(directory=False) as attributes,
+    ):
+        handle = api.open_relative(
+            parent,
+            target.name,
+            write=True,
+            attributes=attributes,
+            disposition=2,
+        )
+    try:
+        data = ctypes.create_string_buffer(BEFORE)
+        written = ctypes.c_uint32()
+        api._require(
+            api.kernel.WriteFile(
+                handle, data, len(BEFORE), ctypes.byref(written), None
+            )
+        )
+        if written.value != len(BEFORE):
+            raise OSError("fixture source file write was incomplete")
+    finally:
+        api.kernel.CloseHandle(handle)
     return root, target
 
 
