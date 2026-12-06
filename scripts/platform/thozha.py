@@ -243,6 +243,8 @@ def setup(args) -> int:
         "framework-comparison",
         "--extra",
         "documents",
+        "--extra",
+        "voice",
     ]
     if args.build_rust:
         if not shutil.which("cargo"):

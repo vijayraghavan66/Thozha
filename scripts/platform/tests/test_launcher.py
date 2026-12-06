@@ -65,6 +65,30 @@ def test_read_only_status_does_not_create_state(tmp_path, capsys):
     assert not state.exists()
 
 
+def test_setup_installs_the_local_voice_extra(monkeypatch):
+    commands = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: f"/{name}")
+    monkeypatch.setattr(launcher.subprocess, "check_output", lambda *a, **k: "v22.12.0")
+    monkeypatch.setattr(
+        launcher.subprocess,
+        "run",
+        lambda command, **kwargs: commands.append((command, kwargs)),
+    )
+    args = SimpleNamespace(without_web=False, build_rust=False)
+
+    assert launcher.setup(args) == 0
+
+    uv_command, uv_kwargs = commands[0]
+    assert uv_command[:2] == ["/uv", "sync"]
+    assert "--extra" in uv_command
+    assert uv_command[uv_command.index("--extra") + 1:][0] == "dev"
+    assert any(
+        uv_command[index:index + 2] == ["--extra", "voice"]
+        for index in range(len(uv_command) - 1)
+    )
+    assert uv_kwargs["cwd"] == launcher.BACKEND
+
+
 def test_pid_reuse_is_not_treated_as_the_owned_process():
     record = launcher.process_identity(os.getpid())
     record["created"] -= 10
