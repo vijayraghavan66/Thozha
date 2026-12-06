@@ -110,18 +110,45 @@ class GoalStore:
             except FileNotFoundError:
                 pass
         self.db_path = str(requested)
-        Path(self.db_path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        parent_info = os.stat(Path(self.db_path).parent, follow_symlinks=False)
-        if parent_info.st_uid != os.geteuid() or stat.S_IMODE(parent_info.st_mode) & 0o077:
-            raise GoalValidationError("goal database directory must be private and owner-controlled")
+        if os.name == "nt":
+            from openjarvis.security.private_files import (
+                check_private_directory,
+                check_private_file,
+                ensure_private_directory,
+            )
+
+            try:
+                ensure_private_directory(Path(self.db_path).parent, parents=True)
+                check_private_directory(Path(self.db_path).parent)
+            except OSError as exc:
+                raise GoalValidationError(
+                    "goal database directory must have a private Windows ACL"
+                ) from exc
+        else:
+            Path(self.db_path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent_info = os.stat(Path(self.db_path).parent, follow_symlinks=False)
+            if parent_info.st_uid != os.geteuid() or stat.S_IMODE(parent_info.st_mode) & 0o077:
+                raise GoalValidationError("goal database directory must be private and owner-controlled")
         try:
             file_info = os.lstat(self.db_path)
         except FileNotFoundError:
             file_info = None
         if file_info is not None and (
-            not stat.S_ISREG(file_info.st_mode) or file_info.st_uid != os.geteuid() or file_info.st_nlink != 1
+            not stat.S_ISREG(file_info.st_mode)
+            or file_info.st_nlink != 1
+            or (
+                os.name != "nt"
+                and file_info.st_uid != os.geteuid()
+            )
         ):
             raise GoalValidationError("goal database must be a private owner-owned regular file")
+        if os.name == "nt" and file_info is not None:
+            try:
+                check_private_file(Path(self.db_path))
+            except OSError as exc:
+                raise GoalValidationError(
+                    "goal database must have a private Windows ACL"
+                ) from exc
         self._lock = threading.RLock()
         self._db = sqlite3.connect(self.db_path, timeout=30, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -129,11 +156,12 @@ class GoalStore:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA busy_timeout=30000")
         self._create_schema()
-        os.chmod(self.db_path, 0o600)
-        db_info = os.stat(self.db_path, follow_symlinks=False)
-        if db_info.st_uid != os.geteuid() or stat.S_IMODE(db_info.st_mode) & 0o077:
-            self._db.close()
-            raise GoalValidationError("goal database permissions could not be secured")
+        if os.name != "nt":
+            os.chmod(self.db_path, 0o600)
+            db_info = os.stat(self.db_path, follow_symlinks=False)
+            if db_info.st_uid != os.geteuid() or stat.S_IMODE(db_info.st_mode) & 0o077:
+                self._db.close()
+                raise GoalValidationError("goal database permissions could not be secured")
 
     def close(self) -> None:
         with self._lock:

@@ -148,15 +148,32 @@ class WebSessionStore:
             raise WebAuthConfigurationError(
                 "Web session database must not be a symlink"
             )
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        parent_stat = self.path.parent.stat()
-        if (
-            parent_stat.st_uid != os.geteuid()
-            or stat.S_IMODE(parent_stat.st_mode) & 0o077
-        ):
-            raise WebAuthConfigurationError(
-                "Web session database directory must be owner-only"
+        if os.name == "nt":
+            from openjarvis.security.private_files import (
+                check_private_directory,
+                check_private_file,
+                ensure_private_directory,
             )
+
+            try:
+                ensure_private_directory(self.path.parent, parents=True)
+                check_private_directory(self.path.parent)
+                if self.path.exists():
+                    check_private_file(self.path)
+            except OSError as exc:
+                raise WebAuthConfigurationError(
+                    "Web session database directory and file must use private Windows ACLs"
+                ) from exc
+        else:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent_stat = self.path.parent.stat()
+            if (
+                parent_stat.st_uid != os.geteuid()
+                or stat.S_IMODE(parent_stat.st_mode) & 0o077
+            ):
+                raise WebAuthConfigurationError(
+                    "Web session database directory must be owner-only"
+                )
         self._clock = clock
         self._lock = threading.RLock()
         created_database = not self.path.exists()
@@ -175,9 +192,15 @@ class WebSessionStore:
         )
         self._db.commit()
         try:
-            os.chmod(self.path, 0o600)
-            if stat.S_IMODE(self.path.stat().st_mode) != 0o600:
-                raise OSError("session database mode is not 0600 after chmod")
+            if os.name == "nt":
+                # The protected parent ACL governs the database and SQLite's
+                # WAL sidecars. Reopening the live DB for an ACL check would
+                # conflict with SQLite's exclusive Windows sharing mode.
+                pass
+            else:
+                os.chmod(self.path, 0o600)
+                if stat.S_IMODE(self.path.stat().st_mode) != 0o600:
+                    raise OSError("session database mode is not 0600 after chmod")
         except OSError as exc:
             self._db.close()
             if created_database:
@@ -189,8 +212,9 @@ class WebSessionStore:
                     except OSError:
                         # The owner-only parent remains the fallback protection.
                         pass
+            policy = "a private Windows ACL" if os.name == "nt" else "mode 0600"
             raise WebAuthConfigurationError(
-                "Web session database must be restricted to mode 0600"
+                f"Web session database must be restricted to {policy}"
             ) from exc
 
     def create(
