@@ -652,6 +652,16 @@ def runtime_environment(
 
 
 def doctor(state: Path) -> int:
+    worker_profile_loaded = False
+    run_record_path = state / "run.json"
+    if run_record_path.exists():
+        run_record = read_json(run_record_path)
+        if run_record.get("checkout") != str(ROOT):
+            raise LauncherError("Run record belongs to another checkout.")
+        worker_profile_loaded = (
+            run_record.get("worker_profile_loaded") is True
+            and matching_process(run_record["manager"]) is not None
+        )
     checks = {
         "platform": sys.platform,
         "python": sys.version.split()[0],
@@ -660,7 +670,10 @@ def doctor(state: Path) -> int:
         "node": bool(shutil.which("node")),
         "config_present": (state / "config.json").is_file(),
         "native_desktop_acceptance": "not_checked",
-        "worker": "not_configured_by_launcher",
+        "worker": "loaded_by_launcher"
+        if worker_profile_loaded
+        else "not_configured_by_launcher",
+        "worker_profile_loaded": worker_profile_loaded,
     }
     for module in ("fastapi", "uvicorn", "psutil", "openai_codex", "openjarvis_rust"):
         checks[module] = importlib.util.find_spec(module) is not None

@@ -65,6 +65,43 @@ def test_read_only_status_does_not_create_state(tmp_path, capsys):
     assert not state.exists()
 
 
+def test_doctor_reports_worker_profile_from_active_run_without_exposing_path(
+    tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "state"
+    launcher.protect_directory(state)
+    launcher.write_json(
+        state / "config.json",
+        {
+            "format": launcher.FORMAT,
+            "checkout": str(launcher.ROOT),
+            "owner_id": "fixture-owner",
+            "password_hash": "pbkdf2_sha256$fixture",
+            "codex_home": str(tmp_path / "codex-home"),
+            "api_port": 18000,
+            "web_port": 15174,
+        },
+    )
+    launcher.write_json(
+        state / "run.json",
+        {
+            "checkout": str(launcher.ROOT),
+            "manager": launcher.process_identity(os.getpid()),
+            "worker_profile_loaded": True,
+            "worker_config": str(tmp_path / "private-worker-profile.json"),
+        },
+    )
+    monkeypatch.setattr(launcher.shutil, "which", lambda _: "node")
+
+    assert launcher.doctor(state) == 0
+
+    output = capsys.readouterr().out
+    checks = json.loads(output)
+    assert checks["worker_profile_loaded"] is True
+    assert checks["worker"] == "loaded_by_launcher"
+    assert str(tmp_path / "private-worker-profile.json") not in output
+
+
 def test_setup_installs_the_local_voice_extra(monkeypatch):
     commands = []
     monkeypatch.setattr(launcher.shutil, "which", lambda name: f"/{name}")
