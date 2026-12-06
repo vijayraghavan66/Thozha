@@ -12,7 +12,9 @@ an adopted dependency. Record every actual reuse before copying or vendoring it.
 - Existing Thozha checkout: `/Users/vijay-25589/Documents/Jarvis-Lab/Thozha`.
   Do not edit it from this branch.
 - Development branch: `thozha-3.0`, created as a separate local worktree at
-  `/Users/vijay-25589/Projects/Thozha-3.0`.
+  `/Users/vijay-25589/Projects/Thozha-3.0`, then pushed to the user's
+  `vijayraghavan66/Thozha` repository as its own branch. It is not merged into
+  `main` or Revenue Mode.
 
 ## Reviewed sources
 
@@ -37,3 +39,4 @@ CLI authentication files.
 | Date | Change | Provenance |
 |---|---|---|
 | 2026-12-06 | Created `thozha-3.0` from verified Mark upstream commit; carried forward the user's local working fixes and introduced a calmer optional appearance while preserving the original HUD toggle. | Mark LVIII upstream plus local changes in the user's Mark checkout. |
+| 2026-12-06 | Pushed the isolated baseline checkpoint `edf0d94` to `vijayraghavan66/Thozha:thozha-3.0`; no pull request or merge was created. | User-authorized HTTPS Git push. |

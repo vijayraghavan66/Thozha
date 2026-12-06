@@ -83,7 +83,8 @@ runtime. Add only bounded background execution behind existing interfaces:
 - Separate automated results from physical Mac, Windows, microphone and Android
   verification.
 - Measure voice latency, task startup, memory and idle resource use.
-- Keep this branch local until the owner chooses an authorized destination.
+- Keep incremental checkpoints on the user-owned `thozha-3.0` branch. Do not
+  open a pull request or merge into `main` unless separately requested.
 
 ## Current limitations to carry into implementation planning
 
