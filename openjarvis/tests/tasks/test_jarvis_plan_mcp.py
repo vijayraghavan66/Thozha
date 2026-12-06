@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -294,4 +295,79 @@ def test_plan_workspace_rejects_symlink_at_each_path_component(
         str(home / "Documents" / "Jarvis-Lab" / "agent-evaluation" / "taskflow"),
     )
     with pytest.raises(PermissionError, match="symlink"):
+        jarvis_plan_mcp._workspace_root()
+
+
+@pytest.fixture
+def pinned_worker_workspace(assistant_world, monkeypatch):
+    """A real private profile, with inert key bytes and no worker connection."""
+    from openjarvis.security.private_files import (
+        ensure_private_directory,
+        write_private_bytes,
+    )
+
+    directory = assistant_world["tmp"] / "private-worker"
+    ensure_private_directory(directory)
+    identity = directory / "key"
+    hosts = directory / "known_hosts"
+    profile = directory / "worker.json"
+    write_private_bytes(identity, b"inert test key; never sent to SSH")
+    write_private_bytes(hosts, b"[192.0.2.11]:22 ssh-ed25519 fixture\n")
+    fields = {
+        "identity_file": str(identity),
+        "known_hosts_file": str(hosts),
+        "workspace_root": str(assistant_world["workspace"]),
+        "profile_version": 1,
+        "host": "192.0.2.11",
+        "port": 22,
+        "ssh_user": "thozha_admin",
+        "worker_path": "/usr/local/libexec/jarvis-dev-worker.py",
+        "guest_workspace_root": "/workspace/thozha",
+        "architecture": "x86_64",
+        "worker_user": "codex",
+        "expected_marker_sha256": hashlib.sha256(b"test marker").hexdigest(),
+        "host_only_sentinel_path": "/root/thozha-host-only-canary",
+    }
+    write_private_bytes(profile, json.dumps(fields).encode())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile))
+    return profile
+
+
+@pytest.mark.parametrize("explicit_workspace", [False, True])
+def test_pinned_worker_profile_binds_plan_without_execution_authority(
+    assistant_world, pinned_worker_workspace, monkeypatch, explicit_workspace
+):
+    if not explicit_workspace:
+        monkeypatch.delenv("JARVIS_DEV_WORKSPACE")
+
+    assert jarvis_plan_mcp._workspace_root() == assistant_world["workspace"].resolve()
+    result = _content(propose_plan({"plan": PLAN}, store=assistant_world["store"]))
+    assert result["status"] == "PLAN_PROPOSED"
+    assert result["plan"]["workspace_root"] == str(
+        assistant_world["workspace"].resolve()
+    )
+    assert result["execution_authorized"] is False
+    assert result["capability_issued"] is False
+    assert assistant_world["store"].pending_approvals() == []
+    assert not (assistant_world["tmp"] / "capabilities.db").exists()
+
+
+def test_pinned_worker_profile_refuses_a_different_plan_workspace(
+    assistant_world, pinned_worker_workspace, monkeypatch
+):
+    other = assistant_world["tmp"] / "other-owner-project"
+    other.mkdir()
+    monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(other))
+    with pytest.raises(PermissionError, match="differs from the pinned"):
+        jarvis_plan_mcp._workspace_root()
+    assert assistant_world["store"].pending_approvals() == []
+
+
+def test_unavailable_pinned_worker_profile_has_no_legacy_fallback(
+    assistant_world, pinned_worker_workspace
+):
+    pinned_worker_workspace.unlink()
+    with pytest.raises(
+        PermissionError, match="configured plan workspace is unavailable"
+    ):
         jarvis_plan_mcp._workspace_root()

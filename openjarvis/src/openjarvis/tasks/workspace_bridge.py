@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import base64
 import difflib
-import fcntl
 import hashlib
 import json
 import os
 import re
 import stat
+import sys
 import uuid
 from contextlib import contextmanager
 from typing import Any
@@ -22,6 +22,8 @@ from openjarvis.tasks.dev_capability import (
     CapabilityError,
     _check_relative,
     canonical_workspace,
+    require_workspace_io,
+    require_workspace_patch_io,
 )
 from openjarvis.tasks.supervisor import SupervisorStore, operation_digest
 from openjarvis.tasks.workspace_snapshot import snapshot_files, snapshot_manifest
@@ -43,8 +45,26 @@ def _ensure_schema(store: SupervisorStore) -> None:
             task_id TEXT PRIMARY KEY REFERENCES tasks(id),
             workspace_id TEXT NOT NULL REFERENCES authorized_workspaces(workspace_id),
             manifest_json TEXT NOT NULL, snapshot_json TEXT NOT NULL,
-            state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"""
+            state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            worker_binding_version INTEGER NOT NULL DEFAULT 0,
+            worker_profile_sha256 TEXT)"""
         )
+        snapshot_columns = {
+            row["name"]
+            for row in db.execute("PRAGMA table_info(workspace_task_snapshots)")
+        }
+        if "worker_binding_version" not in snapshot_columns:
+            # Existing snapshots may already have contacted a worker even when
+            # staging was interrupted. Never attach them to the current profile.
+            db.execute(
+                "ALTER TABLE workspace_task_snapshots ADD COLUMN "
+                "worker_binding_version INTEGER NOT NULL DEFAULT 0"
+            )
+        if "worker_profile_sha256" not in snapshot_columns:
+            db.execute(
+                "ALTER TABLE workspace_task_snapshots ADD COLUMN "
+                "worker_profile_sha256 TEXT"
+            )
         db.execute(
             """CREATE TABLE IF NOT EXISTS workspace_patches(
             patch_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -62,11 +82,19 @@ def _ensure_schema(store: SupervisorStore) -> None:
 @contextmanager
 def _exclusive_patch_import(db_path: str, patch_id: str):
     """Serialize import and recovery across threads and server processes."""
+    require_workspace_io()
     if not re.fullmatch(r"[0-9a-f]{32}", patch_id):
         raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
     lock_path = os.path.join(
         os.path.dirname(os.path.abspath(db_path)), f".workspace-patch-{patch_id}.lock"
     )
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import exclusive_lock
+        with exclusive_lock(lock_path):
+            yield
+        return
+    import fcntl  # POSIX-only implementation, after the platform dispatch.
+
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
@@ -181,8 +209,8 @@ class WorkspaceRegistry:
             db.execute(
                 "INSERT INTO workspace_task_snapshots("
                 "task_id,workspace_id,manifest_json,snapshot_json,state,"
-                "created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET "
+                "created_at,updated_at,worker_binding_version) "
+                "VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(task_id) DO UPDATE SET "
                 "workspace_id=excluded.workspace_id, "
                 "manifest_json=excluded.manifest_json, "
                 "snapshot_json=excluded.snapshot_json, state='SNAPSHOTTED', "
@@ -220,6 +248,164 @@ class WorkspaceRegistry:
             "total_bytes": sum(map(len, files.values())),
         }
 
+    @staticmethod
+    def _worker_binding_row(db, task_id: str, owner_actor: str):
+        row = db.execute(
+            "SELECT s.workspace_id,s.state,s.worker_binding_version,s.worker_profile_sha256,"
+            "w.owner_actor,w.scope,w.revoked_at,t.state AS task_state,"
+            "r.owner_actor AS run_owner FROM workspace_task_snapshots s "
+            "JOIN authorized_workspaces w USING(workspace_id) "
+            "JOIN tasks t ON t.id=s.task_id "
+            "JOIN link_task_runs r ON r.task_id=s.task_id WHERE s.task_id=?",
+            (task_id,),
+        ).fetchone()
+        if (
+            row is None
+            or row["owner_actor"] != owner_actor
+            or row["run_owner"] != owner_actor
+            or row["scope"] != "development"
+        ):
+            raise CapabilityError(
+                "WORKSPACE_NOT_AUTHORIZED", "worker binding has no matching owner task"
+            )
+        return row
+
+    def bound_worker_profile(self, task_id: str, owner_actor: str) -> str:
+        """Return only the aggregate identity already durably bound to this task."""
+        with self.supervisor._lock:
+            row = self._worker_binding_row(self.supervisor._db, task_id, owner_actor)
+            digest = row["worker_profile_sha256"]
+            if row["worker_binding_version"] != 1 or not re.fullmatch(
+                r"[0-9a-f]{64}", digest or ""
+            ):
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "worker identity is unknown; existing guest cleanup needs review",
+                )
+            return str(digest)
+
+    def bind_worker_profile(
+        self, task_id: str, owner_actor: str, fingerprint: str
+    ) -> None:
+        """Bind a new snapshot before any transport, or validate its existing pin."""
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", fingerprint
+        ):
+            raise CapabilityError(
+                "WORKER_PROFILE_INVALID", "worker fingerprint is invalid"
+            )
+        with self.supervisor._tx() as db:
+            row = self._worker_binding_row(db, task_id, owner_actor)
+            if (
+                row["revoked_at"] is not None
+                or row["task_state"] not in {
+                    "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"
+                }
+                or row["state"] not in {"SNAPSHOTTED", "STAGED"}
+            ):
+                raise CapabilityError("TASK_INACTIVE", "task cannot enter its worker")
+            previous = row["worker_profile_sha256"]
+            if row["worker_binding_version"] != 1 or (
+                previous is None and row["state"] != "SNAPSHOTTED"
+            ):
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "legacy or staged workspace has no trustworthy worker binding",
+                )
+            if previous is not None:
+                if previous != fingerprint:
+                    raise CapabilityError(
+                        "WORKER_PROFILE_MISMATCH",
+                        "configured worker differs from this task's bound identity",
+                    )
+                return
+            now = __import__(
+                "openjarvis.tasks.supervisor", fromlist=["utc_now"]
+            ).utc_now()
+            db.execute(
+                "UPDATE workspace_task_snapshots SET "
+                "worker_profile_sha256=?,updated_at=? "
+                "WHERE task_id=? AND worker_profile_sha256 IS NULL",
+                (fingerprint, now, task_id),
+            )
+            self.supervisor._event(
+                db, task_id, "workspace.worker_profile_bound",
+                {"binding_version": 1, "worker_profile_sha256": fingerprint},
+            )
+
+    def validate_worker_profile(
+        self, task_id: str, owner_actor: str, fingerprint: str, *,
+        for_cleanup: bool = False,
+    ) -> None:
+        """Never establish or change a binding while running or cleaning a guest."""
+        if not isinstance(fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", fingerprint
+        ):
+            raise CapabilityError(
+                "WORKER_PROFILE_INVALID", "worker fingerprint is invalid"
+            )
+        with self.supervisor._lock:
+            row = self._worker_binding_row(self.supervisor._db, task_id, owner_actor)
+            if row["worker_binding_version"] != 1 or not row["worker_profile_sha256"]:
+                raise CapabilityError(
+                    "WORKER_PROFILE_UNBOUND",
+                    "worker identity is unknown; existing guest cleanup needs review",
+                )
+            if row["worker_profile_sha256"] != fingerprint:
+                raise CapabilityError(
+                    "WORKER_PROFILE_MISMATCH",
+                    "configured worker differs from this task's bound identity",
+                )
+            if not for_cleanup and (
+                row["revoked_at"] is not None
+                or row["task_state"] not in {
+                    "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL"
+                }
+                or row["state"] not in {"SNAPSHOTTED", "STAGED"}
+            ):
+                raise CapabilityError("TASK_INACTIVE", "task cannot enter its worker")
+
+    def complete_unstarted_worker_cleanup(
+        self, task_id: str, owner_actor: str
+    ) -> bool:
+        """Close a new snapshot with durable proof that no worker was contacted.
+
+        Legacy rows, missing/deleted bindings, and any staging evidence are
+        ambiguous. Those still require their original worker or owner review.
+        """
+        with self.supervisor._tx() as db:
+            row = self._worker_binding_row(db, task_id, owner_actor)
+            if (
+                row["worker_binding_version"] != 1
+                or row["worker_profile_sha256"] is not None
+                or row["state"] not in {"SNAPSHOTTED", "CLEANUP_PENDING"}
+                or row["task_state"] not in {
+                    "CANCELLED", "FAILED", "COMPLETED", "REJECTED", "PAUSED"
+                }
+                or db.execute(
+                    "SELECT 1 FROM task_events WHERE task_id=? AND event_type IN "
+                    "('workspace.worker_profile_bound','workspace.snapshot_staged') "
+                    "LIMIT 1", (task_id,),
+                ).fetchone()
+            ):
+                return False
+            now = __import__(
+                "openjarvis.tasks.supervisor", fromlist=["utc_now"]
+            ).utc_now()
+            db.execute(
+                "UPDATE workspace_task_snapshots SET state='CANCELLED',updated_at=? "
+                "WHERE task_id=?", (now, task_id),
+            )
+            self.supervisor._event(
+                db, task_id, "workspace.guest_cleanup_completed",
+                {
+                    "workspace_id": row["workspace_id"],
+                    "reason": "worker_never_started",
+                    "remote_cleanup_performed": False,
+                },
+            )
+            return True
+
     def snapshot_for_task(
         self, task_id: str, owner_actor: str, *, require_staged: bool = False
     ) -> tuple[str, dict[str, bytes], dict[str, str]]:
@@ -241,11 +427,6 @@ class WorkspaceRegistry:
                 "WORKSPACE_NOT_AUTHORIZED",
                 "task has no active owner-authorized workspace",
             )
-        if require_staged and row["state"] != "STAGED":
-            raise CapabilityError(
-                "WORKSPACE_NOT_STAGED",
-                "workspace snapshot has not been staged into the guest",
-            )
         if row["task_state"] not in {
             "CREATED",
             "PLANNING",
@@ -255,6 +436,11 @@ class WorkspaceRegistry:
         }:
             raise CapabilityError(
                 "TASK_INACTIVE", "workspace is not staged for an active supervisor task"
+            )
+        if require_staged and row["state"] != "STAGED":
+            raise CapabilityError(
+                "WORKSPACE_NOT_STAGED",
+                "workspace snapshot has not been staged into the guest",
             )
         encoded = json.loads(row["snapshot_json"])
         files = {
@@ -413,7 +599,9 @@ class WorkspaceRegistry:
         with self.supervisor._lock:
             rows = self.supervisor._db.execute(
                 "SELECT patch_id FROM workspace_patches "
-                "WHERE state IN ('IMPORTING','IMPORT_RECOVERY_PENDING') "
+                "WHERE (state IN ('IMPORTING','IMPORT_RECOVERY_PENDING') "
+                + ("OR (state='IMPORTED' AND import_journal_json IS NOT NULL) " if sys.platform == "win32" else "")
+                + ") "
                 "ORDER BY created_at,patch_id LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -441,9 +629,12 @@ class WorkspaceRegistry:
                 "WHERE p.patch_id=?",
                 (patch_id,),
             ).fetchone()
-            if row is None or row["state"] not in {
-                "IMPORTING", "IMPORT_RECOVERY_PENDING"
-            }:
+            states = {"IMPORTING", "IMPORT_RECOVERY_PENDING"}
+            if sys.platform == "win32":
+                states.add("IMPORTED")
+            if row is None or row["state"] not in states or (
+                row["state"] == "IMPORTED" and not row["import_journal_json"]
+            ):
                 return "recovered"
             task_id = str(row["task_id"])
             workspace_id = str(row["workspace_id"])
@@ -510,6 +701,41 @@ class WorkspaceRegistry:
                 return "conflicts"
 
             root = canonical_workspace(row["canonical_root"])
+            if sys.platform == "win32":
+                from openjarvis.tasks.windows_workspace_io import finalize_file, recover_file
+
+                committed = row["state"] == "IMPORTED"
+                try:
+                    if committed:
+                        for rel in sorted(contents):
+                            finalize_file(root, rel, original[rel], contents[rel], patch_id=patch_id)
+                    else:
+                        for rel in sorted(contents):
+                            recover_file(root, rel, original[rel], contents[rel], patch_id=patch_id, check_only=True)
+                        for rel in sorted(contents):
+                            recover_file(root, rel, original[rel], contents[rel], patch_id=patch_id)
+                except Exception as exc:
+                    conflict = isinstance(exc, CapabilityError) and exc.code == "PATCH_RECOVERY_CONFLICT"
+                    if not committed:
+                        db.execute(
+                            "UPDATE workspace_patches SET state=? WHERE patch_id=?",
+                            ("IMPORT_RECOVERY_CONFLICT" if conflict else "IMPORT_RECOVERY_PENDING", patch_id),
+                        )
+                    self.supervisor._event(
+                        db, task_id, "workspace.patch_import_recovery_pending",
+                        {"patch_id": patch_id, "error_type": type(exc).__name__, "committed": committed},
+                    )
+                    return "conflicts" if conflict else "pending"
+                db.execute(
+                    "UPDATE workspace_patches SET state=?,import_journal_json=NULL WHERE patch_id=?",
+                    ("IMPORTED" if committed else "EXPORTED", patch_id),
+                )
+                self.supervisor._event(
+                    db, task_id, "workspace.patch_import_recovered",
+                    {"workspace_id": workspace_id, "patch_id": patch_id, "patch_sha256": digest,
+                     "restored_files": [] if committed else sorted(contents), "committed": committed},
+                )
+                return "recovered"
             plans: list[tuple[str, bytes, bytes]] = []
             try:
                 # Preflight all files before the first rollback write. A file
@@ -716,6 +942,7 @@ class WorkspaceRegistry:
     def apply_approved_patch(
         self, task_id: str, owner_actor: str, patch: dict[str, Any], *, approval_id: str
     ) -> dict[str, Any]:
+        require_workspace_patch_io()
         patch_id = patch.get("patch_id") if isinstance(patch, dict) else None
         if not isinstance(patch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", patch_id):
             raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
@@ -749,6 +976,7 @@ class WorkspaceRegistry:
         capability_id: str,
     ) -> dict[str, Any]:
         """Import a verified patch inside the task's original selected-file scope."""
+        require_workspace_patch_io()
         patch_id = patch.get("patch_id") if isinstance(patch, dict) else None
         if not isinstance(patch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", patch_id):
             raise CapabilityError("PATCH_INVALID", "patch identity is invalid")
@@ -1046,6 +1274,13 @@ class WorkspaceRegistry:
                 def rollback_attempted() -> list[str]:
                     failures: list[str] = []
                     for changed_rel in reversed(attempted):
+                        if sys.platform == "win32":
+                            from openjarvis.tasks.windows_workspace_io import recover_file
+                            try:
+                                recover_file(root, changed_rel, original[changed_rel], contents[changed_rel], patch_id=patch_id)
+                            except Exception as rollback_exc:
+                                failures.append(type(rollback_exc).__name__)
+                            continue
                         try:
                             _verify_current(root, changed_rel, contents[changed_rel])
                         except CapabilityError:
@@ -1089,7 +1324,10 @@ class WorkspaceRegistry:
                         # Track before the call because a parent-directory fsync
                         # error can be reported after os.replace already succeeded.
                         attempted.append(rel)
-                        _atomic_replace(root, rel, original[rel], new_content)
+                        if sys.platform == "win32":
+                            _atomic_replace(root, rel, original[rel], new_content, patch_id=patch_id)
+                        else:
+                            _atomic_replace(root, rel, original[rel], new_content)
                 except Exception as exc:
                     rollback_errors = rollback_attempted()
                     if rollback_errors:
@@ -1134,8 +1372,9 @@ class WorkspaceRegistry:
                         )
                 else:
                     updated = db.execute(
-                        "UPDATE workspace_patches SET state='IMPORTED',import_journal_json=NULL "
-                        "WHERE patch_id=? AND task_id=? AND state='IMPORTING'",
+                        "UPDATE workspace_patches SET state='IMPORTED'"
+                        + (" " if sys.platform == "win32" else ",import_journal_json=NULL ")
+                        + "WHERE patch_id=? AND task_id=? AND state='IMPORTING'",
                         (patch_id, task_id),
                     ).rowcount
                     if updated != 1:
@@ -1165,6 +1404,15 @@ class WorkspaceRegistry:
                         )
         if failure is not None:
             raise failure
+        if sys.platform == "win32":
+            # Cleanup follows the durable IMPORTED commit. Interrupted cleanup
+            # is retried at startup; it never moves or overwrites the live target.
+            try:
+                self._recover_incomplete_patch_import(patch_id)
+            except Exception:
+                # A moved/unavailable root cannot turn a committed import into
+                # an apparent failure. Its durable journal remains pending.
+                pass
         return {
             "workspace_id": workspace_id,
             "patch_sha256": digest,
@@ -1172,8 +1420,13 @@ class WorkspaceRegistry:
         }
 
 
-def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes) -> None:
-    """Replace one registered file via dirfds after rechecking its baseline identity."""
+def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes, *, patch_id: str | None = None) -> None:
+    """POSIX atomic rename; Windows uses the explicit recoverable two-rename protocol."""
+    require_workspace_patch_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import replace_file
+        replace_file(root, relative, expected_old, new, patch_id=patch_id)
+        return
     parts = _check_relative(relative)
     if len(new) > MAX_SNAPSHOT_BYTES:
         raise CapabilityError("PATCH_LIMIT", "patched file exceeds the size limit")
@@ -1212,6 +1465,12 @@ def _atomic_replace(root: str, relative: str, expected_old: bytes, new: bytes) -
 
 
 def _verify_current(root: str, relative: str, expected: bytes) -> None:
+    require_workspace_io()
+    if sys.platform == "win32":
+        from openjarvis.tasks.windows_workspace_io import read_file
+        if read_file(root, relative, MAX_SNAPSHOT_BYTES) != expected:
+            raise CapabilityError("PATCH_STALE", "workspace file changed since snapshot")
+        return
     parts = _check_relative(relative)
     fds: list[int] = []
     try:
@@ -1231,6 +1490,7 @@ def _verify_current(root: str, relative: str, expected: bytes) -> None:
 
 
 def _verify_current_at(parent_fd: int, name: str, expected: bytes) -> int:
+    require_workspace_io()
     try:
         oldfd = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd

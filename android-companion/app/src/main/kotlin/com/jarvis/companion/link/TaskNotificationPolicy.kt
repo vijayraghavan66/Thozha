@@ -2,7 +2,7 @@ package com.jarvis.companion.link
 
 /** Pure notification gate: only real persisted lifecycle events qualify, keyed for deduplication. */
 object TaskNotificationPolicy {
-    private val notifyStates = setOf("RUNNING", "FAILED", "COMPLETED", "CANCELLED", "REJECTED")
+    private val notifyStates = setOf("RUNNING", "FAILED", "COMPLETED", "CANCELLED", "REJECTED", "EXPIRED", "INDETERMINATE", "NEEDS_REVIEW")
     const val MAX_TRACKED_EVENTS = 500
     const val MAX_NOTIFICATIONS_PER_REFRESH = 8
 
@@ -10,16 +10,24 @@ object TaskNotificationPolicy {
     data class NotificationBatch(val eventsToNotify: List<NotificationEvent>, val seenKeys: Set<String>)
 
     fun eventKey(event: Map<String, Any>): String? {
-        val id = event["task_id"] as? String ?: return null
         val state = ((event["state"] ?: event["status"]) as? String)?.uppercase() ?: return null
         if (state !in notifyStates) return null
+        return lifecycleKey(event)
+    }
+
+    private fun lifecycleKey(event: Map<String, Any>): String? {
+        val id = event["task_id"] as? String ?: return null
+        val state = ((event["state"] ?: event["status"]) as? String)?.uppercase() ?: return null
+        if (id.isBlank() || id.length > 128 || !state.matches(Regex("[A-Z_]{1,48}"))) return null
         val sequence = event["event_seq"]?.toString() ?: event["received_at_unix_ms"]?.toString()
             ?: event["timestamp_unix_ms"]?.toString() ?: event["event_id"]?.toString() ?: return null
+        if (sequence.length > 256) return null
         return "$id:$state:$sequence"
     }
 
     /**
-     * Collapses a refresh snapshot to its latest alert-worthy event per task. Mark every candidate
+     * Select the latest actual event before checking alert eligibility, so terminal/waiting states
+     * cannot leave an older RUNNING notification queued. Mark every candidate
      * as seen, but enqueue at most a small notification burst. Large history snapshots must never
      * clear the dedupe set while iterating or re-notify old events on each refresh.
      */
@@ -30,7 +38,7 @@ object TaskNotificationPolicy {
     ): NotificationBatch {
         val latestByTask = linkedMapOf<String, NotificationEvent>()
         updates.forEach { event ->
-            val key = eventKey(event) ?: return@forEach
+            val key = lifecycleKey(event) ?: return@forEach
             val taskId = event["task_id"] as? String ?: return@forEach
             val state = ((event["state"] ?: event["status"]) as? String)?.uppercase() ?: return@forEach
             // Moving an existing task to the end preserves snapshot order when the inputs contain
@@ -42,7 +50,7 @@ object TaskNotificationPolicy {
         val candidateKeys = candidates.mapTo(linkedSetOf()) { it.eventKey }
         if (!baselineInitialized) return NotificationBatch(emptyList(), candidateKeys)
 
-        val unseen = candidates.filter { it.eventKey !in previousSeen }
+        val unseen = candidates.filter { it.state in notifyStates && it.eventKey !in previousSeen }
         val nextSeen = LinkedHashSet(previousSeen)
         candidates.forEach { candidate ->
             // Replace the older lifecycle key for this task so storage remains bounded by task count.

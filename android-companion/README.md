@@ -1,8 +1,8 @@
 # Thozha Android
 
-Native Kotlin and Jetpack Compose companion for the Mac-side OpenJarvis supervisor. Thozha is local-first: the raw Mac API stays on loopback, and the phone connects through a narrow HTTPS gateway on the same private network. The existing USB/ADB-reverse route remains a recovery path. Telegram is optional remote access.
+Native Kotlin and Jetpack Compose companion for the paired Thozha/OpenJarvis supervisor. Thozha is local-first: the raw host API stays on loopback, and the phone connects through a narrow HTTPS gateway on a private network. The existing USB/ADB-reverse route remains a recovery path. Telegram is optional remote access.
 
-**Current state:** The signed local-Wi-Fi invitation parser, TLS pin validation, local pairing client and four-destination UI are implemented on the Android branch. The matching Mac gateway v2 implementation is isolated for review and has not yet been integrated into the canonical OpenJarvis checkout or enabled in production. Do not claim first-pair Wi-Fi is end-to-end until those server changes are integrated and a disposable pairing test passes.
+**Current source:** Signed local-Wi-Fi pairing, TLS pin validation, profile-bound notification routing and the personal assistant UI are integrated, with a separate Revenue destination. Source, JVM and APK build evidence do not establish physical pairing, notification delivery or Vivo mobile-data acceptance. See [NOTIFICATIONS.md](NOTIFICATIONS.md) and [REVENUE_MODE.md](REVENUE_MODE.md) for the implemented behavior and remaining device checks.
 
 ## Build and install
 
@@ -25,6 +25,7 @@ Do not clear app data or uninstall the app to update it. The package remains `co
 - **Home:** assistant overview, real connection state, active task/progress summaries, and request composer.
 - **Chat:** persistent assistant conversation with actual task results.
 - **Tasks:** Activity and exact-operation approval review.
+- **Revenue:** separate business overview, exact proposal/delivery review, jobs, customers, deadlines, financial records and optional business alerts. See [REVENUE_MODE.md](REVENUE_MODE.md).
 - **Devices:** paired Mac status, local Wi-Fi state, and optional Telegram remote access.
 - **Settings:** appearance, accessibility, notifications, local model, privacy, and advanced setup.
 
@@ -39,7 +40,7 @@ The Mac creates invitations through its loopback owner UI. The QR contains no pe
 - The opt-in Wi-Fi gateway exposes only invitation-ID-scoped completion, status and claim routes before pairing. It does not expose invitation creation, pending-device enumeration, Mac decisions, raw API routes, documentation or arbitrary proxy paths.
 - The Mac retains the final local Confirm/Reject step. Only the approved one-time claim can return a device token; token and pins are encrypted with Android Keystore.
 
-The v2 backend is not yet live or enabled. See the current checkpoint in `~/Documents/Jarvis-Lab/PROGRESS.md` before testing new-device pairing.
+The host gateway must be explicitly configured and enabled. Pairing still requires the host owner's confirmation; no source or build check automatically enrolls a real phone.
 
 ## Local and optional remote operation
 
@@ -51,10 +52,12 @@ The v2 backend is not yet live or enabled. See the current checkpoint in `~/Docu
 
 ## Verification
 
+Notification opt-in, exact profile-bound routing, task milestone behavior, and the remaining device checks are documented in [NOTIFICATIONS.md](NOTIFICATIONS.md). The Firebase adapter is optional; a build without a real `app/google-services.json` keeps cloud push disabled.
+
 Focused Android protocol and identity checks:
 
     ./gradlew :app:verifyPairingInvitationProtocol :app:verifyMigrationIdentity :app:verifyLocalGatewayRouting
 
-Other checks include `:app:verifyPresentation`, `:app:verifyLinkProtocol`, `:app:testDebugUnitTest`, and `:app:assembleDebug`. The current project has JVM assertion harnesses; the Gradle JUnit task may report zero discovered JUnit cases. See `PROGRESS.md` for actual test counts and device evidence.
+Other checks include `:app:verifyPresentation`, `:app:verifyLinkProtocol`, `:app:verifyTaskNotifications`, `:app:testDebugUnitTest`, and `:app:assembleDebug`. The project has both JUnit tests and explicit JVM assertion harnesses. The production notification policies and Link protocol also run without the Android SDK using `bash android-companion/gradlew -p scripts/cloud/android-contracts check` from the repository root. An SDK-free contract run does not establish APK or device acceptance.
 
 The Mac supervisor remains authoritative for pairing expiry, replay protection, device revocation, task ownership, approval digest matching and privileged tool authorization.

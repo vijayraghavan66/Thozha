@@ -1,0 +1,355 @@
+name: Thozha source verification
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/production-integration']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thozha-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.paths.outputs.backend }}
+      web: ${{ steps.paths.outputs.web }}
+      windows: ${{ steps.paths.outputs.windows }}
+      macos: ${{ steps.paths.outputs.macos }}
+      android: ${{ steps.paths.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        run: python3 scripts/cloud/changed_components.py
+
+  linux-backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: openjarvis
+    env:
+      OPENJARVIS_NO_UPDATE_CHECK: '1'
+      PYTHONPATH: ${{ github.workspace }}/jarvis-link/host/src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: openjarvis/uv.lock
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: openjarvis/rust -> target
+      - name: Install OCR runtime
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y tesseract-ocr
+      - name: Install locked backend and its real Rust extension
+        run: uv sync --locked --python 3.12 --extra dev --extra server --extra inference-cloud --extra codex-sdk --extra framework-comparison --extra documents --group desktop-native
+      - name: Verify extension import
+        run: uv run --no-sync python -c "import openjarvis_rust; print('Compiled backend extension imports')"
+      - name: Check Python syntax and undefined names
+        run: uv run --no-sync ruff check src tests ../scripts/platform ../scripts/cloud --select E9,F63,F7,F82
+      - name: Launcher process and state tests
+        run: uv run --no-sync pytest ../scripts/platform/tests -q --junitxml=launcher-junit.xml
+      - name: Credential-free backend regression suite
+        # These markers require external credentials, hardware, a model server,
+        # Docker, or hosted compute. Existing unmarked failures remain failures.
+        run: >-
+          uv run --no-sync pytest tests -n 2 -q --tb=short
+          -m 'not live and not cloud and not hub and not live_channel and not live_external and not docker and not modal and not nvidia and not amd and not apple and not macos15'
+          --junitxml=backend-junit.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-test-results
+          path: openjarvis/*-junit.xml
+          if-no-files-found: warn
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    env:
+      THOZHA_E2E_PYTHON: ${{ github.workspace }}/openjarvis/.venv/bin/python
+      PYTHONPATH: ${{ github.workspace }}/jarvis-link/host/src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: openjarvis/uv.lock
+      - name: Install fixture backend dependencies
+        working-directory: openjarvis
+        run: uv sync --locked --python 3.12 --extra server --extra documents
+      - name: Install OCR runtime
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y tesseract-ocr
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Browser fixture acceptance (one worker, no provider credentials)
+        run: npm run test:e2e -- --workers=1
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: web-failure-evidence
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: warn
+
+  windows-backend:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: openjarvis
+    env:
+      OPENJARVIS_NO_UPDATE_CHECK: '1'
+      PYTHONPATH: ${{ github.workspace }}/jarvis-link/host/src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: openjarvis/uv.lock
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: openjarvis/rust -> target
+      - name: Install locked Windows backend dependencies
+        run: uv sync --locked --python 3.12 --extra dev --extra server --extra inference-cloud --extra codex-sdk --extra documents --group desktop-native
+      - name: Verify actual Windows runtime imports
+        run: uv run --no-sync python -c "import sys,openjarvis_rust; assert sys.platform == 'win32'; print('Windows native extension imports')"
+      - name: Compile Windows helper and run deterministic self-test
+        # This validates compilation/protocol geometry, never live UI/input.
+        run: '& ./src/openjarvis/windows_control/build.ps1'
+      - name: Windows prerequisite and portable runtime tests
+        run: >-
+          uv run --no-sync pytest -q --tb=short
+          tests/hardware/test_hardware_profiles.py tests/core/test_utils.py
+          tests/install/test_windows_prerequisites.py
+          tests/engine/test_codex_sdk_portable_paths.py
+          tests/engine/test_codex_sdk_windows_cleanup.py
+          tests/engine/test_codex_sdk_computer_children.py
+          tests/tasks/test_computer_children.py
+          tests/security/test_windows_desktop.py
+          tests/security/test_private_files.py tests/security/test_windows_reparse_boundary.py
+          tests/tasks/test_task_workspace.py tests/tasks/test_workspace_platform.py
+          tests/tasks/test_windows_workspace_io.py tests/tasks/test_artifact_store.py
+          ../scripts/platform/tests
+          --junitxml=windows-junit.xml
+      - name: Windows real private worker profile and plan binding
+        run: >-
+          uv run --no-sync pytest -q --tb=short
+          tests/tasks/test_remote_dev_worker.py tests/tasks/test_jarvis_plan_mcp.py
+          -k 'windows_worker or pinned_worker'
+          --junitxml=windows-worker-junit.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-test-results
+          path: openjarvis/windows*-junit.xml
+          if-no-files-found: warn
+
+  macos-source:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      OPENJARVIS_NO_UPDATE_CHECK: '1'
+      PYTHONPATH: ${{ github.workspace }}/jarvis-link/host/src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: openjarvis/uv.lock
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: openjarvis/rust -> target
+      - name: Install locked Mac Python compatibility dependencies
+        working-directory: openjarvis
+        run: uv sync --locked --python 3.12 --extra dev --extra server --extra inference-cloud --extra codex-sdk --extra documents --group desktop-native
+      - name: Shared Python portability on a real macOS host
+        working-directory: openjarvis
+        run: >-
+          uv run --no-sync pytest -q --tb=short
+          tests/security/test_private_files.py tests/tasks/test_task_workspace.py
+          tests/tasks/test_artifact_store.py
+          tests/engine/test_codex_sdk_portable_paths.py
+          tests/engine/test_codex_sdk_computer_children.py
+          tests/tasks/test_computer_children.py ../scripts/platform/tests
+          --junitxml=macos-python-junit.xml
+      - name: Mac fixed worker profile and plan binding
+        working-directory: openjarvis
+        run: uv run --no-sync pytest tests/tasks/test_jarvis_plan_mcp.py -k pinned_worker -q --junitxml=macos-plan-junit.xml
+      - name: Synthetic overlay model tests
+        run: swift test --package-path native-overlay-prototype
+      - name: Installer protocol and identity tests
+        run: swift test --package-path openjarvis/installer/macos
+      - name: Compile native helper without launching it
+        run: bash openjarvis/src/openjarvis/mac_control_vendor/opencomputer/scripts/build.sh
+      - name: Native selector tests
+        run: node --test openjarvis/src/openjarvis/mac_control_vendor/opencomputer/tests/thozha-selectors.test.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-test-results
+          path: openjarvis/macos*-junit.xml
+          if-no-files-found: warn
+
+  android-contracts:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check JNI recipe provenance and failure handling offline
+        run: python3 -m unittest discover -s scripts/cloud/tests -p test_build_android_tdlib.py -v
+      - name: Execute production Kotlin contracts and existing JVM tests
+        run: bash android-companion/gradlew --no-daemon --max-workers=2 -p scripts/cloud/android-contracts check
+      - name: Prepare official SDK and pinned native toolchain
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 platforms;android-34 build-tools;34.0.0 ndk;23.2.8568313 cmake;3.22.1'
+      - name: Restore exact native output and provenance
+        id: tdlib-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so
+            android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so.build.json
+          key: ${{ runner.os }}-tdlib-arm64-ndk23.2.8568313-cmake3.22.1-openssl3.5.10-${{ hashFiles('scripts/cloud/build_android_tdlib.py', 'android-companion/app/src/main/tdlib-java/org/drinkless/tdlib/*.java') }}
+      - name: Install native build tools on a cache miss
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential gperf php-cli perl gnupg curl unzip
+      - name: Build genuine pinned ARM64 JNI on a cache miss
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        run: >-
+          python3 scripts/cloud/build_android_tdlib.py
+          --sdk-root "$ANDROID_SDK_ROOT" --work-dir "$RUNNER_TEMP/thozha-tdlib" --jobs 2
+      - name: Verify native bytes, API bindings and recipe provenance
+        id: tdlib-verified
+        run: >-
+          python3 scripts/cloud/build_android_tdlib.py
+          --sdk-root "$ANDROID_SDK_ROOT" --work-dir "$RUNNER_TEMP/thozha-tdlib" --jobs 2
+          --verify-existing
+      - name: Cache only verified native output
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so
+            android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so.build.json
+          key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}
+      - name: Report native packaging dependencies separately
+        id: android-inputs
+        if: always()
+        run: python3 scripts/cloud/android_artifacts.py
+      - name: Require every genuine packaging input
+        if: success() && steps.android-inputs.outputs.packaging_ready != 'true'
+        run: |
+          echo '::error::Android packaging is blocked; a contract-only result is not an APK build.'
+          exit 1
+      - name: Build genuine debug APK and run app JVM tests and lint
+        id: android-build
+        if: success() && steps.tdlib-verified.outcome == 'success' && steps.android-inputs.outputs.packaging_ready == 'true'
+        working-directory: android-companion
+        run: >-
+          bash gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:testDebugUnitTest
+          :app:lintDebug :app:verifyLocalAi :app:verifyVoicePolicy
+          :app:verifyPairingInvitationProtocol :app:verifyServerProfiles
+          :app:verifyTaskEventWssProtocol :app:verifyDebugTaskPayload
+          :app:verifyTaskNotifications :app:compileDebugAndroidTestKotlin
+      - name: Compile optional FCM adapter against real SDK without project credentials
+        if: success() && steps.android-build.outcome == 'success'
+        working-directory: android-companion
+        run: bash gradlew --no-daemon --max-workers=2 :app:compileDebugKotlin -PthozhaValidateFcmSources=true
+      - name: Record genuine Android build completion
+        if: steps.android-build.outcome == 'success'
+        run: |
+          test -s android-companion/app/build/outputs/apk/debug/app-debug.apk
+          echo 'Debug APK, app JVM tasks, and lint completed. No device/emulator acceptance ran.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-contract-test-results
+          path: scripts/cloud/android-contracts/build/test-results/test/*.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.android-inputs.outputs.packaging_ready == 'true'
+        with:
+          name: android-build-results
+          path: |
+            android-companion/app/build/outputs/apk/debug/*.apk
+            android-companion/app/build/test-results/testDebugUnitTest/*.xml
+            android-companion/app/build/reports/lint-results-debug.*
+            android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so.build.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: android-native-build-log
+          path: ${{ runner.temp }}/thozha-tdlib/native-build.log
+          if-no-files-found: ignore

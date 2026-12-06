@@ -11,15 +11,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pwd
 import re
 import stat
 import sys
 from pathlib import Path
 from typing import Any
 
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
-OPENJARVIS_SRC = REAL_HOME / ".openjarvis" / "src" / "src"
+if os.name == "nt":
+    REAL_HOME = Path(os.environ.get("USERPROFILE", str(Path.home())))
+else:
+    import pwd
+
+    REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+OPENJARVIS_SRC = Path(__file__).resolve().parents[2]
 if str(OPENJARVIS_SRC) not in sys.path:
     sys.path.insert(0, str(OPENJARVIS_SRC))
 
@@ -139,8 +143,26 @@ def _task_binding(store: SupervisorStore) -> tuple[str, str, str]:
 
 
 def _workspace_root() -> Path:
-    """Use only the pre-created evaluation workspace; never a caller-supplied path."""
+    """Use the administrator's pinned profile or the legacy evaluation root."""
     configured = os.environ.get("JARVIS_DEV_WORKSPACE")
+    profile_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG")
+    if profile_path:
+        from openjarvis.tasks.dev_capability import canonical_workspace
+        from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+
+        try:
+            profile = RemoteWorkerConfig.load(profile_path)
+            if profile.profile_version == 1:
+                expected = canonical_workspace(str(profile.workspace_root))
+                configured_root = canonical_workspace(configured) if configured else None
+        except (OSError, RuntimeError, CapabilityError, ValueError) as exc:
+            raise PermissionError("the configured plan workspace is unavailable") from exc
+        if profile.profile_version == 1:
+            if configured_root is not None and configured_root != expected:
+                raise PermissionError(
+                    "plan workspace differs from the pinned worker profile"
+                )
+            return Path(expected)
     expected = REAL_HOME / "Documents" / "Jarvis-Lab" / "agent-evaluation" / "taskflow"
     raw = Path(configured).expanduser() if configured else expected
     if Path(os.path.abspath(raw)) != Path(os.path.abspath(expected)):

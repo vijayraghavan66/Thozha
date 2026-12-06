@@ -4,7 +4,9 @@ import {matchesSelector, selectUnique, validSelector} from './thozha-selectors.m
 import {requireWindowScope} from './thozha-window-guard.mjs';
 
 const configuredApps = (process.env.THOZHA_MAC_CONTROL_ALLOWED_APPS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-const helperApps = [...new Set([...configuredApps, 'agent-browser'])];
+const helperApps = process.env.THOZHA_NATIVE_COMPUTER_CHILD === '1'
+  ? [...configuredApps]
+  : [...new Set([...configuredApps, 'agent-browser'])];
 const overlayEnabled = process.env.THOZHA_NATIVE_OVERLAY_PERSISTENT === '1' || process.env.OPENCOMPUTER_OVERLAY === '1';
 const computer = createComputer({apps: helperApps, overlay: overlayEnabled, agent: 'Thozha', executable: process.env.OPENCOMPUTER_NATIVE, timeoutMs: 15000});
 const assertionMatches = (nodes, assertion) => {

@@ -1,0 +1,31 @@
+{
+  "scope": "synthetic_baseline_supervisor_schema_upgrade",
+  "original_rows_preserved": true,
+  "original_database_unchanged": true,
+  "integrity_check": "ok",
+  "original_table_row_counts": {
+    "device_pairings": 0,
+    "fast_command_requests": 0,
+    "link_conversation_messages": 0,
+    "link_conversations": 0,
+    "link_task_runs": 1,
+    "link_task_syntheses": 0,
+    "mcp_approval_dispatches": 0,
+    "operation_approvals": 1,
+    "paired_devices": 0,
+    "task_events": 10,
+    "task_process_cleanup": 0,
+    "tasks": 2,
+    "web_device_mappings": 0
+  },
+  "added_tables": [
+    "development_child_deliveries",
+    "development_child_grants",
+    "development_child_writes"
+  ],
+  "recovery_executed": false,
+  "production_data_used": false,
+  "verification_date": "2026-12-05",
+  "source_commit": "116a87eac65352ffdc8459958deeb93675af501b",
+  "baseline_commit": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79"
+}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from io import StringIO
 from unittest.mock import MagicMock, patch
@@ -81,6 +82,33 @@ class TestEnsureBridge:
 
 
 class TestConnectDisconnect:
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            FileNotFoundError("npm is unavailable"),
+            subprocess.CalledProcessError(1, ["npm", "install", "--production"]),
+        ],
+        ids=["npm-missing", "npm-install-failed"],
+    )
+    def test_connect_degrades_when_dependency_setup_fails(self, failure, tmp_path):
+        ch = WhatsAppBaileysChannel()
+        ch._runtime_dir = tmp_path / "runtime"
+        with (
+            patch("shutil.which", return_value="/fake/node"),
+            patch("subprocess.run", side_effect=failure) as install,
+            patch("subprocess.Popen") as popen,
+        ):
+            ch.connect()
+        install.assert_called_once_with(
+            ["npm", "install", "--production"],
+            cwd=str(ch._runtime_dir),
+            check=True,
+            capture_output=True,
+        )
+        popen.assert_not_called()
+        assert ch.status() == ChannelStatus.ERROR
+        assert ch._process is None
+
     def test_connect_spawns_subprocess(self, tmp_path):
         ch = WhatsAppBaileysChannel()
         ch._runtime_dir = tmp_path

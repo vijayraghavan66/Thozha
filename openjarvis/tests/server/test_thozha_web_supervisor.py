@@ -76,13 +76,22 @@ def test_child_lifecycle_event_sse_projection_keeps_only_bounded_public_fields()
             "event_type": "agent.child_task.updated",
             "payload": {
                 "child_task_id": "not-a-task-id",
-                "state": "RUNNING",
+                "state": "NOT_A_STATE",
                 "result_digest": "not-a-digest",
             },
         },
         task_id=parent_id,
     )
     assert malformed["payload"] == {}
+
+
+@pytest.mark.parametrize("state", ["CREATED", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED"])
+def test_child_lifecycle_sse_projects_live_states_without_private_content(state):
+    projected = _safe_event({"event_type": "agent.child_task.updated", "payload": {
+        "child_task_id": "b" * 32, "state": state, "result_digest": "c" * 64,
+        "prompt": "private prompt", "arguments": "private tool arguments",
+    }}, task_id="a" * 32)
+    assert projected["payload"] == {"child_task_id": "b" * 32, "state": state}
 
 
 def test_supervisor_task_event_is_projected_as_human_readable_mac_progress():
@@ -194,6 +203,7 @@ def web_client(tmp_path, monkeypatch):
     app.state.link_task_runner = runner
     app.state.link_task_runner_unavailable_reason = None
     app.state.engine = SimpleNamespace(health=lambda: True)
+    app.state.model = "fixture-model"
     app.state.web_automation_scheduler = None
     app.state.thozha_web_auth = SimpleNamespace(
         config=SimpleNamespace(owner_id=WEB_OWNER),
@@ -466,6 +476,8 @@ def test_readiness_reports_safe_component_states_without_secrets(web_client):
     }
     assert payload["components"]["engine"]["state"] == "ready"
     assert payload["components"]["supervisor_worker"]["state"] == "ready"
+    assert payload["components"]["goal_scheduler"]["state"] == "unavailable"
+    assert payload["components"]["goal_scheduler"]["scheduler_alive"] is False
     serialized = json.dumps(payload)
     assert "token_hash" not in serialized
     assert "public_key" not in serialized
@@ -517,6 +529,50 @@ def test_readiness_does_not_call_credential_presence_authenticated(web_client):
     missing = client.get("/v1/web/supervisor/readiness").json()
     assert missing["components"]["authentication"]["codex_sdk"] == "missing"
     assert missing["components"]["engine"]["reason"] == "codex_auth_missing"
+
+
+def test_readiness_inspects_selected_adapter_through_production_wrappers(web_client):
+    from openjarvis.core.events import EventBus
+    from openjarvis.engine.multi import MultiEngine
+    from openjarvis.security.guardrails import GuardrailsEngine
+    from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
+
+    client, _store, _runner = web_client
+    state = {
+        "state": "preflight_ready",
+        "authentication_state": "credential_present_unverified",
+        "sdk_package_present": True, "cli_binary_present": True,
+        "credential_file_present": True, "runtime_auth_verified": False,
+    }
+    adapter = SimpleNamespace(
+        engine_id="codex_sdk", list_models=lambda: ["gpt-6-luna"],
+        health=lambda: True, readiness=lambda: dict(state),
+    )
+    wrapped = InstrumentedEngine(GuardrailsEngine(adapter), EventBus())
+    client.app.state.engine = MultiEngine([("codex_sdk", wrapped)])
+    client.app.state.model = "gpt-6-luna"
+    unverified = client.get("/v1/web/supervisor/readiness").json()
+    assert unverified["components"]["engine"]["state"] == "unknown"
+    assert (
+        unverified["components"]["authentication"]["codex_sdk"]
+        == "credential_present_unverified"
+    )
+    state.update(runtime_auth_verified=True, authentication_state="verified_this_process")
+    verified = client.get("/v1/web/supervisor/readiness").json()
+    assert verified["components"]["engine"] == {"state": "ready", "check": "runtime"}
+    client.app.state.model = "missing-model"
+    refused = client.get("/v1/web/supervisor/readiness").json()
+    assert refused["components"]["engine"]["state"] == "unavailable"
+
+
+@pytest.mark.parametrize("model", [None, "", "   "])
+def test_readiness_refuses_missing_direct_model_even_for_healthy_adapter(
+    web_client, model,
+):
+    client, _store, _runner = web_client
+    client.app.state.model = model
+    result = client.get("/v1/web/supervisor/readiness").json()
+    assert result["components"]["engine"]["state"] == "unavailable"
 
 
 def test_completed_submission_replay_returns_terminal_result_without_waking_worker(
@@ -732,6 +788,7 @@ def test_task_status_events_and_cancel_are_persisted(web_client, monkeypatch, tm
         "cleanup_pending": False,
         "model_process_cancel_pending": False,
         "child_process_cleanup_pending": [],
+        "guest_workspace_cleanup_pending": [],
         "child_task_ids": [],
         "summary": "Task cancelled. No VM workspace had been staged.",
     }
@@ -743,8 +800,9 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
     import openjarvis.engine.codex_sdk as codex_sdk
     import openjarvis.tasks.dev_capability as dev_capability
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+    from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _runner = web_client
     owner_actor = f"device:{DEVICE_A}"
@@ -759,16 +817,19 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
     (project / "README.md").write_text("disposable task input\n", encoding="utf-8")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
     stopped = []
 
-    class FakeWorkerConfig:
-        pass
-
     class FakeWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             stopped.append(self.task_id)
 
     monkeypatch.setattr(
@@ -781,8 +842,7 @@ def test_web_task_cancel_stops_guest_workspace_and_reports_cleanup(web_client, m
         "capability_db_path",
         lambda: str(tmp_path / "missing-capabilities.db"),
     )
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(tmp_path / "worker.json"))
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeWorkerConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FakeWorker)
 
     response = client.post(f"/v1/web/tasks/{run['task_id']}/cancel")
@@ -1040,6 +1100,34 @@ def _waiting_approval(
     )
     store.mark_link_task_waiting_approval(run["task_id"], approval_id)
     return run["task_id"], approval_id, digest
+
+
+def test_web_link_owner_disagreement_hides_task_approval_and_decision(web_client):
+    client, store, _ = web_client
+    task_id, approval_id, digest = _waiting_approval(store, device_id=DEVICE_B)
+    metadata = json.loads(store.get_task(task_id)["recovery_json"])
+    metadata["owner_actor"] = "device:" + DEVICE_A
+    with store._tx() as db:
+        db.execute("UPDATE tasks SET recovery_json=? WHERE id=?", (json.dumps(metadata), task_id))
+    assert client.get(f"/v1/web/tasks/{task_id}").status_code == 404
+    assert client.get(f"/v1/web/approvals/{approval_id}").status_code == 404
+    assert client.get("/v1/web/approvals/pending").json()["approvals"] == []
+    response = client.post(f"/v1/web/approvals/{approval_id}/decision", json={
+        "decision": "reject", "task_id": task_id, "expected_operation_digest": digest,
+        "idempotency_key": "web-mismatched-owner-tap", "requester_device_id": DEVICE_A,
+    })
+    assert response.status_code == 404
+    assert store.approval(approval_id)["status"] == "PENDING"
+
+
+def test_web_pending_limit_applies_after_device_ownership(web_client):
+    client, store, _ = web_client
+    for index in range(5):
+        _waiting_approval(store, device_id=DEVICE_B, idempotency_key=f"foreign-web-review-{index:04d}")
+    _, owned, _ = _waiting_approval(store, idempotency_key="owned-web-review-0001")
+    response = client.get("/v1/web/approvals/pending?limit=1")
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["approvals"]] == [owned]
 
 
 def test_approval_review_and_reject_use_exact_shared_decision_path(web_client):

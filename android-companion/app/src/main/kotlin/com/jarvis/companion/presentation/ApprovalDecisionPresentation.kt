@@ -131,6 +131,18 @@ object ApprovalDecisionPresentation {
         val executed = result["executed"] == true
         val success = result["success"] == true
 
+        if (previous.operation in setOf("revenue:proposal", "revenue:delivery")) {
+            // These approvals record authorization only. Submission, verification and payment
+            // remain separate business records; task completion must not invent a delivery.
+            val businessPhase = when {
+                status == "EXPIRED" -> ApprovalDecisionPhase.EXPIRED
+                status == "REJECTED" -> ApprovalDecisionPhase.REJECTED
+                status in setOf("APPROVED", "CONSUMED") && decision == "approve" -> ApprovalDecisionPhase.APPROVED
+                else -> ApprovalDecisionPhase.UNKNOWN
+            }
+            return previous.copy(phase = businessPhase, updatedAtUnixMs = nowUnixMs)
+        }
+
         val phase = when {
             status == "EXPIRED" || execution == "EXPIRED" -> ApprovalDecisionPhase.EXPIRED
             status == "REJECTED" || execution == "REJECTED" -> ApprovalDecisionPhase.REJECTED
@@ -190,6 +202,7 @@ object ApprovalDecisionPresentation {
 
     /** A task-state event may advance an already-authoritatively-approved decision; it never grants approval. */
     fun taskState(previous: ApprovalDecisionStatus, state: String, nowUnixMs: Long): ApprovalDecisionStatus? {
+        if (previous.operation in setOf("revenue:proposal", "revenue:delivery")) return null
         if (previous.decision != "approve" || previous.phase !in setOf(
                 ApprovalDecisionPhase.APPROVED,
                 ApprovalDecisionPhase.EXECUTING,
@@ -205,7 +218,17 @@ object ApprovalDecisionPresentation {
         return previous.copy(phase = phase, updatedAtUnixMs = nowUnixMs)
     }
 
-    fun label(status: ApprovalDecisionStatus): String = when (status.phase) {
+    fun label(status: ApprovalDecisionStatus): String {
+        if (status.operation in setOf("revenue:proposal", "revenue:delivery")) return when (status.phase) {
+            ApprovalDecisionPhase.SUBMITTING -> "Sending your exact business decision…"
+            ApprovalDecisionPhase.QUEUED, ApprovalDecisionPhase.DELIVERED -> "Business decision is awaiting confirmation from the original host."
+            ApprovalDecisionPhase.APPROVED -> "Business authorization recorded. Submission, delivery and payment require their own evidence."
+            ApprovalDecisionPhase.REJECTED -> "Business revision rejected. No external action was authorized."
+            ApprovalDecisionPhase.EXPIRED -> "Business approval expired. Review a current revision before acting."
+            ApprovalDecisionPhase.DELIVERY_FAILED, ApprovalDecisionPhase.FAILED -> "Business decision was refused or could not be confirmed. Check the latest review."
+            else -> "Business decision outcome is unconfirmed. Check the original host before retrying; no submission or payment is assumed."
+        }
+        return when (status.phase) {
         ApprovalDecisionPhase.SUBMITTING -> "Sending your decision…"
         ApprovalDecisionPhase.QUEUED -> "Decision queued on this phone. The Mac has not confirmed it yet."
         ApprovalDecisionPhase.DELIVERED -> "Relay received the decision. Waiting for the Mac supervisor to confirm it."
@@ -223,6 +246,7 @@ object ApprovalDecisionPresentation {
         ApprovalDecisionPhase.FAILED -> "The approved operation failed on the Mac."
         ApprovalDecisionPhase.INDETERMINATE -> "The decision was consumed, but execution outcome is unconfirmed. Check task status before retrying."
         ApprovalDecisionPhase.UNKNOWN -> "The Mac returned an unrecognized decision state. Check task status before acting."
+        }
     }
 
     fun blocksAnotherTap(status: ApprovalDecisionStatus?): Boolean = status != null && status.phase in setOf(

@@ -133,6 +133,7 @@ class LinkRuntime(
             "companion_certificate" to null,
             "host_certificate" to null,
             "enrollment_pending" to true,
+            "notification_enrollment_id" to LinkCrypto.newNonce(),
         ))
         return mapOf("device_id" to completion.string("device_id"), "status" to completion.string("status"))
     }
@@ -168,13 +169,33 @@ class LinkRuntime(
 
     /** Polls the relay and keeps approval requests and task updates in local (non-secret) state until decided. */
     fun poll(relayUrl: String, limit: Int = 20): PollResult {
-        return companion(relayUrl).pollInbox(limit, ::persistInboxEvent)
+        val (receiver, identity) = capturedNotificationReceiver(relayUrl)
+        return receiver.pollInbox(limit) { messageId, expiry, event -> persistInboxEvent(messageId, expiry, event, identity) }
     }
 
     /** Approval requests not yet decided and not expired, exactly as the Mac sent them. */
     fun pendingApprovals(): List<ApprovalReview> {
         val nowMs = now()
-        return storedApprovals().filter { it.expiresAtUnixMs > nowMs }
+        val values = load()
+        val identity = notificationIdentityOf(values)
+        val origins = approvalNotificationOrigins(values)
+        return storedApprovals().filter { it.expiresAtUnixMs > nowMs && (identity == null || origins[it.approvalId] == identity) }
+    }
+
+    /** Only receipts bound to this pinned host may become a notification or a Link notification selection. */
+    fun notificationApprovals(): Pair<String, List<ApprovalReview>>? = synchronized(stateLock) {
+        val values = load()
+        val identity = notificationIdentityOf(values) ?: return@synchronized null
+        val origins = approvalNotificationOrigins(values)
+        identity to pendingApprovals().filter { origins[it.approvalId] == identity }
+    }
+
+    /** Retained registry provenance survives eviction from the small recent-update list. */
+    fun notificationTaskRecord(taskId: String, requestId: String): Map<String, Any>? = synchronized(stateLock) {
+        val identity = notificationIdentityOf(load()) ?: return@synchronized null
+        taskRegistry().firstOrNull {
+            it["request_id"] == requestId && it["supervisor_task_id"] == taskId && it["notification_link_identity"] == identity
+        }
     }
 
     /**
@@ -195,10 +216,14 @@ class LinkRuntime(
         reconcileOrphanedQueuedRequests()
         val newlyPending = mutableListOf<ApprovalReview>()
         try {
-            companion(relayUrl).pollInbox(20, ::persistInboxEvent)
-            val announced = announcedIds()
-            pendingApprovals().filter { it.approvalId !in announced }.forEach { newlyPending.add(it) }
-            markAnnounced(newlyPending.map { it.approvalId })
+            val (receiver, identity) = capturedNotificationReceiver(relayUrl)
+            receiver.pollInbox(20) { messageId, expiry, event -> persistInboxEvent(messageId, expiry, event, identity) }
+            synchronized(stateLock) {
+                if (notificationIdentityOf(load()) != identity) throw SecurityException("Link identity changed during sync")
+                val announced = announcedIds(identity)
+                notificationApprovals()?.second.orEmpty().filter { it.approvalId !in announced }.forEach { newlyPending.add(it) }
+                markAnnounced(newlyPending.map { it.approvalId }, identity)
+            }
         } catch (failure: Exception) {
             error = errorCode(failure)
             errorStatus = (failure as? RelayHttpException)?.status
@@ -214,13 +239,17 @@ class LinkRuntime(
         else -> "PROTOCOL_ERROR"
     }
 
-    private fun announcedIds(): Set<String> =
-        ((load()["announced_approval_ids"] as? List<String>) ?: emptyList()).toSet()
+    private fun announcedIds(identity: String): Set<String> {
+        val values = load()
+        if (values["announced_approval_identity"] != identity) return emptySet()
+        return ((values["announced_approval_ids"] as? List<String>) ?: emptyList()).toSet()
+    }
 
-    private fun markAnnounced(ids: List<String>) = synchronized(stateLock) {
+    private fun markAnnounced(ids: List<String>, identity: String) = synchronized(stateLock) {
         if (ids.isEmpty()) return@synchronized
-        val merged = (announcedIds() + ids).toList().takeLast(200)
-        save(mapOf("announced_approval_ids" to merged))
+        check(notificationIdentityOf(load()) == identity) { "Link identity changed before announcement" }
+        val merged = (announcedIds(identity) + ids).toList().takeLast(200)
+        save(mapOf("announced_approval_ids" to merged, "announced_approval_identity" to identity))
     }
 
     /** Recent task updates from the Mac (task.result payloads), newest last. */
@@ -323,7 +352,15 @@ class LinkRuntime(
             )
         } ?: emptyList()
 
-    private fun approvalMap(review: ApprovalReview): Map<String, Any> = linkedMapOf<String, Any>(
+    private fun approvalNotificationOrigins(values: Map<String, Any>): Map<String, String> =
+        (values["approvals"] as? List<*>)?.mapNotNull { item ->
+            val fields = item as? Map<*, *> ?: return@mapNotNull null
+            val id = fields["approval_id"] as? String ?: return@mapNotNull null
+            val origin = fields["notification_link_identity"] as? String ?: return@mapNotNull null
+            id to origin
+        }?.toMap().orEmpty()
+
+    private fun approvalMap(review: ApprovalReview, notificationIdentity: String? = null): Map<String, Any> = linkedMapOf<String, Any>(
         "approval_id" to review.approvalId,
         "task_id" to review.taskId,
         "operation" to review.operation,
@@ -331,7 +368,10 @@ class LinkRuntime(
         "canonical_arguments_digest" to review.canonicalArgumentsDigest,
         "expires_at_unix_ms" to review.expiresAtUnixMs,
         "redacted_summary" to review.redactedSummary,
-    ).also { fields -> review.developmentPlan?.let { fields["development_plan"] = it.toWire() } }
+    ).also { fields ->
+        review.developmentPlan?.let { fields["development_plan"] = it.toWire() }
+        notificationIdentity?.let { fields["notification_link_identity"] = it }
+    }
 
     /** Messages the user sent from Home, newest last. Replies from the Mac update them by in_reply_to. */
     fun conversation(): List<Map<String, Any>> =
@@ -452,6 +492,7 @@ class LinkRuntime(
             "updated_at_unix_ms" to eventTime,
             "summary" to summary,
         )
+        (oldRegistry?.get("notification_link_identity") as? String)?.let { registryRow["notification_link_identity"] = it }
         if (nextStatus in terminalStates) {
             registryRow["completed_at_unix_ms"] = (oldRegistry?.get("completed_at_unix_ms") as? Number)?.toLong() ?: eventTime
         }
@@ -491,6 +532,7 @@ class LinkRuntime(
                 "event_type" to eventType,
                 "created_at" to createdAt,
                 "received_at_unix_ms" to now(),
+                "notification_origin" to "supervisor",
             ))
         }
         cursors[requestId] = sequence
@@ -576,26 +618,15 @@ class LinkRuntime(
         else -> "Task event"
     }
 
-    private fun normalizedTaskState(value: String): String = when (value.trim().uppercase()) {
-        "CREATED" -> "CREATED"
-        "QUEUED", "SENT", "DELIVERED_WAITING_SUPERVISOR", "UNCONFIRMED" -> "QUEUED"
-        "WAITING_APPROVAL" -> "WAITING_APPROVAL"
-        "WAITING_CONNECTION", "PAUSED" -> "WAITING_CONNECTION"
-        "COMPLETED" -> "COMPLETED"
-        "FAILED", "REJECTED", "EXPIRED", "INDETERMINATE" -> "FAILED"
-        "CANCELLED" -> "CANCELLED"
-        else -> "RUNNING"
-    }
-
     private fun recordTaskLifecycleLocked(
         requestId: String, supervisorTaskId: String, state: String, summary: String,
-        target: String, eventId: String,
+        target: String, eventId: String, receiptIdentity: String? = null,
     ) {
         val time = now()
         val records = taskRegistry().toMutableList()
         val old = records.firstOrNull { it["request_id"] == requestId }
-        val normalized = normalizedTaskState(state)
-        val terminal = setOf("COMPLETED", "FAILED", "CANCELLED")
+        val normalized = TaskLifecycleState.normalize(state)
+        val terminal = TaskLifecycleState.terminal
         if ((old?.get("status") as? String) in terminal && normalized !in terminal) return
         val isTerminal = normalized in terminal
         val record = linkedMapOf<String, Any>(
@@ -606,7 +637,10 @@ class LinkRuntime(
             "created_at_unix_ms" to (old?.get("created_at_unix_ms") as? Long ?: time),
             "updated_at_unix_ms" to time,
             "summary" to summary,
-        ).also { row -> if (isTerminal) row["completed_at_unix_ms"] = old?.get("completed_at_unix_ms") as? Long ?: time }
+        ).also { row ->
+            if (isTerminal) row["completed_at_unix_ms"] = old?.get("completed_at_unix_ms") as? Long ?: time
+            (receiptIdentity ?: old?.get("notification_link_identity") as? String)?.let { row["notification_link_identity"] = it }
+        }
         val nextRecords = records.filterNot { it["request_id"] == requestId }.plus(record).takeLast(500)
         val oldEvents = taskEventHistory()
         val duplicate = oldEvents.any { it["event_id"] == eventId }
@@ -620,10 +654,14 @@ class LinkRuntime(
                 "WAITING_CONNECTION" -> "Waiting for connection"
                 "COMPLETED" -> "Task completed"
                 "FAILED" -> "Task failed"
+                "REJECTED" -> "Task rejected"
+                "EXPIRED" -> "Approval expired"
+                "INDETERMINATE", "NEEDS_REVIEW" -> "Task needs review"
                 "CANCELLED" -> "Task cancelled"
+                "UNKNOWN" -> "Task status unknown"
                 else -> "Task running"
             }, "summary" to summary,
-        )).takeLast(2000)
+        ).also { row -> receiptIdentity?.let { row["notification_link_identity"] = it } }).takeLast(2000)
         save(mapOf("task_registry" to nextRecords, "task_event_history" to newEvents))
     }
 
@@ -811,21 +849,27 @@ class LinkRuntime(
     }
 
     /** Persists a received event and its replay ID in one state write before the relay is acknowledged. */
-    internal fun persistInboxEvent(messageId: String, expiresAt: Long, event: CompanionEvent): Boolean = synchronized(stateLock) {
+    internal fun persistInboxEvent(messageId: String, expiresAt: Long, event: CompanionEvent): Boolean =
+        persistInboxEvent(messageId, expiresAt, event, null)
+
+    internal fun persistInboxEvent(messageId: String, expiresAt: Long, event: CompanionEvent, expectedIdentity: String?): Boolean = synchronized(stateLock) {
+        val identity = notificationIdentityOf(load())
+        if (expectedIdentity != null && identity != expectedIdentity) throw SecurityException("Link identity changed before event persistence")
         val received = ((load()["received_event_ids"] as? Map<String, Long>) ?: emptyMap())
             .filterValues { it > now() }.toMutableMap()
         if (messageId in received) return@synchronized false
         received[messageId] = expiresAt
-        recordEventsLocked(listOf(event), received)
+        recordEventsLocked(listOf(event), received, expectedIdentity ?: identity)
         true
     }
 
     internal fun recordEvents(events: List<CompanionEvent>) = synchronized(stateLock) {
-        recordEventsLocked(events, null)
+        recordEventsLocked(events, null, notificationIdentityOf(load()))
     }
 
-    private fun recordEventsLocked(events: List<CompanionEvent>, received: Map<String, Long>?) {
+    private fun recordEventsLocked(events: List<CompanionEvent>, received: Map<String, Long>?, receiptIdentity: String?) {
         var approvals = storedApprovals().toMutableList()
+        val approvalOrigins = approvalNotificationOrigins(load()).toMutableMap()
         val updates = ((load()["updates"] as? List<Map<String, Any>>) ?: emptyList()).toMutableList()
         val decisionStates = approvalDecisionStates().toMutableMap()
         var entries = conversation()
@@ -836,6 +880,8 @@ class LinkRuntime(
                     if (decisionStates[event.review.approvalId]?.get("authoritative") != true) {
                         approvals = approvals.filter { it.approvalId != event.review.approvalId }.toMutableList()
                         approvals.add(event.review)
+                        if (receiptIdentity != null) approvalOrigins[event.review.approvalId] = receiptIdentity
+                        else approvalOrigins.remove(event.review.approvalId)
                     }
                 }
                 is CompanionEvent.TaskUpdate -> {
@@ -875,6 +921,10 @@ class LinkRuntime(
                             "summary" to updateSummary,
                             "received_at_unix_ms" to now(),
                         ).also { update ->
+                            if (receiptIdentity != null) {
+                                update["notification_origin"] = "link"
+                                update["notification_link_identity"] = receiptIdentity
+                            }
                             event.eventSeq?.let { seq -> update["event_seq"] = seq }
                             acceptedDecision?.let { update["approval_decision_result"] = it.toMap() }
                         })
@@ -904,14 +954,16 @@ class LinkRuntime(
                 else -> Unit
             }
         }
-        val changes = linkedMapOf<String, Any?>("approvals" to approvals.map(::approvalMap), "updates" to updates.takeLast(20), "conversation" to entries,
+        val changes = linkedMapOf<String, Any?>("approvals" to approvals.map { approvalMap(it, approvalOrigins[it.approvalId]) }, "updates" to updates.takeLast(20), "conversation" to entries,
             "approval_decision_states" to decisionStates)
         if (received != null) changes["received_event_ids"] = received
-        save(changes)
         acceptedRegistryEvents.forEach { (event, requestId) ->
-            recordTaskLifecycle(requestId, event.taskId, event.state, event.summary, "MAC",
-                event.eventSeq?.let { "${event.taskId}:$it" } ?: "${event.taskId}:${event.state}:${event.inReplyTo}:${event.summary.hashCode()}")
+            recordTaskLifecycleLocked(requestId, event.taskId, event.state, event.summary, "MAC",
+                event.eventSeq?.let { "${event.taskId}:$it" } ?: "${event.taskId}:${event.state}:${event.inReplyTo}:${event.summary.hashCode()}",
+                receiptIdentity)
         }
+        // Replay receipt is the final durable write: failed registry/history persistence must remain redeliverable.
+        save(changes)
     }
 
     fun flush(relayUrl: String): Map<String, Any> {
@@ -1016,13 +1068,27 @@ class LinkRuntime(
         )
     }
 
+    /** Non-secret pinned identity for notification routing/registration; never enrollment authority. */
+    fun notificationIdentity(): String? = synchronized(stateLock) {
+        notificationIdentityOf(load())
+    }
+
+    private fun notificationIdentityOf(values: Map<String, Any>): String? {
+        if (values["enrollment_pending"] == true || values["companion_certificate"] == null || values["host_certificate"] == null) return null
+        val fields = listOf("tenant_id", "device_id", "host_root_device_id", "host_root_public_key")
+            .map { (values[it] as? String)?.takeIf { value -> value.isNotBlank() && value.length <= 2048 } ?: return null }
+        val enrollment = (values["notification_enrollment_id"] as? String)?.takeIf { it.length in 1..128 } ?: "legacy"
+        return (fields + enrollment).joinToString("") { "${it.toByteArray(Charsets.UTF_8).size}:$it" }
+    }
+
     /**
      * Registers this device's FCM token with the relay. Signed by the enrolled device identity, so only this
      * device can set its own token. Returns false when the device is not enrolled yet (nothing is sent).
      */
-    fun registerPushToken(relayUrl: String, token: String): Boolean {
+    fun registerPushToken(relayUrl: String, token: String, expectedIdentity: String? = null): Boolean {
         val values = load()
         if (values["enrollment_pending"] == true || values["companion_certificate"] == null) return false
+        if (expectedIdentity != null && notificationIdentityOf(values) != expectedIdentity) return false
         val (signing, _) = keys.identities()
         val tenant = values.string("tenant_id")
         val body = LinkJson.encode(mapOf("token" to token))
@@ -1079,5 +1145,10 @@ class LinkRuntime(
             inbox = FileMessageInbox(File(storeDir, "inbox.json")),
             now = now,
         ).also { it.setOnline(true) }
+    }
+
+    private fun capturedNotificationReceiver(relayUrl: String): Pair<JarvisLinkCompanion, String> = synchronized(stateLock) {
+        val identity = notificationIdentityOf(load()) ?: throw SecurityException("Link identity is unavailable")
+        companion(relayUrl) to identity
     }
 }

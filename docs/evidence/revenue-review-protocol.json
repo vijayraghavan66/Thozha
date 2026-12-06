@@ -1,0 +1,195 @@
+{
+  "classification": "protocol_test_fixture_only",
+  "owner_actor": "device:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "record_mode": "test",
+  "approval_decided": false,
+  "execution_performed": false,
+  "approval": {
+    "id": "7c20b2880fbd41cc972d36279b6b5d8a",
+    "task_id": "c576812a78684be382456b80cf954339",
+    "operation": "revenue:proposal",
+    "target_resource": "test-customer.invalid",
+    "canonical_arguments": {
+      "revenue": {
+        "entity_id": "6de9ef0a70ed45a4a1e83dc2fb01126f",
+        "kind": "proposal",
+        "payload_digest": "6e2a2f7eab654a45aa886400a216572d25876467ed70b754b95fea6345666dc3",
+        "record_mode": "test",
+        "revision": 1
+      },
+      "review": {
+        "acceptance_criteria": [
+          "Both immutable acceptance tests pass."
+        ],
+        "amount_minor": 90000,
+        "application_cost_minor": 0,
+        "assumptions": [
+          "The supplied two acceptance tests reproduce the issue."
+        ],
+        "attachments": [],
+        "currency": "INR",
+        "customer_id": "efa4d4c700214ce39246610984152369",
+        "customer_name": "Simulated customer",
+        "deadline_at": "2026-12-08T13:36:04.317231+00:00",
+        "deliverables": [
+          "Reviewed Python patch",
+          "Independent test evidence"
+        ],
+        "estimated_expenses_minor": 10000,
+        "exclusions": [
+          "Production deployment"
+        ],
+        "expected_test_count": 2,
+        "expense_budget_minor": 20000,
+        "job_reference": "test-a168856a5f194d7ea5add915feb73419",
+        "milestones": [
+          {
+            "amount_minor": 90000,
+            "name": "Verified patch"
+          }
+        ],
+        "opportunity_id": "f4c656b6ee544fbe8241286e0fcf1e6b",
+        "outgoing_message": "வணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\n",
+        "recipient": "test-customer.invalid",
+        "record_mode": "test",
+        "scope": "Fix the bounded API response calculation."
+      }
+    },
+    "arguments": {
+      "revenue": {
+        "entity_id": "6de9ef0a70ed45a4a1e83dc2fb01126f",
+        "kind": "proposal",
+        "payload_digest": "6e2a2f7eab654a45aa886400a216572d25876467ed70b754b95fea6345666dc3",
+        "record_mode": "test",
+        "revision": 1
+      },
+      "review": {
+        "acceptance_criteria": [
+          "Both immutable acceptance tests pass."
+        ],
+        "amount_minor": 90000,
+        "application_cost_minor": 0,
+        "assumptions": [
+          "The supplied two acceptance tests reproduce the issue."
+        ],
+        "attachments": [],
+        "currency": "INR",
+        "customer_id": "efa4d4c700214ce39246610984152369",
+        "customer_name": "Simulated customer",
+        "deadline_at": "2026-12-08T13:36:04.317231+00:00",
+        "deliverables": [
+          "Reviewed Python patch",
+          "Independent test evidence"
+        ],
+        "estimated_expenses_minor": 10000,
+        "exclusions": [
+          "Production deployment"
+        ],
+        "expected_test_count": 2,
+        "expense_budget_minor": 20000,
+        "job_reference": "test-a168856a5f194d7ea5add915feb73419",
+        "milestones": [
+          {
+            "amount_minor": 90000,
+            "name": "Verified patch"
+          }
+        ],
+        "opportunity_id": "f4c656b6ee544fbe8241286e0fcf1e6b",
+        "outgoing_message": "வணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\n",
+        "recipient": "test-customer.invalid",
+        "record_mode": "test",
+        "scope": "Fix the bounded API response calculation."
+      }
+    },
+    "operation_digest": "80d7fca879db4e9235d988a26256f21c57f5e350221086c2a4c89c7760b3f6de",
+    "expected_operation_digest": "80d7fca879db4e9235d988a26256f21c57f5e350221086c2a4c89c7760b3f6de",
+    "reason": "Review the complete simulated test record.",
+    "risk": "requires_user_approval",
+    "status": "PENDING",
+    "created_at": "2026-12-05T13:36:04.318252+00:00",
+    "expires_at": "2026-12-05T14:06:04.318252+00:00",
+    "revenue_details": {
+      "acceptance_criteria": [
+        "Both immutable acceptance tests pass."
+      ],
+      "amount_minor": 90000,
+      "application_cost_minor": 0,
+      "assumptions": [
+        "The supplied two acceptance tests reproduce the issue."
+      ],
+      "attachments": [],
+      "currency": "INR",
+      "customer_id": "efa4d4c700214ce39246610984152369",
+      "customer_name": "Simulated customer",
+      "deadline_at": "2026-12-08T13:36:04.317231+00:00",
+      "deliverables": [
+        "Reviewed Python patch",
+        "Independent test evidence"
+      ],
+      "estimated_expenses_minor": 10000,
+      "exclusions": [
+        "Production deployment"
+      ],
+      "expected_test_count": 2,
+      "expense_budget_minor": 20000,
+      "job_reference": "test-a168856a5f194d7ea5add915feb73419",
+      "milestones": [
+        {
+          "amount_minor": 90000,
+          "name": "Verified patch"
+        }
+      ],
+      "opportunity_id": "f4c656b6ee544fbe8241286e0fcf1e6b",
+      "outgoing_message": "வணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\n",
+      "recipient": "test-customer.invalid",
+      "record_mode": "test",
+      "scope": "Fix the bounded API response calculation.",
+      "kind": "proposal",
+      "entity_id": "6de9ef0a70ed45a4a1e83dc2fb01126f",
+      "revision": 1,
+      "payload_digest": "6e2a2f7eab654a45aa886400a216572d25876467ed70b754b95fea6345666dc3",
+      "approval_id": "7c20b2880fbd41cc972d36279b6b5d8a",
+      "task_id": "c576812a78684be382456b80cf954339",
+      "operation_digest": "80d7fca879db4e9235d988a26256f21c57f5e350221086c2a4c89c7760b3f6de",
+      "review": {
+        "acceptance_criteria": [
+          "Both immutable acceptance tests pass."
+        ],
+        "amount_minor": 90000,
+        "application_cost_minor": 0,
+        "assumptions": [
+          "The supplied two acceptance tests reproduce the issue."
+        ],
+        "attachments": [],
+        "currency": "INR",
+        "customer_id": "efa4d4c700214ce39246610984152369",
+        "customer_name": "Simulated customer",
+        "deadline_at": "2026-12-08T13:36:04.317231+00:00",
+        "deliverables": [
+          "Reviewed Python patch",
+          "Independent test evidence"
+        ],
+        "estimated_expenses_minor": 10000,
+        "exclusions": [
+          "Production deployment"
+        ],
+        "expected_test_count": 2,
+        "expense_budget_minor": 20000,
+        "job_reference": "test-a168856a5f194d7ea5add915feb73419",
+        "milestones": [
+          {
+            "amount_minor": 90000,
+            "name": "Verified patch"
+          }
+        ],
+        "opportunity_id": "f4c656b6ee544fbe8241286e0fcf1e6b",
+        "outgoing_message": "வணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\n",
+        "recipient": "test-customer.invalid",
+        "record_mode": "test",
+        "scope": "Fix the bounded API response calculation."
+      },
+      "canonical_review_json": "{\"acceptance_criteria\":[\"Both immutable acceptance tests pass.\"],\"amount_minor\":90000,\"application_cost_minor\":0,\"assumptions\":[\"The supplied two acceptance tests reproduce the issue.\"],\"attachments\":[],\"currency\":\"INR\",\"customer_id\":\"efa4d4c700214ce39246610984152369\",\"customer_name\":\"Simulated customer\",\"deadline_at\":\"2026-12-08T13:36:04.317231+00:00\",\"deliverables\":[\"Reviewed Python patch\",\"Independent test evidence\"],\"estimated_expenses_minor\":10000,\"exclusions\":[\"Production deployment\"],\"expected_test_count\":2,\"expense_budget_minor\":20000,\"job_reference\":\"test-a168856a5f194d7ea5add915feb73419\",\"milestones\":[{\"amount_minor\":90000,\"name\":\"Verified patch\"}],\"opportunity_id\":\"f4c656b6ee544fbe8241286e0fcf1e6b\",\"outgoing_message\":\"வணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\nவணக்கம். This is a disposable protocol fixture; no real proposal or customer exists.\\n\",\"recipient\":\"test-customer.invalid\",\"record_mode\":\"test\",\"scope\":\"Fix the bounded API response calculation.\"}"
+    },
+    "approval_actionable": true
+  }
+}

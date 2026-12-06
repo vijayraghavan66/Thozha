@@ -114,18 +114,22 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
 
     /** Resolves an uncertain or interrupted request without creating a second task. */
     fun getLinkTaskStatus(idempotencyKey: String): LinkTaskResult {
+        val profile = secureStore.requestProfileSnapshot() ?: throw ApiException("The paired profile is unavailable.")
+        return getLinkTaskStatusForProfile(idempotencyKey, profile, requireLoopbackBaseUrl())
+    }
+
+    internal fun getLinkTaskStatusForProfile(idempotencyKey: String, profile: SecureStore.RequestProfileSnapshot, base: String = profile.baseUrl): LinkTaskResult {
         if (!idempotencyKey.matches(Regex("[A-Za-z0-9._~-]{16,128}"))) {
             throw ApiException("This request could not be identified safely. Try again.")
         }
-        val token = secureStore.token()?.takeIf { it.isNotBlank() }
-            ?: throw ApiException("This phone is not paired with the Mac. Open Settings and check the connection.", 401)
         val json = request(
-            requireLoopbackBaseUrl(),
+            base,
             "/v1/jarvis/link/tasks/" + pathSegment(idempotencyKey),
             "GET",
             null,
-            token,
+            profile.bearerToken,
             allowLocalWifi = true,
+            expectedRequestProfile = profile,
         )
         return parseLinkTaskResult(json)
     }
@@ -513,17 +517,22 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
     }
 
     /** Resolves a goal's bound approval only after the supervisor decision was submitted separately. */
-    fun resolveGoalApproval(goalId: String, approvalId: String): GoalSnapshot {
+    fun resolveGoalApproval(goalId: String, approvalId: String): GoalSnapshot = resolveGoalApprovalForProfile(
+        goalId, approvalId, secureStore.requestProfileSnapshot() ?: throw ApiException("The paired profile is unavailable."),
+    )
+
+    internal fun resolveGoalApprovalForProfile(goalId: String, approvalId: String, profile: SecureStore.RequestProfileSnapshot): GoalSnapshot {
         validateGoalId(goalId)
         if (!approvalId.matches(Regex("[0-9a-f]{32}"))) throw ApiException("The approval identity is invalid.")
         val eventId = "goal-approval-$approvalId"
         val json = request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/goals/${pathSegment(goalId)}/approvals/${pathSegment(approvalId)}/resolve",
             "POST",
             JSONObject().put("event_id", eventId),
-            pairedToken(),
+            profile.bearerToken,
             allowLocalWifi = true,
+            expectedRequestProfile = profile,
         )
         return GoalApiParser.parseGoalResponse(json)
     }
@@ -566,12 +575,34 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         return parseApproval(json.optJSONObject("approval") ?: json)
     }
 
+    /** Push supplies only an opaque ID. Fetch against the exact profile captured at receipt. */
+    internal fun getNotificationApproval(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Approval =
+        readNotificationApproval(approvalId, profile).first
+
+    internal fun getNotificationApprovalReview(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Pair<Approval, ApprovalReview> {
+        val (approval, record) = readNotificationApproval(approvalId, profile)
+        return approval to parseSupervisorApprovalReview(record.toKotlinMap(), approval)
+    }
+
+    private fun readNotificationApproval(approvalId: String, profile: SecureStore.RequestProfileSnapshot): Pair<Approval, JSONObject> {
+        require(approvalId.matches(Regex("[0-9a-f]{32}")))
+        val json = request(
+            profile.baseUrl, "/v1/jarvis/approvals/" + pathSegment(approvalId), "GET", null, profile.bearerToken,
+            connectTimeoutMs = 5_000, readTimeoutMs = 8_000, allowLocalWifi = true, expectedRequestProfile = profile,
+        )
+        val record = json.optJSONObject("approval") ?: json
+        if (record.opt("status") !is String) throw ApiException("Approval response has no authoritative status.")
+        val approval = parseApproval(record)
+        if (approval.id != approvalId) throw ApiException("Approval response identity did not match the notification.")
+        return approval to record
+    }
+
     private fun parseApproval(item: JSONObject): Approval {
         val arguments = item.opt("canonical_arguments")
             ?: item.opt("arguments")
             ?: item.opt("parameters_summary")
             ?: throw ApiException("Approval response is missing canonical arguments.")
-        return Approval(
+        val parsed = Approval(
             id = item.requiredString("id", "request_id"),
             taskId = item.optString("task_id", ""),
             operation = item.requiredString("operation", "action_type"),
@@ -586,37 +617,98 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             goalAction = GoalApiParser.parseGoalAction(item.optJSONObject("goal_action")),
             bookingDetails = GoalApiParser.parseBookingDetails(item.optJSONObject("booking_details")),
         )
+        val business = runCatching { com.jarvis.companion.revenue.RevenueContract.approval(item.optJSONObject("revenue_details"), parsed) }
+        return parsed.copy(
+            revenueDetails = business.getOrNull(),
+            revenueReviewError = business.exceptionOrNull()?.message.orEmpty(),
+        )
     }
 
-    fun registerFcmToken(registrationToken: String) {
+    internal fun revenueDashboard(profile: SecureStore.RequestProfileSnapshot): com.jarvis.companion.revenue.RevenueDashboard {
+        val result = revenueRequest(profile, "/dashboard", "GET")
+        return com.jarvis.companion.revenue.RevenueContract.dashboard(result, profile.deviceId)
+    }
+
+    internal fun revenueEntity(kind: com.jarvis.companion.revenue.RevenueKind, id: String, profile: SecureStore.RequestProfileSnapshot): com.jarvis.companion.revenue.RevenueEntity {
+        com.jarvis.companion.revenue.RevenueContract.id(id)
+        return com.jarvis.companion.revenue.RevenueContract.entity(kind, revenueRequest(profile, "/${kind.resource}/$id", "GET"), id)
+    }
+
+    internal fun revenueRequestChanges(kind: com.jarvis.companion.revenue.RevenueKind, id: String, revision: Long, payloadDigest: String, reason: String, profile: SecureStore.RequestProfileSnapshot): com.jarvis.companion.revenue.RevenueEntity {
+        require(kind in setOf(com.jarvis.companion.revenue.RevenueKind.PROPOSAL, com.jarvis.companion.revenue.RevenueKind.DELIVERY))
+        com.jarvis.companion.revenue.RevenueContract.id(id)
+        com.jarvis.companion.revenue.RevenueContract.digest(payloadDigest)
+        require(revision > 0)
+        com.jarvis.companion.revenue.RevenueContract.changeReason(reason)
+        val body = JSONObject().put("expected_revision", revision).put("expected_payload_digest", payloadDigest).put("reason", reason)
+        val result = revenueRequest(profile, "/${kind.resource}/$id/request-changes", "POST", body)
+        return com.jarvis.companion.revenue.RevenueContract.entity(kind, result, id)
+    }
+
+    internal fun cancelRevenueJob(id: String, profile: SecureStore.RequestProfileSnapshot): com.jarvis.companion.revenue.RevenueEntity {
+        com.jarvis.companion.revenue.RevenueContract.id(id)
+        return com.jarvis.companion.revenue.RevenueContract.entity(com.jarvis.companion.revenue.RevenueKind.JOB, revenueRequest(profile, "/jobs/$id/cancel", "POST", JSONObject()), id)
+    }
+
+    private fun revenueRequest(profile: SecureStore.RequestProfileSnapshot, path: String, method: String, body: JSONObject? = null): JSONObject {
+        val route = "/v1/jarvis/revenue" + path
+        val supplied = body?.let { JSONObject(it.toString()).put("requester_device_id", profile.deviceId) }
+        if (supplied != null) {
+            // The same exact mutation retains one key across uncertain responses/reconnects.
+            val bound = JSONObject().put("base", profile.baseUrl).put("server", profile.serverFingerprint)
+                .put("device", profile.deviceId).put("path", path).put("body", supplied)
+            supplied.put("idempotency_key", "android-revenue-" + com.jarvis.companion.revenue.RevenueContract.sha256(com.jarvis.companion.revenue.RevenueContract.canonical(bound)))
+        }
+        return request(profile.baseUrl, if (method == "GET") "$route?requester_device_id=${pathSegment(profile.deviceId)}" else route,
+            method, supplied, profile.bearerToken, connectTimeoutMs = 5_000, readTimeoutMs = 12_000,
+            allowLocalWifi = true, expectedRequestProfile = profile, maxResponseBytes = 2 * 1024 * 1024)
+    }
+
+    internal fun registerFcmToken(registrationToken: String, profile: SecureStore.RequestProfileSnapshot) {
         require(registrationToken.isNotBlank() && registrationToken.length <= 4096)
         val body = JSONObject().put("token", registrationToken)
         request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/devices/fcm-token",
             "POST",
             body,
-            secureStore.token(),
+            profile.bearerToken,
             allowLocalWifi = true,
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 8_000,
+            expectedRequestProfile = profile,
         )
     }
 
-    fun unregisterFcmToken() {
+    internal fun unregisterFcmToken(profile: SecureStore.RequestProfileSnapshot) {
         request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/devices/fcm-token",
             "DELETE",
             null,
-            secureStore.token(),
+            profile.bearerToken,
             allowLocalWifi = true,
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 8_000,
+            expectedRequestProfile = profile,
         )
     }
 
-    fun getTaskDetail(taskId: String): TaskDetail {
-        val base = requireBaseUrl()
-        val json = request(base, "/v1/jarvis/tasks/${pathSegment(taskId)}", "GET", null, secureStore.token(), allowLocalWifi = true)
+    fun getTaskDetail(taskId: String): TaskDetail = fetchTaskDetail(taskId)
+
+    internal fun getNotificationTaskDetail(taskId: String, profile: SecureStore.RequestProfileSnapshot): TaskDetail {
+        require(taskId.matches(Regex("[0-9a-f]{32}")))
+        return fetchTaskDetail(taskId, profile)
+    }
+
+    private fun fetchTaskDetail(taskId: String, profile: SecureStore.RequestProfileSnapshot? = null): TaskDetail {
+        val base = profile?.baseUrl ?: requireBaseUrl()
+        val json = request(base, "/v1/jarvis/tasks/${pathSegment(taskId)}", "GET", null, profile?.bearerToken ?: secureStore.token(),
+            allowLocalWifi = true, connectTimeoutMs = if (profile != null) 5_000 else 10_000,
+            readTimeoutMs = if (profile != null) 8_000 else 25_000, expectedRequestProfile = profile)
         val taskJson = json.optJSONObject("task") ?: json
         val id = taskJson.requiredString("id", "task_id")
+        if (profile != null && id != taskId) throw ApiException("Task response identity did not match the notification.")
         val task = JarvisTask(
             id = id,
             title = taskJson.optString("title").ifBlank {
@@ -797,27 +889,31 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         }
     }
 
-    fun decide(approval: Approval, decision: String, continuationObjective: String? = null): JSONObject {
+    fun decide(approval: Approval, decision: String, continuationObjective: String? = null): JSONObject =
+        decideForProfile(approval, decision, continuationObjective, secureStore.requestProfileSnapshot() ?: throw ApiException("The paired profile is unavailable."))
+
+    internal fun decideForProfile(approval: Approval, decision: String, continuationObjective: String?, profile: SecureStore.RequestProfileSnapshot): JSONObject {
         require(decision == "approve" || decision == "reject")
         val body = JSONObject()
             .put("decision", decision)
             .put("task_id", approval.taskId)
             .put("expected_operation_digest", approval.operationDigest)
-            .put("requester_device_id", secureStore.deviceId())
+            .put("requester_device_id", profile.deviceId)
             .put("idempotency_key", secureStore.decisionIdempotencyKey(approval.id, approval.operationDigest, decision))
         if (decision == "approve" && !continuationObjective.isNullOrBlank()) {
             body.put("continuation_objective", continuationObjective.trim())
         }
         val result = request(
-            requireBaseUrl(),
+            profile.baseUrl,
             "/v1/jarvis/approvals/" + pathSegment(approval.id) + "/decision",
             "POST",
             body,
-            secureStore.token(),
+            profile.bearerToken,
             readTimeoutMs = if (decision == "approve" && !continuationObjective.isNullOrBlank()) 960_000 else 25_000,
             allowLocalWifi = true,
+            expectedRequestProfile = profile,
         )
-        secureStore.clearDecisionIdempotencyKey(approval.id, approval.operationDigest, decision)
+        secureStore.withCurrentRequestProfile(profile) { secureStore.clearDecisionIdempotencyKey(approval.id, approval.operationDigest, decision) }
         return result
     }
 
@@ -926,10 +1022,12 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
         allowLocalWifi: Boolean = false,
         localGatewayPin: LocalGatewayPin? = null,
         traceId: String? = null,
+        expectedRequestProfile: SecureStore.RequestProfileSnapshot? = null,
+        maxResponseBytes: Int? = null,
     ): JSONObject {
         val requestStartedNs = System.nanoTime()
         val requestProfile = if (!token.isNullOrBlank()) {
-            secureStore.requestProfileSnapshot()
+            expectedRequestProfile ?: secureStore.requestProfileSnapshot()
                 ?: throw ApiException("The active Mac pairing is incomplete. Reconnect to the selected server.")
         } else null
         val alternateUsbBase = if (BuildConfig.DEBUG && LinkSettings(context).mode == LinkMode.LOCAL_USB) {
@@ -1034,7 +1132,17 @@ class JarvisApi(private val context: Context, private val secureStore: SecureSto
             wifiPhase = "response"
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val text = if (maxResponseBytes == null) stream?.bufferedReader()?.use { it.readText() }.orEmpty() else stream?.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (output.size() + count > maxResponseBytes) throw ApiException("The business response exceeded its safe size limit.")
+                    output.write(buffer, 0, count)
+                }
+                output.toString("UTF-8")
+            }.orEmpty()
             if (requestProfile != null && !secureStore.isCurrentProfileGeneration(requestProfile.generation)) {
                 throw ApiException("The active Mac profile changed during this request. The old server response was discarded.")
             }

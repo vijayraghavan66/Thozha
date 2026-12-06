@@ -35,6 +35,8 @@ object LinkBackgroundSync {
         val settings = LinkSettings(context)
         if (!canRun(context)) return null
         val runtime = LinkService.runtime(context)
+        val notificationScope = NotificationBindings.current(context, NotificationPolicy.LINK)
+        val notificationIdentity = runtime.notificationIdentity()
         val usesTelegramTunnel = settings.mode == LinkMode.TEST_RELAY && TelegramSession.activeTunnel() != null
         if (usesTelegramTunnel) {
             var retryState = TelegramSession.retryState()
@@ -59,6 +61,11 @@ object LinkBackgroundSync {
         }
         val startedAtMs = System.currentTimeMillis()
         val startedNs = android.os.SystemClock.elapsedRealtimeNanos()
+        if (notificationScope != null && notificationIdentity != null) {
+            LinkAlerts.notifyTaskUpdates(context, notificationScope, runtime.recentUpdates().filter {
+                it["notification_origin"] == "link" && it["notification_link_identity"] == notificationIdentity
+            })
+        }
         val report = runtime.syncNow(settings.relayUrl)
         if (usesTelegramTunnel) {
             when (classifyRelayFailure(report.errorStatus, report.error)) {
@@ -82,7 +89,13 @@ object LinkBackgroundSync {
             "JarvisDelivery",
             "event=link_sync_persisted mode=${settings.mode.wire} elapsed_ms=${android.os.SystemClock.elapsedRealtimeNanos().minus(startedNs) / 1_000_000} new_updates=${newlyPersisted.size} new_terminal=$newlyPersistedTerminal receipt_to_sync_end_ms=${if (latestReceiptAt > 0) (System.currentTimeMillis() - latestReceiptAt).coerceAtLeast(0) else -1} error=$safeError",
         )
-        report.newApprovals.forEach { LinkAlerts.notifyApproval(context, it) }
+        if (notificationScope != null && notificationIdentity == runtime.notificationIdentity()) {
+            report.newApprovals.forEach { LinkAlerts.notifyApproval(context, it, notificationScope) }
+            // Both sources have already committed their authenticated events before notification posting.
+            LinkAlerts.notifyTaskUpdates(context, notificationScope, report.updates.filter {
+                it["notification_origin"] == "link" && it["notification_link_identity"] == notificationIdentity
+            })
+        }
         return report
     }
 
@@ -100,12 +113,17 @@ object LinkBackgroundSync {
 class LinkSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
-            com.jarvis.companion.telegram.TelegramBootstrap.ensureRunning(applicationContext)
-            val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
-            while (!LinkBackgroundSync.canRun(applicationContext) && android.os.SystemClock.elapsedRealtime() < deadline) {
-                try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+            if (LinkSettings(applicationContext).mode == LinkMode.TEST_RELAY || runCatching {
+                    com.jarvis.companion.telegram.TelegramCredentialStore(applicationContext).load() != null
+                }.getOrDefault(false)) {
+                com.jarvis.companion.telegram.TelegramBootstrap.ensureRunning(applicationContext)
+                val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
+                while (!LinkBackgroundSync.canRun(applicationContext) && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+                }
+                runCatching { LinkBackgroundSync.run(applicationContext) }
             }
-            runCatching { LinkBackgroundSync.run(applicationContext) }
+            runCatching { com.jarvis.companion.revenue.RevenueNotifications.poll(applicationContext) }
             jobFinished(params, false)
         }.start()
         return true
@@ -122,7 +140,8 @@ class LinkSyncJob : JobService() {
             val telegramConfigured = runCatching {
                 com.jarvis.companion.telegram.TelegramCredentialStore(context).load() != null
             }.getOrDefault(false)
-            if (LinkSettings(context).mode != LinkMode.TEST_RELAY && !telegramConfigured) {
+            if (LinkSettings(context).mode != LinkMode.TEST_RELAY && !telegramConfigured &&
+                !com.jarvis.companion.revenue.RevenueNotifications.enabled(context)) {
                 scheduler.cancel(JOB_ID)
                 return
             }

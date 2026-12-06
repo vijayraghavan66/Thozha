@@ -356,7 +356,7 @@ def test_unquoted_temp_path_stops_before_following_sentence():
     import tempfile
     from pathlib import Path
 
-    root = Path(tempfile.mkdtemp(prefix="thozha-unquoted-scope-", dir="/private/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="thozha-unquoted-scope-")).resolve()
     try:
         project = root / "java-project"
         project.mkdir()

@@ -210,8 +210,6 @@ def _link_task_progress_summary(store: Any, task_id: str, state: str, task: dict
 
 def _link_task_title(store: Any, task: dict[str, Any]) -> tuple[str, str]:
     """Return the persisted task/conversation labels without exposing the raw objective."""
-    from openjarvis.tasks.supervisor import link_task_title
-
     task_id = str(task.get("id") or task.get("task_id") or "")
     run = store.link_task_run(task_id) if task_id else None
     title = str((run or {}).get("title") or "").strip()
@@ -288,30 +286,12 @@ def _safe_supervisor_task_event(event: dict[str, Any]) -> dict[str, Any]:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name):
             safe["screenshot_artifact"] = name
     if kind == "research.repository_read":
-        url = payload.get("url")
-        digest = payload.get("readme_sha256")
+        from openjarvis.tasks.research_evidence import repository_source_evidence
+
+        source = repository_source_evidence(payload)
         child_task_id = payload.get("child_task_id")
-        try:
-            parsed = urlsplit(url) if isinstance(url, str) else None
-        except ValueError:
-            parsed = None
-        if (
-            parsed is not None
-            and parsed.scheme == "https"
-            and parsed.netloc == "github.com"
-            and parsed.username is None
-            and parsed.password is None
-            and parsed.query == ""
-            and parsed.fragment == ""
-            and re.fullmatch(
-                r"/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}",
-                parsed.path,
-            )
-            and isinstance(digest, str)
-            and re.fullmatch(r"[0-9a-f]{64}", digest)
-        ):
-            safe["url"] = url
-            safe["readme_sha256"] = digest
+        if source:
+            safe.update(source)
             if isinstance(child_task_id, str) and re.fullmatch(r"[0-9a-f]{32}", child_task_id):
                 safe["child_task_id"] = child_task_id
     kind_name = kind if isinstance(kind, str) else "task.event"
@@ -936,11 +916,23 @@ async def _execute_plan_approved_tests(
                 pass
 
 
+def _require_revenue_artifact_access(store, task_id: str, device_id: str) -> None:
+    from openjarvis.revenue.execution import require_revenue_artifact_access
+    from openjarvis.revenue.store import RevenueError
+    from openjarvis.tasks.dev_capability import CapabilityError
+
+    try:
+        require_revenue_artifact_access(store, task_id, "device:" + device_id)
+    except (RevenueError, CapabilityError) as exc:
+        raise HTTPException(status_code=409, detail="Task artifacts are unavailable under the business retention policy") from exc
+
+
 def _require_owned_completed_development_task(task_id: str, device_id: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{32}", task_id):
         raise HTTPException(status_code=404, detail="Task not found")
-    task = get_supervisor_store().get_task(task_id)
-    if task is None:
+    store = get_supervisor_store()
+    task = store.get_task(task_id)
+    if task is None or store.task_owner_actor(task_id) != f"device:{device_id}":
         raise HTTPException(status_code=404, detail="Task not found")
     try:
         metadata = json.loads(task.get("recovery_json") or "{}")
@@ -958,6 +950,7 @@ def _require_owned_completed_development_task(task_id: str, device_id: str) -> N
         raise HTTPException(status_code=404, detail="Task not found")
     if task.get("state") != "COMPLETED":
         raise HTTPException(status_code=409, detail="Artifacts are available only after task completion")
+    _require_revenue_artifact_access(store, task_id, device_id)
 
 
 def _configured_master_key() -> str:
@@ -1091,9 +1084,7 @@ def _local_server_origin(request: Request) -> str:
 
 def _pairing_server_identity(store: Any) -> tuple[Any, bytes, str]:
     """Load/create a stable P-256 signing identity with owner-only file mode."""
-    import base64
-
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
     identity_path = Path(store.db_path).parent / "pairing_server_identity.pem"
@@ -1159,6 +1150,12 @@ def _approval_payload(item: dict[str, Any], goal_store: Any = None, supervisor_s
         "created_at": item["created_at"],
         "expires_at": item["expires_at"],
     }
+    if item.get("operation") in {"revenue:proposal", "revenue:delivery"} and supervisor_store is not None:
+        from openjarvis.revenue.store import RevenueStore
+
+        details = RevenueStore(supervisor_store).approval_details(item["id"])
+        payload["revenue_details"] = details
+        payload["approval_actionable"] = bool(details) and item["status"] == "PENDING"
     if goal_store is None or not isinstance(args, dict):
         return payload
     with goal_store._lock:
@@ -2052,13 +2049,8 @@ async def get_link_task_status(idempotency_key: str, request: Request) -> dict[s
     if record is None:
         raise HTTPException(status_code=404, detail="Link task not found")
     task = get_supervisor_store().get_task(record["task_id"]) or {}
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        metadata = {}
-    owner = metadata.get("owner_actor")
-    if owner and actor != owner and not actor.startswith("api:"):
-        raise HTTPException(status_code=403, detail="This task belongs to another paired device")
+    if actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor:
+        raise HTTPException(status_code=404, detail="Link task not found")
     state = record.get("status") or record.get("task_state") or "UNKNOWN"
     if state == "FAILED" and record.get("last_error") == "approval_expired":
         state = "EXPIRED"
@@ -2119,13 +2111,8 @@ async def get_link_task_events(
     if record is None:
         raise HTTPException(status_code=404, detail="Link task not found")
     task = store.get_task(record["task_id"]) or {}
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        metadata = {}
-    owner = metadata.get("owner_actor")
-    if owner and actor != owner and not actor.startswith("api:"):
-        raise HTTPException(status_code=403, detail="This task belongs to another paired device")
+    if actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor:
+        raise HTTPException(status_code=404, detail="Link task not found")
     try:
         rows = store.events_after(record["task_id"], after_seq, limit)
     except ValueError as exc:
@@ -2763,37 +2750,61 @@ def _post_cancel_link_task_cleanup(
 
     cleanup_confirmed = True
     guest_workspace_present = False
-    registry = None
-    try:
-        task = store.get_task(task_id) or {}
-        metadata = json.loads(task.get("recovery_json") or "{}")
-        from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    guest_cleanup_performed = False
+    guest_cleanup_pending: list[str] = []
+    from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
 
-        registry = WorkspaceRegistry(store)
-        owner_actor = metadata.get("owner_actor", "")
-        guest_workspace_present = registry.has_task_workspace(task_id, owner_actor)
-        if guest_workspace_present:
+    registry = WorkspaceRegistry(store)
+    # Every task owns a separate worker directory. Stopping only the parent's
+    # directory would leave a coding/test child executing after cancellation.
+    for cleanup_task_id in cleanup_task_ids:
+        try:
+            task = store.get_task(cleanup_task_id) or {}
+            metadata = json.loads(task.get("recovery_json") or "{}")
+            owner_actor = metadata.get("owner_actor", "")
+            present = registry.has_task_workspace(cleanup_task_id, owner_actor)
+            guest_workspace_present = guest_workspace_present or present
+            if not present:
+                continue
+            if registry.complete_unstarted_worker_cleanup(cleanup_task_id, owner_actor):
+                continue
             from openjarvis.tasks.remote_dev_worker import (
                 RemoteMcpWorkerClient,
                 RemoteWorkerConfig,
+                worker_profile_fingerprint,
             )
 
             config_path = os.environ.get("JARVIS_DEV_WORKER_CONFIG", "")
             config = RemoteWorkerConfig.load(config_path)
-            RemoteMcpWorkerClient(config, task_id=task_id).cancel_task()
-            registry.mark_cancelled(task_id, cleanup_succeeded=True)
-    except Exception as exc:
-        cleanup_confirmed = False
-        try:
-            if registry is not None:
+            registry.validate_worker_profile(
+                cleanup_task_id, owner_actor, worker_profile_fingerprint(config),
+                for_cleanup=True,
+            )
+            RemoteMcpWorkerClient(
+                config, task_id=cleanup_task_id,
+                profile_guard=lambda fingerprint, cleanup: registry.validate_worker_profile(
+                    cleanup_task_id, owner_actor, fingerprint, for_cleanup=cleanup
+                ),
+            ).cancel_task()
+            registry.validate_worker_profile(
+                cleanup_task_id, owner_actor, worker_profile_fingerprint(config),
+                for_cleanup=True,
+            )
+            registry.mark_cancelled(cleanup_task_id, cleanup_succeeded=True)
+            guest_cleanup_performed = True
+        except Exception as exc:
+            cleanup_confirmed = False
+            guest_cleanup_pending.append(cleanup_task_id)
+            try:
                 registry.mark_cancelled(
-                    task_id, cleanup_succeeded=False, error_type=type(exc).__name__
+                    cleanup_task_id, cleanup_succeeded=False, error_type=type(exc).__name__
                 )
-        except Exception:
-            pass
-        logger.warning(
-            "Guest workspace cleanup after cancellation failed (%s)", type(exc).__name__
-        )
+            except Exception:
+                pass
+            logger.warning(
+                "Guest workspace cleanup after cancellation failed (%s)", type(exc).__name__
+            )
+    result["guest_workspace_cleanup_pending"] = guest_cleanup_pending
     result["cleanup_pending"] = not cleanup_confirmed or model_cancel_pending
     result["model_process_cancel_pending"] = model_cancel_pending
     result["child_process_cleanup_pending"] = model_cleanup_pending
@@ -2817,6 +2828,8 @@ def _post_cancel_link_task_cleanup(
         result["summary"] = (
             "Task cancelled. A Mac action had already started; check its result before retrying."
         )
+    elif guest_workspace_present and not guest_cleanup_performed:
+        result["summary"] = "Task cancelled. No isolated worker operation had started."
     elif guest_workspace_present:
         result["summary"] = "Task cancelled. The VM worker stopped and its task workspace was cleaned up."
     else:
@@ -2833,7 +2846,7 @@ async def cancel_link_task(idempotency_key: str, request: Request) -> dict[str, 
         raise HTTPException(status_code=422, detail="Invalid Link task identifier")
     store = get_supervisor_store()
     record = store.link_task_run_by_idempotency_key(idempotency_key)
-    if record is None:
+    if record is None or (actor.startswith("device:") and store.task_owner_actor(record["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Link task not found")
     try:
         result = store.cancel_link_task(record["task_id"], actor=actor)
@@ -2890,7 +2903,7 @@ async def get_task(task_id: str, request: Request) -> dict[str, Any]:
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     run = store.link_task_run(task_id)
-    if actor.startswith("device:") and (run is None or run.get("owner_actor") != actor):
+    if actor.startswith("device:") and store.task_owner_actor(task_id) != actor:
         # Do not disclose that another paired device's task ID exists.
         raise HTTPException(status_code=404, detail="Task not found")
     title, conversation_title = _link_task_title(store, task)
@@ -2971,9 +2984,9 @@ async def download_task_artifact(task_id: str, artifact_id: str, request: Reques
 
 @router.get("/approvals/pending")
 async def list_pending(request: Request, limit: int = 100) -> dict[str, Any]:
-    authorize_supervisor_request(request)
+    actor = authorize_supervisor_request(request)
     store = get_supervisor_store()
-    approvals = store.pending_approvals(limit)
+    approvals = store.pending_approvals(limit, owner_actor=actor if actor.startswith("device:") else None)
     for approval in approvals:
         store.schedule_approval_notification(approval["id"])
     payloads = [_approval_payload(
@@ -2986,9 +2999,10 @@ async def list_pending(request: Request, limit: int = 100) -> dict[str, Any]:
 
 @router.get("/approvals/{approval_id}")
 async def get_approval(approval_id: str, request: Request) -> dict[str, Any]:
-    authorize_supervisor_request(request)
-    item = get_supervisor_store().approval(approval_id)
-    if item is None:
+    actor = authorize_supervisor_request(request)
+    store = get_supervisor_store()
+    item = store.approval(approval_id)
+    if item is None or (actor.startswith("device:") and store.task_owner_actor(item["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Approval not found")
     return _approval_payload(
         item,
@@ -3054,8 +3068,12 @@ async def _decide_approval_for_actor(
         raise HTTPException(status_code=422, detail="requester_device_id must be a 32-character lowercase device ID")
     store = get_supervisor_store()
     existing = store.approval(approval_id)
-    if existing is None:
+    if existing is None or (actor.startswith("device:") and store.task_owner_actor(existing["task_id"]) != actor):
         raise HTTPException(status_code=404, detail="Approval not found")
+    if existing.get("operation") in {"revenue:proposal", "revenue:delivery"}:
+        from openjarvis.server.revenue_routes import decide_revenue_approval
+
+        return decide_revenue_approval(store, existing, actor, body)
     if not task_id:
         task_id = existing["task_id"]
     if existing["task_id"] != task_id or existing["args_digest"] != digest:
@@ -3308,8 +3326,16 @@ async def _decide_approval_for_actor(
                 "intellij_open_project", "intellij_diagnose_project",
                 "desktop_status", "desktop_apps", "desktop_observe", "get_disk_usage",
                 "get_system_info", "get_active_app", "capture_screen",
+                "computer_use_observe", "computer_use_action",
             }
             source_ok = metadata.get("source") in {"agent_chat", "jarvis_link"}
+            if metadata.get("scope") == "computer_child":
+                from openjarvis.tasks.computer_children import COMPUTER_TOOLS, validate_computer_child
+                allowed_mcp_tools = COMPUTER_TOOLS
+                try:
+                    validate_computer_child(store, task_id)
+                except (PermissionError, ValueError):
+                    source_ok = False
         if mcp_tool not in allowed_mcp_tools or not source_ok:
             return _consume_approved_operation_without_dispatch(
                 store, approval_id=approval_id, task_id=task_id, item=item,
@@ -3338,9 +3364,14 @@ async def _decide_approval_for_actor(
                 )
 
                 owner_actor = metadata.get("owner_actor", "")
-                workspace_root = Path(os.environ.get("JARVIS_DEV_WORKSPACE") or (
-                    Path.home() / "Documents" / "Jarvis-Lab" / "agent-evaluation" / "taskflow"
-                )).resolve()
+                # This is the immutable server-built plan already bound to the
+                # exact approval. A global/default Mac path may refer to a
+                # different project and must not select the issuance workspace.
+                approved_plan = args.get("plan")
+                approved_root = approved_plan.get("workspace_root") if isinstance(approved_plan, dict) else None
+                if not isinstance(approved_root, str) or not approved_root:
+                    raise ValueError("approved development workspace is missing")
+                workspace_root = Path(approved_root)
                 capabilities = CapabilityStore(capability_db_path())
                 plan_adapter = DevelopmentCapabilityMCPAdapter(
                     store,
@@ -3378,7 +3409,8 @@ async def _decide_approval_for_actor(
             if server == "jarvis_dev":
                 call_fn, call_args = _call_local_dev_mcp, (mcp_tool, args)
             else:
-                call_fn, call_args = _call_local_mcp, (mcp_tool, args, "control")
+                native_mode = "computer_child" if metadata.get("scope") == "computer_child" else "control"
+                call_fn, call_args = _call_local_mcp, (mcp_tool, args, native_mode)
             result = await asyncio.to_thread(
                 call_fn,
                 *call_args,
@@ -3487,6 +3519,20 @@ async def _decide_approval_for_actor(
                     "result_summary": "The approved fixed test suite is running in the isolated workspace. You can cancel it from Tasks.",
                 }
 
+        if is_link_task and metadata.get("scope") == "computer_child" and not continuation_objective:
+            from openjarvis.tasks.computer_children import computer_evidence
+            if not computer_evidence(store, task_id)["evidence_complete"]:
+                store.finish_link_task(task_id, result_text=result_text,
+                                       needs_review_reason="native_postcondition_unverified")
+                current = store.get_task(task_id)
+                if current and current["state"] == "RUNNING":
+                    store.transition(task_id, "FAILED", error="native_postcondition_unverified")
+                return {
+                    "status": "CONSUMED", "decision": "approve", "executed": True,
+                    "success": False, "execution_state": "NEEDS_REVIEW", "continued": False,
+                    "task_state": "FAILED", "approval_id": approval_id, "task_id": task_id,
+                    "result_summary": "The approved native operation returned, but its requested postcondition is not verified.",
+                }
         if is_link_task:
             if continuation_objective:
                 from openjarvis.server.models import ChatCompletionRequest, ChatMessage

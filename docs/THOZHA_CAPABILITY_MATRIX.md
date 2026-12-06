@@ -1,10 +1,130 @@
 # Thozha capability and parity matrix
 
-Last reviewed: 2026-12-05
-Branch: `codex/production-integration` (created from `feature/native-mac-computer-control` commit `966417699a9c129fa1481e33c73feacc2210efe2`).
-Evidence baseline: `966417699a9c129fa1481e33c73feacc2210efe2`, with the historical native-control, overlay, child-agent, chat-task, and event-stream acceptances below.
+Last reviewed: 2026-12-06 (IST)
+Current branch: `codex/revenue-mode`, continuing exact cumulative head
+`9a9b3d2425aa484a684a65a9a3145b9b0ab2f4ae` and all eleven commits above integration
+`12f64d3a0d1d9e289bf9111a0b0354e5acc30f79`. The current worker preflight below is
+actual new VM execution. Historical native-control, overlay and model acceptances
+remain inherited evidence; they were not repeated as Revenue acceptance.
 
 This is an evidence ledger, not a feature promise. Status labels describe the strongest verification available in the current checkout and prior isolated acceptance. Mocked or synthetic tests do not establish live OS, microphone, speaker, Android-device, or production acceptance.
+
+## Revenue Mode continuation
+
+This section records the new business workspace without relabeling historical
+fixture, native, or model acceptance as live commercial acceptance. The complete
+service and operator boundaries are in [REVENUE_MODE.md](REVENUE_MODE.md), with
+exact current results in [REVENUE_RUNTIME_EVIDENCE.md](REVENUE_RUNTIME_EVIDENCE.md).
+[REVENUE_EVIDENCE.md](REVENUE_EVIDENCE.md) preserves the preceding checkpoint.
+
+Latest runtime checkpoint: `24fc015d4dc5fc7ef453ddc3ba8e306ffdd04675`.
+The latest broad backend run recorded **10,844 passed, 39 failed and 130 skipped**;
+all 10,910 outcomes shared with the earlier lane are unchanged. The latest real
+Codex v4 attempt timed out after 120.002 seconds without a completed text-probe
+record. Partial stream counts were not preserved and remain unknown. Owned cleanup left the application
+**STOPPED/inactive**, with both isolated VMs retained. No service profile has
+passed the complete Revenue workflow. Historical acceptances below retain their
+original scope and dates.
+
+The historical v3 log observation identified the official OAuth token endpoint
+in all nine preserved request-send errors. The reviewed correction now permits
+exactly ChatGPT and its official auth host on port 443. Fresh host and guest
+diagnostics each passed all ten TLS/restriction cases on the current boot,
+followed by fresh worker, source, sandbox and API/Web health checks. The later
+v4 timeout is a separate failure whose cause remains under investigation.
+Credential validity, successful model streaming and the complete customer job
+remain unproved. A lost intermediate session has unknown exit status; subsequent
+source/isolation checks do not establish active-job crash recovery.
+
+Read-only diagnosis of v4 recorded persisted Web cancellation, an SDK stream-stage
+marker at 4,802.788 ms (emitted before iteration), and nine source-framed retry
+displays of 401. These are display-derived status hints, not independently captured HTTP responses or a
+credential-expiry verdict. No model request was repeated by the diagnosis.
+Application checkpoint `d776006ee17a7c3c83edc635d7be9fb3b37bbc9b` separately fixes
+asynchronous startup/cleanup ownership and passes 59 focused offline tests. It
+has not been deployed; historical runtime evidence remains pinned to `24fc015`.
+
+A later partial metadata read classified 79 of 90 selected auth events, leaving
+11 oversized fields excluded under the unchanged bound. Retained source tags
+report attached headers, managed reload/refresh steps and 401-category failed
+follow-ups. The overall diagnostic remains incomplete; valid credentials,
+endpoint identity and the failure's root cause are not established. No fresh
+login, model retry or limit expansion was performed by these reads.
+
+The final finite-code observation matched those same 79 projected events and
+the count of 11 oversized omissions. Both reported code categories were absent
+in every retained event. Final source/process checks and temporary cleanup
+passed, with the application still inactive/dead/PID 0. The bounded log diagnosis
+is complete; it did not establish a specific account or integration cause and
+does not complete or reinterpret either older unconfirmed metadata read.
+
+A later identity/source review confirmed that the separate nine-loopback and
+eight-Unix-IPC diagnostic suites passed the exact original 17 failure IDs, with
+no missing, extra or overlapping cases. Their selected assertions and exercised
+paths remain unchanged at `24fc015`; the IPC fixture adds only an inert model
+label. Those historical scoped passes do not change the broad run's 39 failures
+or constitute a new full current-controller run.
+
+| Capability | Strongest current evidence | Remaining gate |
+| --- | --- | --- |
+| Exact source recovery | Saved complete recovery archive at `d7acfd9` plus `d3b6c0a0` continuation containing all 24 commits after the shallow baseline. The independent bare restore advanced to exact head/tree/history with 3,807 objects, zero missing objects; all 115 ZIP members and 114 checksums verified | Exact authenticated Git push and remote draft PR. The continuation reused the earlier fresh bare restore. History before the shallow boundary remains unavailable. The saved d3b package predates the later lifecycle fix and failure diagnosis. |
+| Revenue workspace | Actual authenticated Web walkthrough passed: dashboard schema, zero actual income, excluded test records and exact pending proposal review; API/client tests and builds | Real accepted-job execution and physical Android walkthrough |
+| Manual opportunities | Exact reference deduplication, deterministic compatibility/effort/margin score, explicit unsupported reasons | A legitimate customer brief and authorized reproducible source |
+| Official marketplace discovery | Default-disabled, explicit owner-directed Upwork GraphQL reader; offline schema, permission, timeout, response and rate-limit tests | Approved application, real OAuth, owner-initiated live query and policy review |
+| Proposal review | Full immutable recipient/scope/price/deadline/message and source-policy binding; revision invalidation; real backend golden fixture verified in Web and Kotlin. New nested policy terms remain visible and digest-bound in the existing Android renderer. | Exact real human review; physical Android presentation remains unobserved |
+| Proposal attachments | Private owner/customer/mode imports; actual-byte hash checks at review/decision; bounded quotas/expiry; exact retry reservation; opaque authenticated downloads; Web controls and regression tests | Real user import and review in the authenticated workflow; no external submission adapter |
+| Customer source retention | Versioned 1–7-day policy frozen in proposal/job; registered-copy cleanup, task/worker/patch gates, pinned directory identity, immediate artifact-read fencing, explicit retained-text/provider exceptions | Real job expiry/cancellation cleanup and native Windows file-boundary execution; no zero-retention or complete-erasure claim |
+| Customer acceptance | Owner-verified evidence bound to the exact approved proposal; agreed value separated from received income | Genuine customer agreement; no external contract acceptance adapter |
+| Job execution | Existing coding/verifier infrastructure reused; reproduction-before-write, immutable tests, cumulative quotas, exact source/attempt ownership, artifact verification tested with explicitly fake transport | Authenticated Codex through the real API and complete accepted-job execution |
+| Isolated Linux worker | Actual Ubuntu 24.04.5 VM; unchanged strict SSH preflight passed as restricted UID 2001, with separate task namespace, denied process/admin-canary access and confirmed task cleanup. Signed package/image provenance; no host shares; guest outbound network restricted. | Model-driven project execution, independent verification and sustained restart/cancellation/resource measurements |
+| Isolated model controller | Current boot freshly verified clean `24fc015`, enforced sandbox/trust, strict worker isolation and exact ChatGPT/auth-host TLS/denial checks. Actual API/Web health and effective 120-second startup setting were verified before v4. The genuine attempt timed out at 120.002 seconds without a completed text-probe record; owned cleanup stopped the application | Successful authenticated completion, incremental streaming and image interpretation remain unverified. Partial stream counts are unknown. Recorded service state is STOPPED/inactive; both VMs retained. |
+| Async Codex cancellation | Undeployed application checkpoint `d776006`: terminal startup fence, retained exact process ownership, bounded cleanup wait and content-free cancellation evidence. Final 59 focused tests pass, including 12 lifecycle cases and actual Web-consumer cancellation with inert process I/O | Genuine runtime cancellation/restart acceptance and native Windows execution. A cleanup deadline is unconfirmed until actual reaping; the earlier 58-pass/1-failure run remains preserved. |
+| Research before development | Existing research and verification children plus required parent synthesis; matching pinned source receipts; immutable owner request and packet dependency; bounded reads and controlled context sharing; tests and independent source review | Actual authenticated model/source execution and parent-result synthesis for an accepted Revenue job |
+| Restart and cancellation | Scheduler error/liveness regressions, reserved Revenue task binding, compare-and-set checkpoints, cancellation and deadline/expense stops; actual v4 child reaped and managed application stop confirmed. Fresh pre-probe readiness showed the goal scheduler and approval reaper alive, with zero recorded consecutive failures | Real customer-job restart, outage, cancellation and expense enforcement; SDK initialization-cancellation race remains unverified. Intermediate session loss was reconciled without inventing a graceful shutdown |
+| Delivery | Server-derived independent proof and exact artifact hashes; approval and access bounded by artifact/source expiry or cleanup intent; unknown-outcome history retained without replay | Real verified artifact plus owner review and test reconciliation; no external write adapter |
+| Finance | Separate ledger kinds, owner-verified proof, immutable confirmation audit, no double-counted transfers, test/unverified exclusion, India-timezone periods | Actual transaction evidence; no bank/provider feed or automated transfer |
+| Vivo review | Complete digest-verified review on both approval surfaces, immutable profile binding, opt-in alerts, signed refund-period revenue; fresh 92 passing app JVM tests, 57 overlapping contracts, APK/lint/source builds. Original APK preserved; new validation signer differs. | Installed signer comparison; physical Vivo mobile data with host LAN unavailable; live notification and user decision. Do not install the differently signed validation APK as an update. |
+| Paid-operation policy | Explicit employment/contract/tax/marketplace/customer-data acknowledgments before live execution | Owner's actual review and permission; configuration is not legal or platform approval |
+| Initial business milestone | Real test customer/opportunity/proposal staged; historical pending review verified in actual Web UI. That review has since expired without a decision. Client separates exact simulated acceptance and authorized research dependencies. | Fresh complete human review, real pipeline execution, independent verification, reviewed delivery and accurate test ledger; then one genuine pilot |
+
+**Business acceptance is incomplete.** Offline fixtures and a compiled APK do not
+establish successful customer delivery, revenue, 24/7 reliability, or production
+readiness. No production service or physical device was changed by this work.
+
+## Current cloud continuation
+
+The following entries supersede older statements below that coding, test
+verification, or computer children are unimplemented. Exact current test counts,
+environment failures, and measurements are recorded in
+[CLOUD_DEVELOPMENT_EVIDENCE.md](CLOUD_DEVELOPMENT_EVIDENCE.md). Setup is in
+[CLOUD_SETUP.md](CLOUD_SETUP.md); isolated worker provisioning is in
+[DEVELOPMENT_WORKER.md](DEVELOPMENT_WORKER.md).
+
+| Capability | Current implementation and evidence | Remaining acceptance |
+|---|---|---|
+| Coding children | Existing Supervisor issues a separate child lease over an approved selected-file snapshot. A real broker enforces write/test/repair quotas, immutable original tests and a sealed candidate. Host artifact/import tests use explicit fake remote transport; the separately provisioned worker passed actual strict preflight. | Actual authenticated coding-child execution on that worker, unchanged-test verification and accepted-job evidence. Worker preflight is not model-driven project execution. |
+| Independent code verification | A dependent child receives the sealed candidate in a separate task namespace with read-only source. Success requires a structured fixed-runner completion receipt, non-skipped tests, unchanged source hashes, an isolated namespace and denied process access. Actual worker preflight proved its bounded namespace/process-denial checks. | Separate verifier execution against a sealed candidate, immutable-test success and representative project acceptance. Current runner is Python unittest, not arbitrary language/build execution or attestation against hostile Python in the same interpreter. |
+| Computer children | One child per assistant parent, one inherited owner-authorized app, six native tools, no shell/files/descendants, exact approvals, active-parent validation, native observation/postcondition evidence, and tool-disabled parent synthesis. Unit and HTTP approval-resume tests exercise real Supervisor state. | Real Windows/macOS fixture input, ghost cursor, stop, DPI and human-interruption acceptance. No native input was performed in this cloud session. |
+| Research children | Optional bounded repository file reads now verify public repository metadata, pin a default-branch commit, walk regular tree entries, verify blob bytes, and retain content hash/provenance. README-only fallback is explicitly unpinned. Selected-file mode refuses fallback. | Live source-provider reliability and model-backed research. Offline HTTP fixtures verify protocol and rejection boundaries. |
+| Dependencies and recovery | Coding → verification dependency, bounded concurrency, parent synthesis, cancellation propagation, cleanup retries and unpublished-child recovery are durable. Cancellation and cleanup intent share one transaction. Each remote operation and cleanup must match its original worker fingerprint; legacy unbound snapshots stay for review. Child state changes use persisted events. | Authenticated worker restart/cancellation and stress acceptance. A synchronous inference thread retains its slot until it actually exits. A new snapshot with durable proof of no worker contact can close locally without claiming remote cleanup. |
+| Windows native adapter | C# UI Automation/Win32/SendInput helper, per-monitor DPI manifest, exact executable/session/elevation policy, PrintWindow capture, ghost/target overlay, native input mutex, disposable fixture and build script. Python protocol tests pass; both C# sources also cross-compile on Linux with official Roslyn 4.12.0, explicit C# 5 and .NET Framework 4.0 references. | Native Windows build.ps1/self-test is configured in CI but has not run here; UIA, capture, input and physical desktop behavior are unverified. |
+| Portable file privacy | Native current-user Windows DACL checks, fixed local ACL-supporting volumes, reparse/hardlink refusal, and private task directories; POSIX owner/mode checks remain. | Windows execution of the native ACL tests. |
+| Windows project I/O | Local-NTFS bounded snapshots, parent-relative no-reparse opens, interprocess locks, and recoverable journaled replacement preserve original access policy and concurrent owner edits. Originals remain backed up until durable commit. | Real Windows journal/ACL/reparse tests are configured but unexecuted here. Two no-replace renames leave a brief absent-target interval; multi-file import is not a filesystem-wide atomic transaction. ReFS, UNC and mapped aliases are refused. |
+| Portable artifact delivery | ZIP creation, private storage, task/device-bound retrieval, and expiry use the shared POSIX/Windows file boundary. SQLite publishes only complete flushed archives. Matching unindexed archives can recover; failed cleanup retains its row and expired files are hidden. Linux recovery/API tests pass. | Windows native DACL, sharing and stream tests are included but unexecuted here. A changed or incomplete orphan is preserved for owner review. |
+| Image/document attachments | Valid PNG/JPEG photos without text upload successfully. Explicitly capable Codex input receives normalized pixels in both transports: five recent images, 1600-pixel edge, 2 MiB each and 10 MiB total. Metadata is stripped, temporary files are private, and cancelled requests retain their processing slot until the worker exits. OCR/PDF text and owner-scoped downloads remain. Real decoding and SDK wire-format tests pass. | Authenticated model image interpretation and Windows/macOS helper execution. Text-only engines use OCR or return an explicit unsupported-image error. PDFs remain text-only; diagram/handwriting accuracy has not been measured. |
+| Response streaming | Codex Web chat implements tools-disabled final-answer streaming. Historical v3 reached SDK streaming but failed with zero deltas; bounded logs identified its blocked OAuth endpoint. After the exact-host route correction passed connectivity checks, v4 timed out without a completed probe record; partial SSE events were not persisted by the client. Supervisor events and parent-result publication remain separate | Successful live model streaming, time to first token and browser transport measurement. No v4 delta count or completed inference is established. The separate timeout diagnosis remains pending; verified connectivity is not authentication |
+| Web continuity, memory and voice | 174 unit tests and fresh 49-test fixture Playwright suite passed with verified official Chromium Headless Shell; actual authenticated home/Revenue/proposal read-only review also passed. Existing conversations, opt-in keyword memory, dictation and Listen/Stop remain. | Microphone, recognition, speaker and continuous-voice acceptance remain local. Fixture/browser success is not model execution. Memory is not embedding-based retrieval. |
+| Source setup and lifecycle | Cross-platform shell/PowerShell wrappers install locked dependencies, isolate state, configure owner authentication, start/status/stop owned runtime processes while preserving configured GUI app subtrees, and explicitly opt into native control and a selected-file worker profile. | Windows/macOS process execution and chosen model sign-in. |
+| Root CI | Path-selected Linux/Rust/backend/security, Web/Playwright, Windows helper/runtime, bounded macOS Python/helper/Swift, and Android JVM contracts, verified pinned JNI build/cache, and genuine APK/unit/lint jobs. No production deployment job. | Remote branch publication and actual hosted-runner results; workflow source is not a green CI run. |
+| Android companion | Exact source/profile-bound notification navigation, retained Link origins, default-off push, captured token registration, authenticated approval retrieval and correct terminal task states implemented. Real standalone Kotlin contracts pass 25 JUnit tests plus Link/development/task-notification/profile assertion harnesses. Genuine ARM64 TDLib/OpenSSL 3.5.10 builds with matching Java API, verified JNI and 16 KiB LOAD alignment. Normal debug APK assembly, 60 app JUnit tests, selected harnesses, lint (0 errors/111 warnings/5 hints), instrumentation-source and optional FCM-source compilation pass. The 25 standalone tests overlap the 60 app tests. | Vivo app startup, Keystore, TDLib initialization, device lifecycle, actual push delivery and approval taps remain unverified. The debug signer has not been matched to an installed companion; no device instrumentation ran. |
+| Production reconciliation | Dedicated cloud branch and separate disposable state preserve the integration baseline. | Dirty/divergent Mac-only source and production databases must be reviewed locally before promotion. |
+
+## Inherited capability and acceptance history
+
+The entries and dated snapshots in this section preserve the integration
+branch's earlier evidence. Their hardware/model/browser outcomes are historical,
+not measurements from this cloud session. Use the current table above for the
+new child roles and portable implementations.
 
 | Capability | Status | Implementation | Verification / remaining work |
 |---|---|---|---|
@@ -85,7 +205,7 @@ This is an evidence ledger, not a feature promise. Status labels describe the st
 - Web Vitest 70/70 and TypeScript typecheck passed. Full Playwright passed 48/48 in 202.1s. Test-browser rAF p95 was 16.7–16.8 ms, maximum 233.3 ms; this is not a native overlay metric.
 - Remaining blocked acceptance: no configured isolated Linux VM worker, coding child, code/test verification child, computer-use child, fresh physical Mac overlay task, real Android device approval, or production cutover. The Mac computer-use child must remain deferred until single-owner input coordination and live OS acceptance are available.
 
-## Next acceptance gates
+## Inherited next acceptance gates (checkpoint history)
 
 1. The primary Web Playwright suite now passes 48/48 after the inline chat-task integration; rerun after future front-end changes.
 2. Add distinct, least-privilege child roles for public research, isolated implementation, and verification; propagate a safe synthesized result into the parent conversation; and expose actual tool-event details. The current `link` child is read-only, though two such children were live-tested concurrently with a two-worker configuration.

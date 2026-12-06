@@ -22,6 +22,11 @@ import com.jarvis.companion.link.LinkService
 import com.jarvis.companion.link.LinkSettings
 import com.jarvis.companion.link.AssistantNamePolicy
 import com.jarvis.companion.link.OwnerNamePolicy
+import com.jarvis.companion.link.NotificationBindings
+import com.jarvis.companion.link.NotificationPolicy
+import com.jarvis.companion.link.NotificationScope
+import com.jarvis.companion.link.NotificationTarget
+import com.jarvis.companion.link.PushNotifications
 import com.jarvis.companion.fastpath.FastCommand
 import com.jarvis.companion.fastpath.FastCommandClassifier
 import com.jarvis.companion.fastpath.DevelopmentIntentClassifier
@@ -101,6 +106,7 @@ class JarvisStore(private val app: Context) {
     private val localAi = LocalAiManager.get(app)
     private val secureStore = SecureStore(app)
     private val jarvisApi = JarvisApi(app, secureStore)
+    val revenue = com.jarvis.companion.revenue.RevenueWorkspaceState(app, secureStore, jarvisApi, main) { retryTaskHistory() }
     private val companionHistory = CompanionHistory(secureStore)
     private val localMacDiscovery: LocalMacDiscoveryProvider = AndroidNsdLocalMacDiscovery(app)
     private val localTaskEventChannel = AndroidLocalGatewayTaskEventWssChannel(app, secureStore)
@@ -110,7 +116,9 @@ class JarvisStore(private val app: Context) {
     @Volatile private var localMacDiscoverySession: LocalMacDiscoverySession? = null
     @Volatile private var discoveredPinnedMac: DiscoveredMacGateway? = null
     private val approvalDecisionPrefs = app.getSharedPreferences("jarvis_approval_decisions", Context.MODE_PRIVATE)
+    private var approvalHistoryBinding = currentApprovalHistoryBinding()
     private val goalApprovalResolutionPrefs = app.getSharedPreferences("jarvis_goal_approval_resolutions", Context.MODE_PRIVATE)
+    private var goalApprovalResolutionBinding = NotificationBindings.current(app, NotificationPolicy.SUPERVISOR)?.binding
     /** Written only after LinkRuntime has been read on a worker; Compose polling never parses the store. */
     @Volatile private var runtimeActivitySnapshot: RuntimeActivitySnapshot? = null
     private var destroyed = false
@@ -127,6 +135,14 @@ class JarvisStore(private val app: Context) {
                 lastSupervisorApprovalPollMs = 0L
                 lastSuccessfulSupervisorApprovalPollMs = 0L
                 approvalProfileGeneration = null
+                revenue.clearProfile()
+                reloadApprovalHistory()
+                goalApprovalResolutionBinding = NotificationBindings.current(app, NotificationPolicy.SUPERVISOR)?.binding
+                pendingGoalApprovalResolutions = loadPendingGoalApprovalResolutions()
+                lastGoalApprovalResolveAttemptMs = 0L
+                decisionInFlight = false
+                currentDecisionApprovalId = null
+                decisionNote = ""
                 lastGoalPollAtMs = 0L
                 macSupervisorTasks = emptyList()
                 goals = emptyList()
@@ -145,9 +161,16 @@ class JarvisStore(private val app: Context) {
                 supervisorApprovals = emptyMap()
                 supervisorResolvedApprovalIds = emptySet()
                 approvals = emptyList()
+                if (notificationTarget?.scope?.source == NotificationPolicy.SUPERVISOR) {
+                    notificationTaskSnapshot = null
+                    notificationTaskLoading = false
+                    notificationRouteError = if (notificationTarget?.let { NotificationBindings.isCurrent(app, it) } == true) ""
+                        else "The selected server changed. Select the notification's original profile to review it."
+                }
                 localWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
                 lastMacApiTransport = secureStore.lastMacConnection().second
                 macApiPaired = hasMacApiPairing()
+                PushNotifications.reconcile(app)
                 refreshLocal()
             }
         }
@@ -229,6 +252,132 @@ class JarvisStore(private val app: Context) {
         private set
     var notice by mutableStateOf("")
     var now by mutableStateOf(System.currentTimeMillis())
+    var notificationTarget by mutableStateOf<NotificationTarget?>(null)
+        private set
+    var notificationRouteVersion by mutableStateOf(0L)
+        private set
+    var notificationRouteError by mutableStateOf("")
+        private set
+    var notificationTaskSnapshot by mutableStateOf<JarvisTask?>(null)
+        private set
+    var notificationTaskLoading by mutableStateOf(false)
+        private set
+    private var linkApprovalScope: NotificationScope? = null
+    private var linkApprovalIds: Set<String> = emptySet()
+
+    /** A tap only selects a verified context. Existing detail buttons still own every decision. */
+    fun openNotification(target: NotificationTarget) = ui {
+        notificationTarget = target
+        notificationTaskSnapshot = null
+        notificationTaskLoading = false
+        notificationRouteVersion += 1L
+        overlay = null
+        if (!NotificationBindings.isCurrent(app, target)) {
+            notificationRouteError = "This notification belongs to another or no longer paired server. Select its original profile to review it."
+            return@ui
+        }
+        notificationRouteError = ""
+        com.jarvis.companion.revenue.RevenueNotificationPolicy.kind(target)?.let { revenue.select(it, target.id) }
+        lastMacApiProbeAttemptMs = 0L
+        lastSupervisorApprovalPollMs = 0L
+        notice = ""
+        refreshLocal()
+        if (target.scope.source == NotificationPolicy.SUPERVISOR && target.kind == NotificationPolicy.TASK) retryNotificationTarget()
+        if (target.scope.source == NotificationPolicy.LINK && LinkBackgroundSync.canRun(app)) syncNow()
+    }
+
+    fun rejectNotification(message: String) = ui {
+        notificationTarget = null
+        notificationTaskSnapshot = null
+        notificationRouteError = message
+        notificationRouteVersion += 1L
+        overlay = null
+    }
+
+    fun clearNotificationTarget() = ui {
+        notificationTarget = null
+        notificationTaskSnapshot = null
+        notificationTaskLoading = false
+        notificationRouteError = ""
+    }
+
+    fun openRevenueApproval(approvalId: String) = ui {
+        if (!revenue.verifiedCurrent) { revenue.refresh(force = true); return@ui }
+        val scope = NotificationBindings.current(app, NotificationPolicy.SUPERVISOR) ?: return@ui
+        val target = NotificationPolicy.target(scope, NotificationPolicy.APPROVAL, approvalId) ?: return@ui
+        openNotification(target)
+    }
+
+    fun revenueReviewForApproval(review: ApprovalReview): com.jarvis.companion.revenue.RevenueApprovalDetails? =
+        supervisorApprovals[review.approvalId]?.takeIf {
+            approvalProfileGeneration?.let(secureStore::isVisibleProfileGeneration) == true &&
+                it.taskId == review.taskId && it.operationDigest == review.canonicalArgumentsDigest &&
+                it.operation == review.operation && it.targetResource == review.target
+        }?.revenueDetails
+
+    fun isRevenueApprovalVerified(review: ApprovalReview): Boolean =
+        review.operation !in com.jarvis.companion.revenue.RevenueContract.operations || revenueReviewForApproval(review) != null
+
+    fun requestRevenueChanges(review: ApprovalReview, reason: String) = ui {
+        if (decisionInFlight || revenue.mutating) return@ui
+        val current = approvals.firstOrNull { it.approvalId == review.approvalId } ?: return@ui
+        if (!com.jarvis.companion.revenue.RevenueContract.displayedReviewMatches(review, current) || !isApprovalActionable(current)) {
+            decisionNote = "Refresh the exact business review before requesting changes."; retryTaskHistory(); return@ui
+        }
+        val details = revenueReviewForApproval(current) ?: return@ui
+        val profile = secureStore.requestProfileSnapshot()?.takeIf { it.generation == approvalProfileGeneration } ?: return@ui
+        revenue.requestChanges(details, reason, profile)
+    }
+
+    /** One bounded exact-record read; a recent-list window must not make a durable task unreviewable. */
+    fun retryNotificationTarget() = ui {
+        val target = notificationTarget ?: return@ui
+        if (target.scope.source != NotificationPolicy.SUPERVISOR || target.kind != NotificationPolicy.TASK) {
+            retryTaskHistory()
+            return@ui
+        }
+        if (notificationTaskLoading || !NotificationBindings.isCurrent(app, target)) return@ui
+        val profile = secureStore.requestProfileSnapshot() ?: return@ui
+        if (NotificationBindings.supervisor(profile) != target.scope) return@ui
+        val version = notificationRouteVersion
+        notificationTaskLoading = true
+        background(lanes.notification) {
+            val result = runCatching { jarvisApi.getNotificationTaskDetail(target.id, profile).task }
+            ui {
+                if (destroyed || notificationTarget != target || notificationRouteVersion != version ||
+                    !secureStore.isVisibleProfileGeneration(profile.generation)
+                ) return@ui
+                notificationTaskLoading = false
+                result.onSuccess { task -> notificationTaskSnapshot = task; notificationRouteError = "" }
+                    .onFailure { failure ->
+                        notificationRouteError = if ((failure as? ApiException)?.statusCode == 404) "This task is no longer stored on its original server."
+                            else "The exact task could not be checked. Its last known record is shown when available; retry after reconnecting."
+                    }
+            }
+        }
+    }
+
+    fun notificationApprovalMatches(target: NotificationTarget, review: ApprovalReview): Boolean {
+        if (target.kind != NotificationPolicy.APPROVAL || target.id != review.approvalId ||
+            !NotificationBindings.isCurrent(app, target)
+        ) return false
+        return when (target.scope.source) {
+            NotificationPolicy.SUPERVISOR -> hasSupervisorApproval(review.approvalId) && isApprovalStateFresh()
+            NotificationPolicy.LINK -> linkApprovalScope == target.scope && review.approvalId in linkApprovalIds &&
+                !hasSupervisorApproval(review.approvalId)
+            else -> false
+        }
+    }
+
+    fun notificationTaskMatches(target: NotificationTarget, taskId: String, requestId: String): Boolean {
+        if (!NotificationBindings.isCurrent(app, target) || !NotificationPolicy.matchesTask(target, taskId, requestId)) return false
+        return when (target.scope.source) {
+            NotificationPolicy.SUPERVISOR -> notificationTaskSnapshot?.id == taskId || macSupervisorTasks.any { it.id == taskId }
+            NotificationPolicy.PHONE -> taskRegistry.any { it["request_id"] == requestId && it["execution_target"] == "PHONE" }
+            NotificationPolicy.LINK -> LinkService.runtime(app).notificationTaskRecord(taskId, requestId) != null
+            else -> false
+        }
+    }
     /** Set by the host activity; asks Android for one runtime permission, on the user's tap only. */
     var permissionRequester: ((String) -> Unit)? = null
 
@@ -238,6 +387,17 @@ class JarvisStore(private val app: Context) {
     fun updateTaskNotificationsEnabled(enabled: Boolean) = ui {
         LinkSettings(app).taskNotificationsEnabled = enabled
         taskNotificationsEnabled = enabled
+    }
+    var pushNotificationsEnabled by mutableStateOf(secureStore.pushNotificationsEnabled())
+        private set
+    fun updatePushNotificationsEnabled(enabled: Boolean) = ui {
+        val wasEnabled = secureStore.pushNotificationsEnabled()
+        secureStore.setPushNotificationsEnabled(enabled)
+        pushNotificationsEnabled = enabled
+        if (wasEnabled && !enabled) PushNotifications.revoke(app) else PushNotifications.reconcile(app)
+        if (enabled && android.os.Build.VERSION.SDK_INT >= 33 && !LinkAlerts.canPost(app)) {
+            permissionRequester?.invoke(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     var aiRequestMode by mutableStateOf(loadAiRequestMode())
     var localAiSnapshot by mutableStateOf(localAi.status())
@@ -251,6 +411,7 @@ class JarvisStore(private val app: Context) {
     fun updateAiRequestMode(mode: LocalAiRequestMode) = ui {
         app.getSharedPreferences("jarvis_ai_routing", Context.MODE_PRIVATE).edit().putString("mode", mode.name).apply()
         aiRequestMode = mode
+        PushNotifications.reconcile(app)
     }
 
     fun updateAssistantName(value: String): Boolean {
@@ -399,11 +560,12 @@ class JarvisStore(private val app: Context) {
     internal fun isSupervisorApprovalPending(review: ApprovalReview): Boolean =
         isApprovalStateFresh() && cachedSupervisorApprovalPairs.any { (approval, confirmed) ->
             approval.status == "PENDING" && confirmed.approvalId == review.approvalId &&
-                confirmed.canonicalArgumentsDigest == review.canonicalArgumentsDigest
+                com.jarvis.companion.revenue.RevenueContract.displayedReviewMatches(confirmed, review) &&
+                com.jarvis.companion.revenue.RevenueContract.supervisorReviewMatches(approval, review)
         } && review.approvalId !in supervisorResolvedApprovalIds && review.expiresAtUnixMs > maxOf(now, System.currentTimeMillis())
 
     fun isApprovalActionable(review: ApprovalReview): Boolean =
-        isSupervisorApprovalPending(review) && ApprovalDecisionPresentation.isActionable(
+        isSupervisorApprovalPending(review) && isRevenueApprovalVerified(review) && ApprovalDecisionPresentation.isActionable(
             expiresAtUnixMs = review.expiresAtUnixMs,
             nowUnixMs = now,
             decision = approvalDecisionStatus(review.approvalId),
@@ -426,7 +588,8 @@ class JarvisStore(private val app: Context) {
         refreshLocal()
     }
 
-    fun refreshLocal() = background {
+    fun refreshLocal(): Unit = background {
+        val historyBinding = currentApprovalHistoryBinding()
         val currentWifiPin = runCatching { secureStore.localGatewayPin() }.getOrNull()
         val runtime = LinkService.runtime(app)
         var conversation = runtime.conversation()
@@ -466,6 +629,7 @@ class JarvisStore(private val app: Context) {
                     .onSuccess { tasks ->
                         val fetchedAt = System.currentTimeMillis()
                         runCatching { companionHistory.saveTasks(profile, tasks, fetchedAt) }
+                            .onSuccess { LinkAlerts.notifySupervisorTaskUpdates(app, profile, tasks) }
                         macTasksSnapshot = tasks
                         reachableAt = fetchedAt
                         apiError = ""
@@ -531,7 +695,17 @@ class JarvisStore(private val app: Context) {
                 val approvalPollTime = System.currentTimeMillis()
                 if (approvalPollTime - lastSupervisorApprovalPollMs >= SUPERVISOR_APPROVAL_POLL_INTERVAL_MS) {
                     lastSupervisorApprovalPollMs = approvalPollTime
-                    runCatching { jarvisApi.getApprovalReviews() }
+                    runCatching {
+                        val listed = jarvisApi.getApprovalReviews()
+                        val requested = notificationTarget?.takeIf {
+                            it.kind == NotificationPolicy.APPROVAL && it.scope == NotificationBindings.supervisor(profile)
+                        }
+                        if (requested != null && listed.none { it.first.id == requested.id }) {
+                            // A notification may refer to a pending approval outside the list's 100-row window.
+                            val exact = runCatching { jarvisApi.getNotificationApprovalReview(requested.id, profile) }.getOrNull()
+                            if (exact != null && exact.first.status == "PENDING") listed + exact else listed
+                        } else listed
+                    }
                         .onSuccess { latest ->
                             approvalProfileGeneration = profile.generation
                             lastSuccessfulSupervisorApprovalPollMs = System.currentTimeMillis()
@@ -547,10 +721,10 @@ class JarvisStore(private val app: Context) {
                                 candidates.putIfAbsent(review.approvalId, review)
                             }
                             candidates.values.filter { it.approvalId !in latestIds }.forEach { review ->
-                                val result = runCatching { jarvisApi.getApproval(review.approvalId) }
-                                val current = result.getOrNull()
+                                val result = runCatching { jarvisApi.getNotificationApprovalReview(review.approvalId, profile) }
+                                val current = result.getOrNull()?.first
                                 when {
-                                    current?.status == "PENDING" -> stillPending += current to review
+                                    current?.status == "PENDING" -> stillPending += requireNotNull(result.getOrNull())
                                     current == null -> {
                                         val failure = result.exceptionOrNull()
                                         if ((failure as? ApiException)?.statusCode == 404) resolvedNow += review.approvalId
@@ -581,7 +755,9 @@ class JarvisStore(private val app: Context) {
         }
         conversation = runtime.conversation()
         ensureLocalTaskEventWatches(conversation)
-        val pending = runtime.pendingApprovals()
+        val pendingLinkSnapshot = runtime.notificationApprovals()
+        val pending = pendingLinkSnapshot?.second.orEmpty()
+        val pendingLinkScope = pendingLinkSnapshot?.first?.let { NotificationBindings.link(app, it) }
         val combinedApprovals = linkedMapOf<String, ApprovalReview>()
         pending.filter { review ->
             ApprovalDecisionPresentation.isActionable(
@@ -604,12 +780,12 @@ class JarvisStore(private val app: Context) {
         val updatesSnapshot = runtime.recentUpdates()
         val taskRegistrySnapshot = runtime.taskRegistry()
         val taskEventSnapshot = runtime.taskEventHistory()
-        LinkAlerts.notifyTaskUpdates(app, updatesSnapshot + taskEventSnapshot)
+        LinkAlerts.notifyPhoneTaskUpdates(app, taskEventSnapshot, taskRegistrySnapshot)
         val decisionIds = (approvalDecisions.keys + combinedApprovals.keys).distinct()
         val runtimeDecisionStates = decisionIds.mapNotNull { id ->
             runtime.approvalDecisionState(id)?.let { id to it }
         }.toMap()
-        val supervisorDecisionStates = reconcileSupervisorDecisionStates(conversation)
+        val supervisorDecisionStates = reconcileSupervisorDecisionStates(conversation, profile)
         val status = runtime.status()
         runtimeActivitySnapshot = RuntimeActivitySnapshot(
             hasActiveWork = LinkSyncPolicy.hasActiveWork(emptyList(), conversation),
@@ -622,6 +798,9 @@ class JarvisStore(private val app: Context) {
         ui {
             if (profile != null && !secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
             if (profile == null && hasMacApiPairing()) return@ui
+            if (historyBinding != currentApprovalHistoryBinding()) {
+                reloadApprovalHistory(); refreshLocal(); return@ui
+            }
             localWifiPin = currentWifiPin
             lastMacApiTransport = currentApiTransport
             val nextEntries = mergeEntries(conversation, localHistory.all())
@@ -639,6 +818,9 @@ class JarvisStore(private val app: Context) {
             if (profile == null) taskHistoryAvailability = HistoryAvailability.UNPAIRED
             localAiSnapshot = localAi.status()
             approvals = combinedApprovals.values.toList()
+            reloadApprovalHistory()
+            linkApprovalScope = pendingLinkScope
+            linkApprovalIds = pending.mapTo(mutableSetOf()) { it.approvalId }
             supervisorApprovals = directApprovalMap
             supervisorResolvedApprovalIds = resolvedApprovalIdsSnapshot
             reconcileRuntimeDecisionStates(pending, runtimeDecisionStates)
@@ -1211,7 +1393,8 @@ class JarvisStore(private val app: Context) {
     }
 
     private fun loadPendingGoalApprovalResolutions(): Map<String, String> = runCatching {
-        goalApprovalResolutionPrefs.getStringSet("pending", emptySet()).orEmpty().mapNotNull { item ->
+        val binding = goalApprovalResolutionBinding ?: return@runCatching emptyMap()
+        goalApprovalResolutionPrefs.getStringSet("pending.v2.$binding", emptySet()).orEmpty().mapNotNull { item ->
             val parts = item.split(":", limit = 2)
             if (parts.size == 2 && parts[0].matches(Regex("[0-9a-f]{32}")) && parts[1].matches(Regex("[0-9a-f]{32}"))) {
                 parts[1] to parts[0] // approval ID to goal ID
@@ -1220,18 +1403,23 @@ class JarvisStore(private val app: Context) {
     }.getOrDefault(emptyMap())
 
     private fun persistPendingGoalApprovalResolutions() {
+        val binding = goalApprovalResolutionBinding ?: return
+        if (binding != NotificationBindings.current(app, NotificationPolicy.SUPERVISOR)?.binding) return
         val packed = pendingGoalApprovalResolutions.map { (approvalId, goalId) -> "$goalId:$approvalId" }.toSet()
-        goalApprovalResolutionPrefs.edit().putStringSet("pending", packed).apply()
+        goalApprovalResolutionPrefs.edit().putStringSet("pending.v2.$binding", packed).apply()
     }
 
     private fun retryPendingGoalApprovalResolutions() {
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastGoalApprovalResolveAttemptMs < 5_000L || pendingGoalApprovalResolutions.isEmpty()) return
+        val profile = secureStore.requestProfileSnapshot() ?: return
+        if (NotificationBindings.supervisor(profile)?.binding != goalApprovalResolutionBinding) return
         lastGoalApprovalResolveAttemptMs = nowMs
         pendingGoalApprovalResolutions.toMap().forEach { (approvalId, goalId) ->
-            runCatching { jarvisApi.resolveGoalApproval(goalId, approvalId) }
+            runCatching { jarvisApi.resolveGoalApprovalForProfile(goalId, approvalId, profile) }
                 .onSuccess { snapshot ->
                     ui {
+                        if (!secureStore.isVisibleProfileGeneration(profile.generation)) return@ui
                         forgetGoalApprovalResolution(approvalId)
                         if (selectedGoal?.goalId == snapshot.goalId) selectedGoal = snapshot
                         goals = goals.map { if (it.goalId == snapshot.goalId) snapshot else it }
@@ -1353,7 +1541,7 @@ class JarvisStore(private val app: Context) {
     private fun refreshTaskRegistry(runtime: com.jarvis.link.LinkRuntime) {
         taskRegistry = runtime.taskRegistry()
         taskEventHistory = runtime.taskEventHistory()
-        LinkAlerts.notifyTaskUpdates(app, taskEventHistory)
+        LinkAlerts.notifyPhoneTaskUpdates(app, taskEventHistory, taskRegistry)
     }
 
     /**
@@ -1768,10 +1956,16 @@ class JarvisStore(private val app: Context) {
     /** Sends one approve or reject for an exact pending request. The phone and the Mac both check digest and expiry. */
     fun decide(review: ApprovalReview, decision: String) = ui {
         if (decisionInFlight || decision !in setOf("approve", "reject")) return@ui
+        if (review.operation in com.jarvis.companion.revenue.RevenueContract.operations && revenue.mutating) return@ui
         val current = approvals.firstOrNull { it.approvalId == review.approvalId }
         if (current == null || current.expiresAtUnixMs <= now) {
             decisionNote = "This approval is no longer pending. Sync with the Mac before taking another action."
             syncNow()
+            return@ui
+        }
+        if (!com.jarvis.companion.revenue.RevenueContract.displayedReviewMatches(review, current) || !isRevenueApprovalVerified(current)) {
+            decisionNote = "The displayed review no longer matches the complete pending operation. Refresh before deciding."
+            retryTaskHistory()
             return@ui
         }
         val priorDecision = approvalDecisions[review.approvalId]
@@ -1781,10 +1975,17 @@ class JarvisStore(private val app: Context) {
             return@ui
         }
         val supervisorApproval = supervisorApprovals[review.approvalId]
-        if (supervisorApproval != null && !isSupervisorApprovalPending(current)) {
+        if (supervisorApproval != null && (!isSupervisorApprovalPending(current) ||
+            !com.jarvis.companion.revenue.RevenueContract.supervisorReviewMatches(supervisorApproval, current))) {
             decisionNote = "The Mac has not confirmed this approval is still pending. Refresh before sending a decision."
             retryTaskHistory()
             return@ui
+        }
+        val decisionProfile = if (supervisorApproval != null) secureStore.requestProfileSnapshot()?.takeIf {
+            it.generation == approvalProfileGeneration
+        } else null
+        if (supervisorApproval != null && decisionProfile == null) {
+            decisionNote = "The paired profile changed. Refresh before deciding."; retryTaskHistory(); return@ui
         }
         if (current.operation.startsWith("mcp:jarvis_mac:") && supervisorApproval == null) {
             decisionNote = "Mac approval details are still syncing. No decision was sent; refresh before retrying."
@@ -1799,6 +2000,10 @@ class JarvisStore(private val app: Context) {
             target = current.target,
             nowUnixMs = now,
         ) ?: return@ui
+        val historyBinding = approvalHistoryBinding
+        if (historyBinding == null || historyBinding != currentApprovalHistoryBinding()) {
+            reloadApprovalHistory(); retryTaskHistory(); return@ui
+        }
         saveApprovalDecision(submitting)
         decisionInFlight = true
         currentDecisionApprovalId = review.approvalId
@@ -1818,13 +2023,15 @@ class JarvisStore(private val app: Context) {
                 ) {
                     Result.failure(ApiException("The original development request could not be matched safely."))
                 } else {
-                    runCatching { jarvisApi.decide(supervisorApproval, decision, continuationObjective) }
+                    runCatching { jarvisApi.decideForProfile(supervisorApproval, decision, continuationObjective, requireNotNull(decisionProfile)) }
                 }
                 val goalAction = supervisorApproval.goalAction
                 val goalResolution = if (outcome.isSuccess && goalAction != null) {
-                    runCatching { jarvisApi.resolveGoalApproval(goalAction.goalId, supervisorApproval.id) }
+                    runCatching { jarvisApi.resolveGoalApprovalForProfile(goalAction.goalId, supervisorApproval.id, requireNotNull(decisionProfile)) }
                 } else null
                 ui {
+                    if (decisionProfile == null || !secureStore.isVisibleProfileGeneration(decisionProfile.generation) ||
+                        historyBinding != currentApprovalHistoryBinding()) return@ui
                     decisionInFlight = false
                     currentDecisionApprovalId = null
                     val previous = approvalDecisions[review.approvalId] ?: submitting
@@ -1897,6 +2104,7 @@ class JarvisStore(private val app: Context) {
             }
             val outcome = runCatching { LinkService.runtime(app).decideApproval(LinkSettings(app).relayUrl, review.approvalId, decision) }
             ui {
+                if (historyBinding != currentApprovalHistoryBinding()) return@ui
                 decisionInFlight = false
                 currentDecisionApprovalId = null
                 val previous = approvalDecisions[review.approvalId] ?: submitting
@@ -1962,21 +2170,26 @@ class JarvisStore(private val app: Context) {
     /** Reconcile ambiguous paired-API decisions using authenticated Mac approval/task records. */
     private fun reconcileSupervisorDecisionStates(
         conversation: List<Map<String, Any>>,
+        profile: SecureStore.RequestProfileSnapshot?,
     ): Map<String, ApprovalDecisionStatus> {
+        if (profile == null) return emptyMap()
         val pollTime = System.currentTimeMillis()
         if (pollTime - lastSupervisorDecisionPollMs < SUPERVISOR_DECISION_POLL_INTERVAL_MS) return emptyMap()
         lastSupervisorDecisionPollMs = pollTime
         val candidates = approvalDecisions.values.filter(ApprovalDecisionPresentation::needsSupervisorReconciliation)
         val resolved = linkedMapOf<String, ApprovalDecisionStatus>()
         for (previous in candidates) {
+            val business = previous.operation in com.jarvis.companion.revenue.RevenueContract.operations
             val row = conversation.firstOrNull {
                 it["task_id"] == previous.taskId && it["transport"] == "api"
-            } ?: continue
-            val requestId = row["message_id"] as? String ?: continue
-            val approval = runCatching { jarvisApi.getApproval(previous.approvalId) }.getOrNull() ?: continue
+            }
+            val requestId = row?.get("message_id") as? String
+            if (!business && requestId == null) continue
+            val approval = runCatching { jarvisApi.getNotificationApproval(previous.approvalId, profile) }.getOrNull() ?: continue
+            if (approval.taskId != previous.taskId || (previous.operation.isNotBlank() && approval.operation != previous.operation)) continue
             val status = approval.status.uppercase()
             if (status == "PENDING") continue
-            val taskResult = runCatching { jarvisApi.getLinkTaskStatus(requestId) }.getOrNull()
+            val taskResult = if (business || requestId == null) null else runCatching { jarvisApi.getLinkTaskStatusForProfile(requestId, profile) }.getOrNull()
             val executionState = when {
                 status == "REJECTED" -> "REJECTED"
                 status == "EXPIRED" -> "EXPIRED"
@@ -1989,8 +2202,8 @@ class JarvisStore(private val app: Context) {
                 "decision" to previous.decision,
                 "status" to status,
                 "execution_state" to executionState,
-                "executed" to (status == "CONSUMED"),
-                "success" to (status == "CONSUMED" && taskResult?.state == "COMPLETED"),
+                "executed" to (!business && status == "CONSUMED"),
+                "success" to (!business && status == "CONSUMED" && taskResult?.state == "COMPLETED"),
             )
             val boundPrevious = previous.copy(
                 operation = previous.operation.ifBlank { approval.operation },
@@ -1998,7 +2211,7 @@ class JarvisStore(private val app: Context) {
             )
             val updated = ApprovalDecisionPresentation.authoritative(boundPrevious, evidence, pollTime) ?: continue
             resolved[previous.approvalId] = updated
-            if (taskResult != null && taskResult.summary.isNotBlank()) {
+            if (taskResult != null && requestId != null && taskResult.summary.isNotBlank()) {
                 LinkService.runtime(app).recordLocalTaskResult(
                     requestId, taskResult.taskId, taskResult.state, taskResult.summary, taskResult.finalResultAvailable,
                 )
@@ -2028,8 +2241,24 @@ class JarvisStore(private val app: Context) {
         }
     }
 
+    private fun currentApprovalHistoryBinding(): String? = com.jarvis.companion.revenue.ApprovalHistoryBinding.key(
+        NotificationBindings.current(app, NotificationPolicy.SUPERVISOR),
+        NotificationBindings.current(app, NotificationPolicy.LINK),
+    )
+
+    private fun reloadApprovalHistory() {
+        val current = currentApprovalHistoryBinding()
+        if (current == approvalHistoryBinding) return
+        approvalHistoryBinding = current
+        approvalDecisions = loadApprovalDecisions()
+        currentDecisionApprovalId = null
+        decisionInFlight = false
+        decisionNote = ""
+    }
+
     private fun loadApprovalDecisions(): Map<String, ApprovalDecisionStatus> = runCatching {
-        val array = JSONArray(approvalDecisionPrefs.getString("records", "[]"))
+        val key = approvalHistoryBinding ?: return@runCatching emptyMap()
+        val array = JSONArray(approvalDecisionPrefs.getString(key, "[]"))
         buildMap {
             for (index in 0 until array.length()) {
                 val value = array.optJSONObject(index) ?: continue
@@ -2087,6 +2316,8 @@ class JarvisStore(private val app: Context) {
     }
 
     private fun persistApprovalDecisions(records: Map<String, ApprovalDecisionStatus>) {
+        val key = approvalHistoryBinding ?: return
+        if (key != currentApprovalHistoryBinding()) return
         val array = JSONArray()
         records.values.sortedBy { it.updatedAtUnixMs }.takeLast(20).forEach { item ->
             array.put(JSONObject()
@@ -2098,7 +2329,8 @@ class JarvisStore(private val app: Context) {
                 .put("operation", item.operation)
                 .put("target", item.target))
         }
-        approvalDecisionPrefs.edit().putString("records", array.toString()).apply()
+        // The old unbound "records" value is retained, never migrated into a selected pairing.
+        approvalDecisionPrefs.edit().putString(key, array.toString()).apply()
     }
 
     private fun hasMacApiPairing(): Boolean =
@@ -2143,6 +2375,7 @@ class JarvisStore(private val app: Context) {
         runCatching { localMacDiscoverySession?.close() }
         localMacDiscoverySession = null
         lanes.close()
+        revenue.close()
         main.removeCallbacksAndMessages(null)
     }
 

@@ -9,12 +9,14 @@ internal class ExecutionLanes {
     val send: ExecutorService = lane("jarvis-ui-send")
     val sync: ExecutorService = lane("jarvis-ui-sync")
     val approval: ExecutorService = lane("jarvis-ui-approval")
+    val notification: ExecutorService = lane("jarvis-ui-notification")
 
     fun close() {
         local.shutdownNow()
         send.shutdownNow()
         sync.shutdownNow()
         approval.shutdownNow()
+        notification.shutdownNow()
     }
 
     private fun lane(name: String): ExecutorService = Executors.newSingleThreadExecutor { action ->

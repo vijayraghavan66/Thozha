@@ -246,16 +246,20 @@ paths:
       security:
         - WebSessionCookie: []
           WebCsrf: []
-      x-web-enabled-when: complete browser auth configuration is valid on macOS
+      x-web-enabled-when: complete browser auth configuration and local document dependencies are valid
       tags: [conversation]
       description: >
         Uploads a raw PNG, JPEG, or PDF body (8 MiB/file; ten files and 30 MiB
         per conversation; 100 MiB per owner). The file is stored in the owner-scoped conversation
-        database. macOS Vision/PDFKit extracts text locally; only extracted,
-        bounded text is added to model context when the message references the
-        returned attachment ID. This is OCR/text extraction, not image-native
-        visual reasoning. Attachment content is treated as untrusted data and
-        is never used to enable tools.
+        database. Local Vision/PDFKit or portable Pillow/PDFium/Tesseract extracts
+        bounded text. Valid PNG/JPEG photos need not contain readable text.
+        Image-capable engines also receive normalized, metadata-free image pixels
+        when a message references the returned attachment ID: at most five recent
+        images, 1600 pixels per edge, 2 MiB each and 10 MiB per model request.
+        PDFs remain text-only. Engines without image support use extracted text;
+        a new image without readable text fails with image_input_unsupported.
+        Content is untrusted data and never enables tools. SDK interface support
+        does not establish live model accuracy or host authentication.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -276,7 +280,7 @@ paths:
             schema: { type: string, format: binary }
       responses:
         '201':
-          description: Attachment stored and text extraction completed; OCR text is not returned.
+          description: Validated attachment stored with optional image OCR or required PDF text; raw bytes and OCR text are not returned.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WebAttachmentUploadResult' }
@@ -287,7 +291,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { description: File or per-conversation storage limit exceeded. }
         '415': { description: Unsupported media type or file signature. }
-        '422': { description: Malformed document or no extractable text. }
+        '422': { description: 'Malformed document, animated image, or PDF without extractable text.' }
         '429': { description: Document extractor concurrency limit reached; retry after a short delay. }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/web/conversations/{conversation_id}/attachments/{attachment_id}:
@@ -1877,7 +1881,8 @@ components:
       type: object
       description: >
         A completed event may include memory_context_count and memory_ids for explicit,
-        relevant chat-context memories. Memory content is never included in event details.
+        relevant chat-context memories, plus attachment and image-context counts/limits.
+        Memory text, document text and image pixels are never included in event details.
       properties:
         sequence: { type: integer }
         message_id: { type: string, format: uuid }
@@ -1891,6 +1896,9 @@ components:
             memory_ids: { type: array, maxItems: 3, items: { type: string, pattern: '^[0-9a-f]{32}$' } }
             attachment_context_count: { type: integer, minimum: 0, maximum: 10 }
             attachment_context_chars: { type: integer, minimum: 0, maximum: 50000 }
+            image_context_count: { type: integer, minimum: 0, maximum: 5 }
+            image_context_bytes: { type: integer, minimum: 0, maximum: 10485760 }
+            image_context_omitted_count: { type: integer, minimum: 0 }
             error_code: { type: string }
     WebMessageAccepted:
       type: object
@@ -2426,7 +2434,7 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
   x-thozha-not-implemented:
     - semantic or embedding-backed Web memory retrieval
-    - image-native multimodal reasoning, handwriting recognition, and diagram/layout understanding
+    - native PDF visual reasoning and verified handwriting/diagram interpretation accuracy
     - Web automation scopes beyond read_only
     - notification history/read state API
     - FCM delivery through verified project credentials

@@ -5,19 +5,23 @@ import type { ApprovalInput, PairedDevice } from '../api/control';
 import { formatDate, muted, outline, solid } from '../components/styles';
 import { Chip, Loading, Modal, Notice, Panel, Row } from '../components/ui';
 import { approvalsKey, controlError, tasksKey, useApprovals } from './controlState';
+import { verifyRevenueApproval, type RevenueApprovalDetails } from '../revenue/approvalIntegrity';
+import { RevenueReviewContent } from '../revenue/RevenueReviewContent';
 
-function ApprovalReview({
+export function ApprovalReview({
   api,
   id,
   devices,
   connected,
   close,
+  expectedRequesterDeviceId,
 }: {
   api: WorkspaceApi;
   id: string;
   devices: PairedDevice[];
   connected: boolean;
   close: () => void;
+  expectedRequesterDeviceId?: string;
 }) {
   const cache = useQueryClient();
   const [expired, setExpired] = useState(false);
@@ -28,6 +32,28 @@ function ApprovalReview({
     enabled: connected,
   });
   const approval = detail.isSuccess ? detail.data : undefined;
+  const revenueOperation = approval?.operation.startsWith('revenue:') ?? false;
+  const [verifiedRevenue, setVerifiedRevenue] = useState<{
+    approval: typeof approval;
+    details: RevenueApprovalDetails | null;
+  }>();
+  useEffect(() => {
+    if (!approval || !revenueOperation) return;
+    let current = true;
+    void verifyRevenueApproval(approval).then(details => {
+      if (current) setVerifiedRevenue({ approval, details });
+    });
+    return () => {
+      current = false;
+    };
+  }, [approval, revenueOperation]);
+  const revenueDetails =
+    verifiedRevenue?.approval === approval ? verifiedRevenue?.details : undefined;
+  const wrongRequester = Boolean(
+    expectedRequesterDeviceId &&
+      approval &&
+      approval.requester_device_id !== expectedRequesterDeviceId
+  );
   const expiry = approval?.expires_at;
   useEffect(() => {
     if (!expiry) return;
@@ -41,6 +67,7 @@ function ApprovalReview({
       void detail.refetch();
       void cache.invalidateQueries({ queryKey: approvalsKey });
       void cache.invalidateQueries({ queryKey: tasksKey });
+      void cache.invalidateQueries({ queryKey: ['revenue'] });
     },
   });
   const deviceId = approval?.requester_device_id ?? '';
@@ -57,6 +84,8 @@ function ApprovalReview({
     !decision.isPending &&
     !decision.isSuccess &&
     !expired &&
+    !wrongRequester &&
+    (!revenueOperation || Boolean(revenueDetails)) &&
     approval?.status === 'PENDING' &&
     Boolean(approval.canonical_arguments && deviceId);
 
@@ -81,7 +110,7 @@ function ApprovalReview({
       title="Review exact operation"
       close={close}
       locked={decision.isPending}
-      cls="max-w-[540px]"
+      cls={revenueOperation ? 'max-w-[820px]' : 'max-w-[540px]'}
     >
       {detail.isPending && connected && <Loading label="Loading approval details…" />}
       {detail.isError && (
@@ -89,7 +118,33 @@ function ApprovalReview({
           {controlError(detail.error, 'read the approval')}
         </Notice>
       )}
-      {approval && (
+      {wrongRequester && (
+        <Notice error>
+          This approval belongs to a different requester. Return to the selected Revenue workspace.
+        </Notice>
+      )}
+      {revenueOperation && !wrongRequester && !revenueDetails && (
+        <Notice error={revenueDetails === null}>
+          {revenueDetails === null
+            ? 'The exact Revenue review does not match its approval metadata and SHA-256. Refresh before deciding.'
+            : 'Verifying the exact Revenue review and SHA-256…'}
+        </Notice>
+      )}
+      {revenueDetails && !wrongRequester && (
+        <div className="mb-5 space-y-4">
+          <Chip>
+            {revenueDetails.record_mode === 'test'
+              ? 'TEST RECORD · NO ACTUAL INCOME'
+              : 'LIVE CUSTOMER RECORD'}
+          </Chip>
+          <p className={muted}>
+            Revision {revenueDetails.revision}. Approval records authorization; it does not submit
+            this message or accept a contract.
+          </p>
+          <RevenueReviewContent review={revenueDetails.review} />
+        </div>
+      )}
+      {approval && !wrongRequester && (
         <>
           <dl className="space-y-2 break-words text-xs leading-5">
             <div>

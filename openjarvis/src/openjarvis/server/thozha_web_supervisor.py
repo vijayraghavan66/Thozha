@@ -31,6 +31,7 @@ from openjarvis.server.supervisor_routes import (
     _artifact_store,
     _decide_approval_for_actor,
     _post_cancel_link_task_cleanup,
+    _require_revenue_artifact_access,
     get_supervisor_store,
 )
 from openjarvis.tasks.artifact_store import (
@@ -74,6 +75,12 @@ _EVENT_PAYLOAD_KEYS = frozenset(
         "child_task_id",
         "result_digest",
         "readme_sha256",
+        "source_kind",
+        "source_path",
+        "source_sha256",
+        "source_pinned",
+        "source_representation",
+        "commit",
         "elapsed_ms",
         "success",
     }
@@ -265,17 +272,8 @@ def _task_metadata(store: Any, task_id: str) -> tuple[dict[str, Any], str]:
     task = store.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    try:
-        metadata = json.loads(task.get("recovery_json") or "{}")
-    except (TypeError, json.JSONDecodeError):
-        raise HTTPException(status_code=404, detail="Task not found") from None
-    owner_actor = metadata.get("owner_actor")
-    if (
-        metadata.get("source") != "jarvis_link"
-        or not isinstance(owner_actor, str)
-        or not owner_actor.startswith("device:")
-        or not _DEVICE_ID_RE.fullmatch(owner_actor.removeprefix("device:"))
-    ):
+    owner_actor = store.task_owner_actor(task_id)
+    if owner_actor is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task, owner_actor
 
@@ -368,7 +366,7 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         event_type = "event"
     allowed_payload_keys = _EVENT_PAYLOAD_KEYS
     if event_type == "agent.child_task.updated":
-        # Child lifecycle events only need an identity, terminal state, and
+        # Child lifecycle events only need an identity, current state, and
         # digest for clients to refresh the separately owner-scoped child API.
         allowed_payload_keys = frozenset({"child_task_id", "state", "result_digest"})
     safe_payload = (
@@ -393,6 +391,7 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         ):
             safe_payload.pop("child_task_id", None)
         if safe_payload.get("state") not in {
+            "CREATED", "PLANNING", "RUNNING", "VERIFYING", "WAITING_APPROVAL", "PAUSED",
             "COMPLETED",
             "FAILED",
             "CANCELLED",
@@ -400,8 +399,39 @@ def _safe_event(event: dict[str, Any], *, task_id: str) -> dict[str, Any]:
         }:
             safe_payload.pop("state", None)
         digest = safe_payload.get("result_digest")
-        if not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest):
+        if (safe_payload.get("state") != "COMPLETED"
+            or not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest)):
             safe_payload.pop("result_digest", None)
+    source_fields = {
+        "source_kind", "source_path", "source_sha256", "commit",
+        "source_pinned", "source_representation",
+    }
+    if event_type not in {"research.repository_started", "research.repository_read"}:
+        for key in source_fields:
+            safe_payload.pop(key, None)
+    else:
+        from openjarvis.tools.repository_research import validate_repository_path
+
+        if safe_payload.get("source_kind") not in {"readme", "file"}:
+            safe_payload.pop("source_kind", None)
+        try:
+            validate_repository_path(safe_payload.get("source_path"))
+        except ValueError:
+            safe_payload.pop("source_path", None)
+        digest = safe_payload.get("source_sha256")
+        if not isinstance(digest, str) or not _ARTIFACT_ID_RE.fullmatch(digest):
+            safe_payload.pop("source_sha256", None)
+        commit = safe_payload.get("commit")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            safe_payload.pop("commit", None)
+        pinned = safe_payload.get("source_pinned")
+        if not isinstance(pinned, bool) or pinned and not all(
+            key in safe_payload for key in ("source_path", "source_sha256", "commit")
+        ):
+            safe_payload.pop("source_pinned", None)
+        representation = safe_payload.get("source_representation")
+        if representation not in {"git_blob_utf8", "rendered_html_text"}:
+            safe_payload.pop("source_representation", None)
     return {
         "task_id": task_id,
         "seq": event.get("seq"),
@@ -473,6 +503,7 @@ def _require_owned_completed_development_task(
         or (store.link_task_run(task_id) or {}).get("status") != "COMPLETED"
     ):
         raise HTTPException(status_code=409, detail="Task artifacts are not ready")
+    _require_revenue_artifact_access(store, task_id, device_id)
 
 
 def _verified_research_artifact_ids(store: Any, task_id: str, device_id: str) -> set[str]:
@@ -574,7 +605,17 @@ def create_web_supervisor_router(
                 "active_device_count": 0,
             }
 
+        from openjarvis.server.engine_capabilities import selected_engine_capabilities
+
         engine = getattr(request.app.state, "engine", None)
+        try:
+            engine = selected_engine_capabilities(
+                engine, getattr(request.app.state, "model", "")
+            )
+        except (ValueError, AttributeError):
+            # Readiness is fail-closed when the configured model cannot be
+            # resolved; another wrapped engine's health is not evidence for it.
+            engine = None
         engine_health = getattr(engine, "health", None)
         codex_auth_state = "not_reported"
         if engine is None:
@@ -665,6 +706,8 @@ def create_web_supervisor_router(
                 ),
             }
         )
+        from openjarvis.server.goal_routes import goal_runtime_health
+
         components = {
             "authentication": {
                 "browser_session": "authenticated",
@@ -674,6 +717,7 @@ def create_web_supervisor_router(
             "engine": engine_status,
             "supervisor_worker": runner_status,
             "automation_scheduler": scheduler_status,
+            "goal_scheduler": goal_runtime_health(request.app),
         }
         required = [mapping, engine_status, runner_status]
         return {
@@ -834,7 +878,12 @@ def create_web_supervisor_router(
         }
         completed_states = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
         items: list[dict[str, Any]] = []
-        for task in store.recent_tasks(min(limit * 8, 500)):
+        owned_rows = [
+            task
+            for device_id in sorted(allowed)
+            for task in store.recent_tasks(min(limit * 8, 500), owner_actor="device:" + device_id)
+        ]
+        for task in sorted(owned_rows, key=lambda item: (item["updated_at"], item["id"]), reverse=True):
             task_id = task.get("id")
             if not isinstance(task_id, str):
                 continue
@@ -1078,14 +1127,19 @@ def create_web_supervisor_router(
         store = store_for(request)
         allowed = devices_for(request, principal, store)
         approvals = []
-        for item in store.pending_approvals(min(limit * 4, 400)):
+        owned_approvals = [
+            item
+            for device_id in sorted(allowed)
+            for item in store.pending_approvals(limit, owner_actor="device:" + device_id)
+        ]
+        for item in sorted(owned_approvals, key=lambda row: (row["created_at"], row["id"])):
             try:
                 _, owner_actor = _require_web_task_owner(
                     store, item["task_id"], allowed
                 )
             except HTTPException:
                 continue
-            payload = _approval_payload(item)
+            payload = _approval_payload(item, getattr(request.app.state, "goal_store", None), store)
             # The identifier is exposed only after the task's active paired
             # owner mapping has been verified. It lets a multi-device owner
             # submit an unambiguous approval decision.
@@ -1109,7 +1163,7 @@ def create_web_supervisor_router(
         if item is None:
             raise HTTPException(status_code=404, detail="Approval not found")
         _, owner_actor = _require_web_task_owner(store, item["task_id"], allowed)
-        payload = _approval_payload(item)
+        payload = _approval_payload(item, getattr(request.app.state, "goal_store", None), store)
         payload["requester_device_id"] = owner_actor.removeprefix("device:")
         return payload
 

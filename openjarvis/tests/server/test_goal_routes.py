@@ -9,6 +9,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from openjarvis.goals.models import (
@@ -343,7 +344,7 @@ def test_authenticated_submit_approval_tap_resolve_once_and_reject(tmp_path, mon
                     "requester_device_id": "b" * 32,
                 },
             )
-            assert wrong_owner_decision.status_code == 403
+            assert wrong_owner_decision.status_code == 404
 
             decision_body = {
                 "decision": "approve", "task_id": task_id,
@@ -903,8 +904,24 @@ def test_owner_confirmed_resume_wakes_needs_review_goal(tmp_path, monkeypatch):
     )
     previous_owner_resolver = goal_routes._device_owner
     monkeypatch.setattr(goal_routes, "_device_owner", lambda _request: owner)
+
+    async def resume_with_live_scheduler():
+        stop = asyncio.Event()
+        app.state.goal_stop_event = stop
+        app.state.goal_scheduler_task = asyncio.create_task(engine.run_forever(stop))
+        app.state.goal_approval_reaper_task = asyncio.create_task(stop.wait())
+        try:
+            # needs_review is not runnable until this owner's explicit resume.
+            await asyncio.sleep(0)
+            assert goal_routes.goal_runtime_health(app)["state"] == "ready"
+            return await goal_routes.resume_goal(goal.goal_id, request)
+        finally:
+            stop.set()
+            engine._wake.set()
+            await asyncio.gather(app.state.goal_scheduler_task, app.state.goal_approval_reaper_task)
+
     try:
-        result = asyncio.run(goal_routes.resume_goal(goal.goal_id, request))
+        result = asyncio.run(resume_with_live_scheduler())
 
         assert result["resumed"] is True
         assert result["goal"]["status"] == "active"
@@ -913,3 +930,51 @@ def test_owner_confirmed_resume_wakes_needs_review_goal(tmp_path, monkeypatch):
         monkeypatch.setattr(goal_routes, "_device_owner", previous_owner_resolver)
         goals.close()
         supervisor.close()
+
+
+def test_goal_submission_refuses_dead_scheduler_and_shutdown_reaps_cancelled_task(tmp_path, monkeypatch):
+    app, store, token, _other, _device_id, _ledger, _approvals = _fixture_app(tmp_path, monkeypatch)
+
+    async def cancel_scheduler():
+        scheduler = app.state.goal_scheduler_task
+        scheduler.cancel()
+        await asyncio.gather(scheduler, return_exceptions=True)
+
+    try:
+        with TestClient(app) as client:
+            before = goal_routes.goal_runtime_health(app)
+            assert before["state"] == "ready"
+            assert before["scheduler_alive"] is True
+            client.portal.call(cancel_scheduler)
+            stopped = goal_routes.goal_runtime_health(app)
+            assert stopped["state"] == "unavailable"
+            assert stopped["reason"] == "goal_scheduler_stopped"
+            assert stopped["scheduler_alive"] is False
+            refused = _submit(client, token, "dead-scheduler-submit-0001", "Inspect a fixture")
+            assert refused.status_code == 503
+            assert "goal_scheduler_stopped" in refused.text
+            assert app.state.goal_store.list_goals("device:" + "a" * 32) == []
+        assert app.state.goal_store is None
+        assert app.state.goal_scheduler_task is None
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("field", ["goal_scheduler_task", "goal_approval_reaper_task"])
+def test_goal_health_requires_live_scheduler_and_approval_recovery(tmp_path, monkeypatch, field):
+    app, store, _token, _other, _device_id, _ledger, _approvals = _fixture_app(tmp_path, monkeypatch)
+
+    async def stop_component():
+        task = getattr(app.state, field)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        with TestClient(app) as client:
+            assert goal_routes.goal_runtime_health(app)["state"] == "ready"
+            client.portal.call(stop_component)
+            health = goal_routes.goal_runtime_health(app)
+            assert health["state"] != "ready"
+            assert health["reason"] in {"goal_scheduler_stopped", "goal_approval_reaper_stopped"}
+    finally:
+        store.close()

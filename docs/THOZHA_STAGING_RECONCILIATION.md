@@ -1,5 +1,19 @@
 # Thozha staging reconciliation and rollback
 
+## Cloud continuation note (2026-12-05)
+
+The observations below were recorded by the earlier Mac integration work.
+The cloud continuation did not access that production checkout, its processes,
+credentials, or databases, and has not revalidated the recorded PID or dirty
+file list. Current cloud source is on `codex/cloud-development`, based on
+`12f64d3a0d1d9e289bf9111a0b0354e5acc30f79`. Use
+[CLOUD_LOCAL_ACCEPTANCE.md](CLOUD_LOCAL_ACCEPTANCE.md) and
+[CLOUD_DEVELOPMENT_EVIDENCE.md](CLOUD_DEVELOPMENT_EVIDENCE.md) for the new
+synthetic migration rehearsal, child implementations, and current test results.
+The earlier missing-child and broad-test statements remain historical below.
+
+## Earlier Mac staging record
+
 Status: preparation only; production remains unchanged.  
 Development branch: `feature/native-mac-computer-control` at `966417699a9c129fa1481e33c73feacc2210efe2`.
 Integration branch: `codex/production-integration` (isolated worktree at the same verified base).

@@ -1,0 +1,517 @@
+{
+  "schema": 1,
+  "recorded_at_utc": "2026-12-05T13:53:22.974330+00:00",
+  "scope": "Frozen Android Revenue Mode source, real Linux JVM/app build and identified debug APK; no real approval, customer work, bank action or device run",
+  "reviewed_base_commit": "141e352135350b5cf5d798c61f9c6da3ad1e6c9e",
+  "git_head_during_evidence_capture": "141e352135350b5cf5d798c61f9c6da3ad1e6c9e",
+  "source_note": "Android changes were uncommitted during validation. Source hashes below bind the reviewed slice; the parent integrator owns the eventual commit.",
+  "environment": {
+    "host": "Linux x86_64",
+    "jdk": "Adoptium Temurin 17.0.21.1+2",
+    "gradle": "9.3.1",
+    "android_gradle_plugin": "9.1.1",
+    "android_platform": "platforms;android-37.0",
+    "android_build_tools": "36.0.0",
+    "max_gradle_workers": 2,
+    "dependency_mode": "Offline, previously provisioned official dependencies and verified real TDLib/OpenSSL JNI"
+  },
+  "normal_app_gate": {
+    "exit_code": 0,
+    "result": "BUILD SUCCESSFUL",
+    "gradle_elapsed": "1m 48s",
+    "task_summary": "62 actionable tasks: 16 executed, 46 up-to-date",
+    "log": {
+      "path": "/tmp/thozha-revenue-android-final.log",
+      "sha256": "79ae66223e41d9b73bc56cba08cc44df8b1cfd232442a996e1d56a39b8d785c8"
+    },
+    "invocation": [
+      "gradle",
+      "--offline",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "android-companion",
+      ":app:assembleDebug",
+      ":app:testDebugUnitTest",
+      ":app:lintDebug",
+      ":app:compileDebugAndroidTestKotlin"
+    ],
+    "junit": {
+      "report_directory": "android-companion/app/build/test-results/testDebugUnitTest",
+      "totals": {
+        "tests": 92,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "suites": [
+        {
+          "name": "com.jarvis.companion.data.CompanionHistoryTest",
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.data.GoalApiParserTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.data.ProfileRequestBindingTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.link.NotificationPolicyTest",
+          "tests": 15,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.ChatMarkdownPresentationTest",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalApprovalPresentationTest",
+          "tests": 8,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalFailurePresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.HistoryPresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.TaskSummaryPresentationTest",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.WorkflowGuardrailTest",
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueApprovalLifecycleTest",
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueContractTest",
+          "tests": 19,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueNotificationTest",
+          "tests": 8,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.telegram.TelegramCredentialStoreTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    "new_revenue_junit_tests": 32,
+    "lint": {
+      "errors": 0,
+      "warnings": 113,
+      "hints": 5,
+      "report": "android-companion/app/build/reports/lint-results-debug.xml",
+      "report_sha256": "ee30ba661113b65957915b0d9ff3693296f51494471c2c05437127b0ff4ee23a",
+      "top_warning_types": {
+        "UseKtx": 53,
+        "SetTextI18n": 28,
+        "UnusedResources": 8,
+        "ObsoleteSdkInt": 4,
+        "LockedOrientationActivity": 2
+      },
+      "note": "Two additional UseKtx style warnings over the prior 111-warning baseline; no new broad suppression."
+    },
+    "prebuild_genuine_jni_guard_enabled": true,
+    "android_test_sources_compiled": true,
+    "android_instrumentation_executed": false
+  },
+  "standalone_contract_gate": {
+    "exit_code": 0,
+    "result": "BUILD SUCCESSFUL",
+    "gradle_elapsed": "21s",
+    "task_summary": "8 actionable tasks: 8 executed",
+    "log": {
+      "path": "/tmp/thozha-revenue-contracts-final.log",
+      "sha256": "784c66e4cbbbc70a6ae924573b4f354420a5c1b3cbf32ecbb1db1e29f0a9ebe5"
+    },
+    "invocation": [
+      "gradle",
+      "--offline",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "scripts/cloud/android-contracts",
+      "check"
+    ],
+    "junit": {
+      "report_directory": "scripts/cloud/android-contracts/build/test-results/test",
+      "totals": {
+        "tests": 57,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "suites": [
+        {
+          "name": "com.jarvis.companion.data.GoalApiParserTest",
+          "tests": 7,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.link.NotificationPolicyTest",
+          "tests": 15,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.presentation.GoalFailurePresentationTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueApprovalLifecycleTest",
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueContractTest",
+          "tests": 19,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.jarvis.companion.revenue.RevenueNotificationTest",
+          "tests": 8,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    "executable_harnesses": {
+      "verifyDevelopmentScope": {
+        "passed": true,
+        "assertions": 16
+      },
+      "verifyTaskNotifications": {
+        "passed": true,
+        "assertions": 13
+      },
+      "verifyServerProfiles": {
+        "passed": true,
+        "scope": "encrypted profile retention, new active profile, tamper and bounded count"
+      },
+      "verifyLinkProtocol": {
+        "passed": true,
+        "scope": "existing real Kotlin Link protocol fixture harness"
+      }
+    },
+    "count_note": "The 57 JUnit tests overlap the 92 app JUnit tests and must not be added as unique coverage. Executable harnesses are reported separately."
+  },
+  "optional_fcm_source_validation": {
+    "exit_code": 0,
+    "result": "BUILD SUCCESSFUL",
+    "gradle_elapsed": "30s",
+    "task_summary": "8 actionable tasks: 2 executed, 6 up-to-date",
+    "log": {
+      "path": "/tmp/thozha-revenue-fcm-final.log",
+      "sha256": "f62b001d4970914b8833df6e407c7566d247afe66d23a147b9e02560ac0951d0"
+    },
+    "invocation": [
+      "gradle",
+      "--offline",
+      "--no-daemon",
+      "--console=plain",
+      "--max-workers=2",
+      "-p",
+      "android-companion",
+      ":app:compileDebugKotlin",
+      "-PthozhaValidateFcmSources=true"
+    ],
+    "firebase_project_configuration_created_or_used": false,
+    "runtime_fcm_configured": false,
+    "apk_assembled_by_validation_command": false,
+    "adapter_class_exists": true
+  },
+  "artifact": {
+    "path": "android-companion/app/build/outputs/apk/debug/app-debug.apk",
+    "bytes": 95850874,
+    "sha256": "b65f1b0ce97648bb32773ef4ddbf4351abbd2255a3e7a4c8760cd33200e5f7ec",
+    "package": "com.jarvis.companion.debug",
+    "version_code": "5",
+    "version_name": "0.1.4",
+    "min_sdk": "26",
+    "target_sdk": "37",
+    "debuggable": "true",
+    "native_abis": [
+      "arm64-v8a"
+    ],
+    "packaged_native_libraries": [
+      "lib/arm64-v8a/libandroidx.graphics.path.so",
+      "lib/arm64-v8a/libbarhopper_v3.so",
+      "lib/arm64-v8a/libimage_processing_util_jni.so",
+      "lib/arm64-v8a/liblitertlm_jni.so",
+      "lib/arm64-v8a/libonnxruntime.so",
+      "lib/arm64-v8a/libsherpa-onnx-c-api.so",
+      "lib/arm64-v8a/libsherpa-onnx-cxx-api.so",
+      "lib/arm64-v8a/libsherpa-onnx-jni.so",
+      "lib/arm64-v8a/libsurface_util_jni.so",
+      "lib/arm64-v8a/libtdjni.so"
+    ],
+    "signer_verification_exit_code": 0,
+    "signer_certificate_sha256": "160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091",
+    "packaged_buildconfig_fcm_configured": false,
+    "real_firebase_project_configuration_present": false,
+    "messaging_services": [
+      {
+        "name": "com.jarvis.companion.notifications.JarvisMessagingService",
+        "enabled": "false"
+      }
+    ],
+    "packaged_tdlib_jni_bytes": 20519392,
+    "packaged_tdlib_jni_sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+    "staged_tdlib_jni_bytes": 20519392,
+    "staged_tdlib_jni_sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+    "packaged_tdlib_compression": "stored",
+    "zipalign_16k_exit_code": 0,
+    "device_installed": false,
+    "installed_signer_match_checked": false,
+    "inspection_logs": {
+      "badging": {
+        "path": "/tmp/thozha-revenue-apk-badging.log",
+        "exit_code": 0,
+        "sha256": "b08c56cf3ae74d741b43dd5d1a0ebdf37215b19ac9d4dc8dc8325e68fec33441"
+      },
+      "manifest": {
+        "path": "/tmp/thozha-revenue-apk-manifest.log",
+        "exit_code": 0,
+        "sha256": "68c430e081d01bbd54c59bc4c684b715ea867ac461dd4de94e5987677b2b0c98"
+      },
+      "signer": {
+        "path": "/tmp/thozha-revenue-apk-signer.log",
+        "exit_code": 0,
+        "sha256": "cfef11bd58e7d8a8c008d37efb20cdb50e39a9ccf0e14b90d4aa35a684e663d8"
+      },
+      "buildconfig": {
+        "path": "/tmp/thozha-revenue-apk-buildconfig.log",
+        "exit_code": 0,
+        "sha256": "99d645db51919713b690e9c3e6f77eae64547fc93465d11c086de2a4c818239d"
+      },
+      "zipalign": {
+        "path": "/tmp/thozha-revenue-apk-zipalign.log",
+        "exit_code": 0,
+        "sha256": "b7e9f43648bebce4911c65abb85fab7694ea2fe67198fc4cc29c31b39e3b39f1"
+      }
+    },
+    "packaged_tdlib_matches_staged": true,
+    "unchanged_after_optional_fcm_source_compile": true,
+    "native_stripping_note": "Packaged TDLib bytes and size equal the verified staged genuine JNI; no binary replacement or APK guard bypass."
+  },
+  "golden_review_fixture": {
+    "path": "docs/evidence/revenue-review-protocol.json",
+    "sha256": "9eb5ecaa6fc88c0e95847cafc4968464b514fed64b9c7e344cefd74a6736e749",
+    "classification": "protocol_test_fixture_only",
+    "approval_decided": false,
+    "execution_performed": false,
+    "payload_sha256": "6e2a2f7eab654a45aa886400a216572d25876467ed70b754b95fea6345666dc3",
+    "operation_sha256": "80d7fca879db4e9235d988a26256f21c57f5e350221086c2a4c89c7760b3f6de"
+  },
+  "independent_review": {
+    "scope": "Captured profile, displayed/current exact approval, canonical review, cache publication, reconciliation and history",
+    "fixed_findings": [
+      "Align change-request reason to server maximum 1000",
+      "Bind stored projections immutably to publishing generation, separate from pending request"
+    ],
+    "additional_regressions": [
+      "Stale same-ID Supervisor review cannot authorize new digest/target/expiry",
+      "Business authorization never implies execution, submission or payment",
+      "Refunds of earlier payments may make weekly/monthly net revenue negative; signed integer net revenue remains visible while expenses/payment counters reject negatives and all money rejects fractions"
+    ]
+  },
+  "ci_selection_check": {
+    "path": "docs/evidence/revenue-review-protocol.json",
+    "selected": [
+      "android",
+      "web"
+    ],
+    "direct_assertions_passed": true,
+    "existing_selector_test_found_under_scripts_cloud_tests": false,
+    "workflow_run_claimed": false
+  },
+  "validation_notes": [
+    "The slice was reopened for a documentation-review finding: valid negative weekly/monthly net revenue previously rejected the whole Android dashboard. Only those two metric validators and a focused regression changed; the final APK and gates below were regenerated.",
+    "An initial Kotlin recursive expression-body inference error was corrected with an explicit Unit return type; the final frozen gate is clean.",
+    "An earlier run during source edits emitted a Kotlin lint analysis exception; the final stable run has no internal/compiler error.",
+    "A concurrently started standalone run timed out on the shared Gradle cache lock; the reported final contract gate ran sequentially and passed."
+  ],
+  "native_provenance_evidence": "docs/evidence/cloud-android-native-build.json",
+  "not_executed": [
+    "Physical Vivo mobile-data review with host LAN unavailable",
+    "Android instrumentation on device/emulator",
+    "Live FCM delivery/token registration",
+    "Real user approval or external proposal/delivery submission",
+    "Real customer work or payment/withdrawal",
+    "Installed phone signer comparison",
+    "GitHub Actions run"
+  ],
+  "source_files": [
+    {
+      "path": "android-companion/README.md",
+      "sha256": "8fdfd840673e16e03f2c37ad80d266743f6475dbbb2861faac71d477d2e582af"
+    },
+    {
+      "path": "android-companion/REVENUE_MODE.md",
+      "sha256": "58b8ccc4bafc666c28da8e7180367d90043b19624b9b424f6eb5034ecc362e2c"
+    },
+    {
+      "path": "android-companion/app/build.gradle.kts",
+      "sha256": "93d789759a110cf3f9661e7219e2ed6b8ad5f658f21654ed04154fb46a2ce572"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/data/JarvisApi.kt",
+      "sha256": "903dedbe2a1117efd0fc58959465e385d553122bf5b6d6a6c740278cbbe99892"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/LinkAlerts.kt",
+      "sha256": "78269de184313f9c77fe2d3a7be6614d09005cd515364a7ceb3cb1cfe759238e"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/LinkBackgroundSync.kt",
+      "sha256": "524c656b2f1c2e036ac1dbf95e65542e329eddd65d68a85297a881cba3932d2f"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/NotificationPolicy.kt",
+      "sha256": "63775bf899c7feddfc8c24d1e470acf0f9b877722c7ccb497fd673b38ed0196e"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/model/Models.kt",
+      "sha256": "7175ffdeb52f12f5e0a4e4b048a853e9b02909621f442a8876c59e4a954ec044"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/presentation/ApprovalDecisionPresentation.kt",
+      "sha256": "8f8bad02bfa21609482a9e55628164a517224111b13a6071a0cb35917502ba6c"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/presentation/TaskPresentation.kt",
+      "sha256": "12bc3d2dac2a37b79cec0c6f6fa43ef7fa1225c391c0ae214b49388beac5ea93"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/ApprovalHistoryBinding.kt",
+      "sha256": "79b7b7bd1ac83a384a651bc0e6c9a66ab2a9540814892feb3c4fdb7af41b2d6a"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueModels.kt",
+      "sha256": "d4094eb55a34382496436e00def36331ead2f2e31c5bc90351f504904917cfb7"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueNotificationPolicy.kt",
+      "sha256": "ee7912fd538725df356125fece6413b589b1e6cb731d29c29494243440074769"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueNotifications.kt",
+      "sha256": "14c1451aa4ba88b2f3a510cf0ae47009949fb991f31849882a2ef9ed192651cf"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenuePresentation.kt",
+      "sha256": "ac8f71f81e333181af65eb61e88efb9c3683a986021e298dd5967ac5163a6419"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueProfileValue.kt",
+      "sha256": "c19251f7b5881563902060a12312c7c234cf202c8b790aa06d8865261574f36a"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueWorkspaceState.kt",
+      "sha256": "f5bfdb75b9973712502042faf0acdaf3db789e3c2ffada80aa57c693084f8dc0"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/ActivityScreens.kt",
+      "sha256": "647749c5fd9f4b0df5479e36136fc4c9259cf6735af82f47d1313c53a8260786"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisApp.kt",
+      "sha256": "d88f7c2a23d2341b026d491d360e66cc4dc2ee7b0f3dbdc7ea27f39860fb868b"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisIcons.kt",
+      "sha256": "880ee13fd04d7ad3c8bfbea05c45c6e0961a91943d658c1bcec2e042792aefd7"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisStore.kt",
+      "sha256": "05d946455c6d69f8718a3f5d18479f0687296c615095f01f2c0a8a6203a1f23f"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/RevenueScreen.kt",
+      "sha256": "ca89253c12a6e3387351305d94ab45baa3c6500fce1429910839373b37c2612e"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueApprovalLifecycleTest.kt",
+      "sha256": "e59b4855baf8612989f94cfbfeb66d778f60e5b445b106fa10b6741e4cb04e03"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueContractTest.kt",
+      "sha256": "caa44d719798a25ea5bf9fcdb60647f54168cde20a49d9a349fe9af6ecc3d98c"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueNotificationTest.kt",
+      "sha256": "4f142087a2c5c6bdb5acfef46dc6e4eea64f63b8f131b4cfb346a27f27a5db30"
+    },
+    {
+      "path": "scripts/cloud/android-contracts/build.gradle.kts",
+      "sha256": "b9915ad92ec8c7e4516f7884fcb0262f70ed127b5e23125b89fb24759203a979"
+    },
+    {
+      "path": "scripts/cloud/changed_components.py",
+      "sha256": "0ba78d5759755a3fa3eb931a7e0862562a4b10f1fb83ebd8a5b1017cbdc77b46"
+    }
+  ]
+}

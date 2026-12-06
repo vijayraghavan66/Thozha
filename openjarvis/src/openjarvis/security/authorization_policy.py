@@ -11,6 +11,8 @@ import json
 import os
 import re
 import stat
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -144,10 +146,11 @@ def _finder_scope_directories(objective: str) -> list[str]:
         raw_paths.append(str(Path.home() / "Downloads"))
 
     roots: set[str] = set()
-    allowed_bases = (Path.home(), Path("/private/tmp"))
+    private_temp = Path("/private/tmp") if sys.platform == "darwin" else Path(tempfile.gettempdir()).resolve()
+    allowed_bases = (Path.home(), private_temp)
     for raw in raw_paths[:8]:
         candidate = Path(raw.rstrip(".,;:!?")).expanduser()
-        if str(candidate).startswith("/tmp/"):
+        if sys.platform == "darwin" and str(candidate).startswith("/tmp/"):
             candidate = Path("/private") / str(candidate).lstrip("/")
         if not candidate.is_absolute() or ".." in candidate.parts:
             continue
@@ -562,8 +565,27 @@ def classify_mac_operation(
         if not isinstance(research, dict):
             return PolicyDecision("DENIED", "repository research was not requested", scope_id)
         if tool == "background_research_read_repository":
-            if set(arguments) == {"url"} and arguments["url"] in research["projects"]:
-                return PolicyDecision("ALLOWED_AUTOMATICALLY", "read one explicitly named public GitHub repository", scope_id)
+            fields = set(arguments)
+            valid_path = "path" not in fields
+            if "path" in fields:
+                from openjarvis.tools.repository_research import validate_repository_path
+
+                try:
+                    validate_repository_path(arguments["path"])
+                    valid_path = True
+                except ValueError:
+                    valid_path = False
+            if (
+                fields in ({"url"}, {"url", "path"})
+                and isinstance(arguments.get("url"), str)
+                and arguments["url"] in research.get("projects", [])
+                and valid_path
+            ):
+                return PolicyDecision(
+                    "ALLOWED_AUTOMATICALLY",
+                    "read bounded public source from an explicitly named GitHub repository",
+                    scope_id,
+                )
         elif (
             research.get("write_report") is True
             and set(arguments) == {"markdown"}

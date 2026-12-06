@@ -4,6 +4,7 @@ import type { WebConversationSseEvent } from '../../../contracts/web-api/v1';
 import { readConversationStream } from './sse';
 import { WebApiError } from './errors';
 import { createControlApi } from './control';
+import { createRevenueApi } from './revenue';
 
 export { WebApiError } from './errors';
 
@@ -261,7 +262,7 @@ export type Options = {
   signal?: AbortSignal;
   stream?: boolean;
   cursor?: number;
-  accept?: 'application/zip' | 'audio/wav';
+  accept?: 'application/zip' | 'audio/wav' | 'application/octet-stream';
   explain?: boolean;
   timeoutMs?: number;
 };
@@ -454,6 +455,13 @@ export function createWebApi(fetcher: typeof fetch = globalThis.fetch.bind(globa
       }
       const mutation = { method: 'POST', csrf, body: {} } as const;
       return {
+        ...createRevenueApi(
+          (path, status, schema, options) =>
+            auth(request(path, status, schema, { ...options, explain: true })),
+          (path, status, options, consume) =>
+            auth(exchange(path, status, { ...options, explain: true }, consume)),
+          csrf
+        ),
         ...createControlApi(
           (path, status, schema, options) =>
             auth(request(path, status, schema, { ...options, explain: true })),

@@ -6,6 +6,7 @@ const paths = {
   'Memory Center': 'M5 4h14v16H5V4Z M9 4v16 M12 9h4 M12 13h4',
   'Device Hub': 'M3 4h13v11H3V4Z M7 19h5 M10 15v4 M18 9h4v11h-7v-3',
   'Developer Studio': 'm8 7-5 5 5 5 m8-10 5 5-5 5 M14 4l-4 16',
+  'Revenue Mode': 'M4 7h16v13H4V7Z M8 7V4h8v3 M4 12h16 M10 12v3h4v-3',
   'Trading Lab': 'M4 4v16h16 M7 15l4-5 4 3 5-7',
   Settings: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
   Explore: 'M4 4h6v6H4V4Z M14 4h6v6h-6V4Z M4 14h6v6H4v-6Z M14 14h6v6h-6v-6Z',

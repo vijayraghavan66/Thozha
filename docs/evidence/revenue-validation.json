@@ -1,0 +1,665 @@
+{
+  "schema": 1,
+  "verification_date": "2026-12-05",
+  "user_timezone": "Asia/Kolkata",
+  "branch": "codex/revenue-mode",
+  "source_commit": "5b6a8c27e61e1124f93118aaf1dfd82361d16d29",
+  "reviewed_cloud_base": "141e352135350b5cf5d798c61f9c6da3ad1e6c9e",
+  "older_production_checkpoint": "12f64d3a0d1d9e289bf9111a0b0354e5acc30f79",
+  "full_guarded_backend": {
+    "tests": 10772,
+    "passed": 10638,
+    "failures": 17,
+    "errors": 0,
+    "skipped": 117,
+    "junit_seconds": 136.905,
+    "failure_ids": [
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+      "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+      "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+      "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+      "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+      "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+      "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+      "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+      "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+      "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+      "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+      "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]"
+    ],
+    "junit_sha256": "412c5efd240571a4aa2b1fc4ffef4f0f55b3138b97a700964b0a8947a19e7076",
+    "additional_failure_ids_vs_baseline": [],
+    "missing_classified_failure_ids": [],
+    "exit_code": 1,
+    "parallel_workers": 2,
+    "guard": "Inherited libseccomp IPv4/IPv6 denial in scripts/cloud/offline_backend.py; including loopback and descendants",
+    "console_wall_seconds": 137.55,
+    "log_sha256": "0395b45ee1cfcd57a810d12a759d5015dc3b7195a3c7ffe2db5b45204ed3233f"
+  },
+  "inherited_failure_classification": {
+    "loopback_blocked_by_inherited_kernel_guard": [
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+      "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+      "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+      "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+      "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+      "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+      "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+      "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]"
+    ],
+    "unix_ipc_denied_by_cloud_host": [
+      "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+      "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+      "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+      "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+      "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+      "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+      "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping"
+    ]
+  },
+  "focused_revenue_backend": {
+    "tests": 145,
+    "passed": 145,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "junit_seconds": 2.388,
+    "failure_ids": [],
+    "junit_sha256": "af1498f3c9c7bee3e7632183daa7f014c2d07f343bd4ec5384a1f4bba208006b",
+    "exit_code": 0,
+    "scope": [
+      "test_revenue_store.py",
+      "tasks/test_revenue_execution.py",
+      "server/test_revenue_routes.py",
+      "test_revenue_readiness.py",
+      "test_revenue_providers.py"
+    ]
+  },
+  "artifact_followup": {
+    "tests": 3,
+    "passed": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "junit_seconds": 0.715,
+    "failure_ids": [],
+    "junit_sha256": "ec83a72482a4b68c8d95b6f134cc9f2ad101917aafc197d788d4ae8826c0891e",
+    "exit_code": 0,
+    "production_ownership_checks_relaxed": false
+  },
+  "preceding_runs": {
+    "parallel_collection": {
+      "exit_code": 1,
+      "errors": 1,
+      "cause": "Dynamic token-expiry value entered generated parameter ID; workers collected different node IDs.",
+      "resolution": "Added stable explicit expired-access-token ID; expiry value and assertion unchanged.",
+      "log_sha256": "c4b998935c63db8c01aecb9feff11ff899ce10008c0d794c2d77036f3b7281f1"
+    },
+    "before_artifact_fixture_fix": {
+      "tests": 10771,
+      "passed": 10635,
+      "failures": 19,
+      "errors": 0,
+      "skipped": 117,
+      "junit_seconds": 131.663,
+      "failure_ids": [
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v1]",
+        "tests.agents.test_opencode_v2_protocol::test_startup_generated_password_authenticates_over_http[v2]",
+        "tests.cli.test_gui_cmd::test_gui_rejects_occupied_frontend_port_before_launch",
+        "tests.server.test_daemon_lifecycle::test_ephemeral_port_is_registered_after_startup_and_cleared",
+        "tests.server.test_daemon_lifecycle::test_failed_bind_does_not_overwrite_an_existing_server",
+        "tests.server.test_daemon_lifecycle::test_second_live_server_cannot_replace_registered_owner",
+        "tests.server.test_jarvis_artifacts::test_artifact_api_requires_task_owner_and_delivers_verified_zip",
+        "tests.server.test_jarvis_artifacts::test_artifact_api_hides_other_device_tasks_and_incomplete_tasks",
+        "tests.server.test_thozha_web_supervisor::test_overlay_ipc_authorizes_real_web_owner_device_mapping",
+        "tests.server.test_overlay_ipc::test_unix_ipc_replays_actual_records_acknowledges_and_reconnects",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_cross_task_and_fabricated_client_events",
+        "tests.server.test_overlay_ipc::test_native_overlay_manager_keeps_owner_task_helper_alive_during_approval_wait",
+        "tests.server.test_overlay_ipc::test_ipc_rejects_wrong_peer_uid_before_subscription",
+        "tests.server.test_overlay_ipc::test_ipc_detects_mismatched_resume_cursors_and_requests_replay",
+        "tests.server.test_overlay_ipc::test_authorization_revocation_disconnects_active_subscription",
+        "tests.server.test_overlay_ipc::test_persisted_cancellation_is_delivered_then_subscription_closes",
+        "tests.tools.test_task_browser::test_fixture_proxy_denies_all_egress",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[True]",
+        "tests.tools.test_task_browser::test_browser_cancellation_drains_owned_context_and_driver[False]"
+      ],
+      "junit_sha256": "db817047b6fa03d75454769f99ac25b4df8d7e1a51da86985e7c9a2f23baf8c5",
+      "cause": "Two artifact-route tests used an obsolete FakeSupervisor interface.",
+      "resolution": "Use real SupervisorStore and add mismatched task/run-owner rejection regression.",
+      "exit_code": 1
+    }
+  },
+  "focused_nonadditive": {
+    "runtime_ownership": {
+      "passed": 171,
+      "deselected": 1,
+      "note": "Known AF_UNIX fixture excluded."
+    },
+    "worker_verifier_audit": {
+      "passed": 35
+    },
+    "readiness_link_children": {
+      "passed": 146,
+      "seconds": 10.45
+    },
+    "launcher_final_new": {
+      "passed": 18,
+      "seconds": 0.18
+    },
+    "launcher_earlier_combined": {
+      "passed": 29,
+      "deselected": 1,
+      "note": "Existing literal-loopback listener cannot run under network guard."
+    },
+    "acceptance_client": {
+      "passed": 36,
+      "seconds": 0.19,
+      "log_sha256": "4d89070ceb06dcdef422c1b354381221e8ac116b7a7f5f2d4afb5e9b15099e8e",
+      "live_execution": false
+    }
+  },
+  "web": {
+    "last_full_suite": {
+      "passed": 112,
+      "files": 28,
+      "vitest_seconds": 7.89,
+      "command_seconds": 8.509,
+      "scope": "Before final five ledger/retry tests"
+    },
+    "final_focused_revenue": {
+      "passed": 42,
+      "files": 9,
+      "vitest_seconds": 5.52,
+      "command_seconds": 6.692
+    },
+    "eslint": "passed",
+    "eslint_seconds": 6.909,
+    "typescript": "passed",
+    "production_build": "passed",
+    "build_command_seconds": 16.939,
+    "vite_build_seconds": 4.64,
+    "fresh_browser_e2e": "NOT_RUN: official Chromium download returned HTTP 403, no installed browser",
+    "logs": {
+      "focused": "b276d82424534262276ead2605632b97d904d7d5abf404d2ea6b244fdadc33e8",
+      "lint": "04afa9d228f37dd2b43c19e50de1e3dc8d140765a6207422b9d02829d427a1f8",
+      "build": "af702b6e4e4eecda351876455ddfecd5dfd8060b349ce4b8a98db356ac72f481",
+      "test": "b15b72592e8c6e59eabbe615d0c7c4794c5505d39b7778c4fae8bce0411e3c49",
+      "typecheck": "85d4aaab588c010c6cbd4256c9118bd9c54203f59115b7bd332d4fb3d2e06a15"
+    }
+  },
+  "android": {
+    "evidence": "docs/evidence/revenue-android-validation.json",
+    "source_hashes_match": true,
+    "app_junit": {
+      "tests": 92,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "standalone_junit": {
+      "tests": 57,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "standalone_overlaps_app": true,
+    "artifact": {
+      "bytes": 95850874,
+      "sha256": "b65f1b0ce97648bb32773ef4ddbf4351abbd2255a3e7a4c8760cd33200e5f7ec",
+      "package": "com.jarvis.companion.debug",
+      "version_code": "5",
+      "version_name": "0.1.4",
+      "min_sdk": "26",
+      "target_sdk": "37",
+      "signer_certificate_sha256": "160957345dd0dbab4d87690fee79308951ba78a40149f294f74f7ed0d0f91091",
+      "packaged_buildconfig_fcm_configured": false
+    },
+    "native_device_executed": false
+  },
+  "static": {
+    "critical_ruff": "passed",
+    "ruff_selection": [
+      "E9",
+      "F63",
+      "F7",
+      "F82"
+    ],
+    "scope": [
+      "openjarvis/src",
+      "openjarvis/tests",
+      "scripts/platform",
+      "scripts/cloud",
+      "scripts/revenue"
+    ],
+    "git_diff_check": "passed"
+  },
+  "live_acceptance": {
+    "authenticated_model": "NOT_RUN",
+    "isolated_linux_worker": "NOT_RUN",
+    "simulated_customer_real_pipeline": "NOT_RUN",
+    "physical_vivo_mobile_data_no_host_lan": "NOT_RUN",
+    "real_owner_approval": "NOT_RUN",
+    "real_delivery": "NOT_RUN",
+    "legitimate_customer_pilot": "NOT_RUN",
+    "verified_live_payment": "NOT_RUN",
+    "marketplace_query": "NOT_RUN",
+    "windows_native": "NOT_RUN",
+    "macos_native": "NOT_RUN",
+    "production_deployment": "NOT_RUN",
+    "github_actions": "NOT_RUN"
+  },
+  "implementation_limits": [
+    "Automatic research-child delegation within the Revenue development parent is not connected; existing authorized research tasks remain separate.",
+    "Proposal attachment import is unsupported; delivery attachments derive from verified ArtifactStore bytes.",
+    "Provider submission/contract/withdrawal/transfer adapters are disabled.",
+    "Customer-source retention cleanup is manual; no automatic customer-specific erasure claim.",
+    "Financial evidence is owner-verified, not bank/provider-feed verification."
+  ],
+  "publication": {
+    "pushed": false,
+    "permission_observed": {
+      "pull": true,
+      "push": false
+    },
+    "production_changed": false,
+    "note": "Local checkpoint; recoverable bundle/patch prepared for write-enabled checkout."
+  },
+  "new_and_changed_source_files": [
+    {
+      "path": "android-companion/README.md",
+      "sha256": "8fdfd840673e16e03f2c37ad80d266743f6475dbbb2861faac71d477d2e582af"
+    },
+    {
+      "path": "android-companion/REVENUE_MODE.md",
+      "sha256": "58b8ccc4bafc666c28da8e7180367d90043b19624b9b424f6eb5034ecc362e2c"
+    },
+    {
+      "path": "android-companion/app/build.gradle.kts",
+      "sha256": "93d789759a110cf3f9661e7219e2ed6b8ad5f658f21654ed04154fb46a2ce572"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/data/JarvisApi.kt",
+      "sha256": "903dedbe2a1117efd0fc58959465e385d553122bf5b6d6a6c740278cbbe99892"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/LinkAlerts.kt",
+      "sha256": "78269de184313f9c77fe2d3a7be6614d09005cd515364a7ceb3cb1cfe759238e"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/LinkBackgroundSync.kt",
+      "sha256": "524c656b2f1c2e036ac1dbf95e65542e329eddd65d68a85297a881cba3932d2f"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/link/NotificationPolicy.kt",
+      "sha256": "63775bf899c7feddfc8c24d1e470acf0f9b877722c7ccb497fd673b38ed0196e"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/model/Models.kt",
+      "sha256": "7175ffdeb52f12f5e0a4e4b048a853e9b02909621f442a8876c59e4a954ec044"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/presentation/ApprovalDecisionPresentation.kt",
+      "sha256": "8f8bad02bfa21609482a9e55628164a517224111b13a6071a0cb35917502ba6c"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/presentation/TaskPresentation.kt",
+      "sha256": "12bc3d2dac2a37b79cec0c6f6fa43ef7fa1225c391c0ae214b49388beac5ea93"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/ApprovalHistoryBinding.kt",
+      "sha256": "79b7b7bd1ac83a384a651bc0e6c9a66ab2a9540814892feb3c4fdb7af41b2d6a"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueModels.kt",
+      "sha256": "d4094eb55a34382496436e00def36331ead2f2e31c5bc90351f504904917cfb7"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueNotificationPolicy.kt",
+      "sha256": "ee7912fd538725df356125fece6413b589b1e6cb731d29c29494243440074769"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueNotifications.kt",
+      "sha256": "14c1451aa4ba88b2f3a510cf0ae47009949fb991f31849882a2ef9ed192651cf"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenuePresentation.kt",
+      "sha256": "ac8f71f81e333181af65eb61e88efb9c3683a986021e298dd5967ac5163a6419"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueProfileValue.kt",
+      "sha256": "c19251f7b5881563902060a12312c7c234cf202c8b790aa06d8865261574f36a"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/revenue/RevenueWorkspaceState.kt",
+      "sha256": "f5bfdb75b9973712502042faf0acdaf3db789e3c2ffada80aa57c693084f8dc0"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/ActivityScreens.kt",
+      "sha256": "647749c5fd9f4b0df5479e36136fc4c9259cf6735af82f47d1313c53a8260786"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisApp.kt",
+      "sha256": "d88f7c2a23d2341b026d491d360e66cc4dc2ee7b0f3dbdc7ea27f39860fb868b"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisIcons.kt",
+      "sha256": "880ee13fd04d7ad3c8bfbea05c45c6e0961a91943d658c1bcec2e042792aefd7"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/JarvisStore.kt",
+      "sha256": "05d946455c6d69f8718a3f5d18479f0687296c615095f01f2c0a8a6203a1f23f"
+    },
+    {
+      "path": "android-companion/app/src/main/kotlin/com/jarvis/companion/ui/RevenueScreen.kt",
+      "sha256": "ca89253c12a6e3387351305d94ab45baa3c6500fce1429910839373b37c2612e"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueApprovalLifecycleTest.kt",
+      "sha256": "e59b4855baf8612989f94cfbfeb66d778f60e5b445b106fa10b6741e4cb04e03"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueContractTest.kt",
+      "sha256": "caa44d719798a25ea5bf9fcdb60647f54168cde20a49d9a349fe9af6ecc3d98c"
+    },
+    {
+      "path": "android-companion/app/src/test/kotlin/com/jarvis/companion/revenue/RevenueNotificationTest.kt",
+      "sha256": "4f142087a2c5c6bdb5acfef46dc6e4eea64f63b8f131b4cfb346a27f27a5db30"
+    },
+    {
+      "path": "docs/REVENUE_ACCEPTANCE.md",
+      "sha256": "138fbe5b44cf485af31690ee5adf80f8519d5d566dec3c18d4cdec267342c48c"
+    },
+    {
+      "path": "docs/REVENUE_API_CONTRACT.md",
+      "sha256": "3b8fc7a228facaec319bf2035a7ea7bb65e83163fce29dbe6f64afc461462a1e"
+    },
+    {
+      "path": "docs/REVENUE_MARKETPLACE_RESEARCH.md",
+      "sha256": "cfe7cd8d319f695a968397f9c3aa46d9793312dac7b3a4e5484303d06793dea7"
+    },
+    {
+      "path": "docs/REVENUE_MODE.md",
+      "sha256": "903c5f8404aeda7f7aa0e6241d8a0a64b384f7f71caefd885145b604186ef35b"
+    },
+    {
+      "path": "docs/evidence/revenue-android-validation.json",
+      "sha256": "674a75812f0a6a014c34f05b037d57359cd2be0e4fcd57b409da6799de9b78e2"
+    },
+    {
+      "path": "docs/evidence/revenue-review-protocol.json",
+      "sha256": "9eb5ecaa6fc88c0e95847cafc4968464b514fed64b9c7e344cefd74a6736e749"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/goals/engine.py",
+      "sha256": "d68d9ee734da8fcd7b90b293bb205c6d4e5710d8b7036ecdda9d7811a2748414"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/__init__.py",
+      "sha256": "7c495acc25a9f6829b78f2a21c977d486287a0c371ef01c5db9e9c3165bbbb7a"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/execution.py",
+      "sha256": "c98db9b2fb801daa91d24a62cc8e61e5910c1741d3dab57816864d21bf239ced"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/models.py",
+      "sha256": "8b722f6f85b310ef5fcb6fad07ffb471d22af10a0138926a09fc4690b28ba23b"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/policy.py",
+      "sha256": "42078bbbad9615e8075ff753b971f860ab4ed4e0a958e1e0465b5475ff762ff7"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/providers.py",
+      "sha256": "51df3e891ce587e353342cade5497926d8d0a4545237274ea7f99e4b55325197"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/revenue/store.py",
+      "sha256": "a23a4ca52728e52fac2fd66d0815e4e91d28800e599bd5771b5d2c54b2278cb4"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/app.py",
+      "sha256": "b9e60a5eaaa3943a2594e878bf28783a847e24220f091a8a78e1d3fe0724a3cc"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/companion_gateway.py",
+      "sha256": "03761810b6a29f8cc8bb1644195764f1f1e91f0c40e7a5648dece9e93dced718"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/goal_routes.py",
+      "sha256": "3abccbf5cfde3153d02d254cc1567599b58d8577c28d1aea0b0346eb9a10c61c"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/link_task_runner.py",
+      "sha256": "438cd779365bdf55794d20d3a26e953d5b1039816076b5555c1836e51d07b151"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/revenue_routes.py",
+      "sha256": "34ad686f17803a055d6a6b6de4ccf64a048b2634adabee5e66af7266a8637d2c"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/supervisor_routes.py",
+      "sha256": "5e974c0b2692f3d3974d855c9fdf836207bad02e1799619cb260b0e6b9b0359d"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/server/thozha_web_supervisor.py",
+      "sha256": "a7d4f38d70f1725580a38d7c65b26b13b2dd1b8af410e5db88c16a0b5b57f625"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/tasks/development_children.py",
+      "sha256": "b6ffa321796e1190c44414fca0f9448eda0cd720c57fc7d6ee41ef80d0bb3804"
+    },
+    {
+      "path": "openjarvis/src/openjarvis/tasks/supervisor.py",
+      "sha256": "625d73f346f69a9245b0e82d2dd0a2ea7177a919a219a24d417e0ab4335d1eec"
+    },
+    {
+      "path": "openjarvis/tests/goals/test_goal_store_engine.py",
+      "sha256": "b301b98f8a6e967d22d72acd2469d0a60f066ed4ffe5d83a5917c8ef9629d6f4"
+    },
+    {
+      "path": "openjarvis/tests/server/test_companion_gateway.py",
+      "sha256": "1440cb77345c4ac59379eee55e015bf0afc60d51164a82f2a7f842b85085f9b5"
+    },
+    {
+      "path": "openjarvis/tests/server/test_goal_routes.py",
+      "sha256": "e860a3be4c0cdad6f0064b7131b6e7f21a521638cd294a6bc0d070fae19dbefb"
+    },
+    {
+      "path": "openjarvis/tests/server/test_jarvis_artifacts.py",
+      "sha256": "9e0a4480c69871a329bd439b767dc0c9f1e2bd7d06094ae6b1e8b6504782b65c"
+    },
+    {
+      "path": "openjarvis/tests/server/test_link_task_runner.py",
+      "sha256": "01126934d2107a41df8d4ef24a342e02428dcf862392db375cd217933db4be59"
+    },
+    {
+      "path": "openjarvis/tests/server/test_revenue_routes.py",
+      "sha256": "72e39f28eaec820ab3be66be6ee1d10138a26473ca6012fe48a85548e3923803"
+    },
+    {
+      "path": "openjarvis/tests/server/test_supervisor_ownership.py",
+      "sha256": "dff249c253f05fbe5441ca07f922818266d44f7edd7f5eec7e738b49854d614a"
+    },
+    {
+      "path": "openjarvis/tests/server/test_thozha_web_supervisor.py",
+      "sha256": "5c1a004153f371ff0c397d96e2f0888cb05b05978a77492232c40c5724025f20"
+    },
+    {
+      "path": "openjarvis/tests/tasks/test_revenue_execution.py",
+      "sha256": "2f8fb38c0492bc4091935365a43b5a9c8d9f0aad2c6a96767e4b744961f69564"
+    },
+    {
+      "path": "openjarvis/tests/test_revenue_providers.py",
+      "sha256": "47d572976355165e64c1d807f9d789602ea16bf9a705d5913a1d93cdacc73c91"
+    },
+    {
+      "path": "openjarvis/tests/test_revenue_readiness.py",
+      "sha256": "4712294b5a7eb86beb1fb8c5a7f8e30e957858af8210674c5d26dac850e89023"
+    },
+    {
+      "path": "openjarvis/tests/test_revenue_store.py",
+      "sha256": "27c1ad3163427f72d2f27b7150a2dc9007729b0fd755e404627e410e54e7d361"
+    },
+    {
+      "path": "scripts/cloud/android-contracts/build.gradle.kts",
+      "sha256": "b9915ad92ec8c7e4516f7884fcb0262f70ed127b5e23125b89fb24759203a979"
+    },
+    {
+      "path": "scripts/cloud/changed_components.py",
+      "sha256": "0ba78d5759755a3fa3eb931a7e0862562a4b10f1fb83ebd8a5b1017cbdc77b46"
+    },
+    {
+      "path": "scripts/platform/tests/test_launcher_revenue.py",
+      "sha256": "24f15ca85803e938ed35b852505cc8ff6925adef9cfb2235fde2c97247306153"
+    },
+    {
+      "path": "scripts/platform/thozha.py",
+      "sha256": "a411c6e16a3f0110476164a934d5933c4fdc129d17e05a315b01a670e2f9cdd1"
+    },
+    {
+      "path": "scripts/revenue/PILOT_INTAKE_TEMPLATE.md",
+      "sha256": "42b03d8249f978dd3ce5754cf46e7d7297cba9d0c1410520cf22e0c9fdf84c11"
+    },
+    {
+      "path": "scripts/revenue/acceptance.py",
+      "sha256": "4f160c55fe2a97f74973d328029ea6ad0ef6e17fc0c9b88265c66ae931633b0e"
+    },
+    {
+      "path": "scripts/revenue/acceptance_status_template.json",
+      "sha256": "97a588817f2fa42dec7056ca0790f5ec6ef9682fd7d57e14b8428f92aa9dff5f"
+    },
+    {
+      "path": "scripts/revenue/conftest.py",
+      "sha256": "fd0823e7440465fb8e7f784acdb7c7dcbb7492f259b4e6c6e28c43924efb5e61"
+    },
+    {
+      "path": "scripts/revenue/fixture/api_logic.py",
+      "sha256": "7943d5ec239e509d6a67f0534cffce4b4ec6128178fd75815f12e9c462c8d92c"
+    },
+    {
+      "path": "scripts/revenue/fixture/tests/test_api_logic.py",
+      "sha256": "157c75fc73d29e73fedc0d2e74a2c28a87f539b7a054a67942d341d651ea833d"
+    },
+    {
+      "path": "scripts/revenue/test_acceptance.py",
+      "sha256": "c70bea4eb51554f019368ab163e56cea14f97e28f971bc21b53902d5c314b590"
+    },
+    {
+      "path": "web/REVENUE.md",
+      "sha256": "fdff7137b9476c16a60a1f4e24ca505c1729e70d88759209de3e63d47ed27bd7"
+    },
+    {
+      "path": "web/src/api/client.ts",
+      "sha256": "ab430206de865417b9fd184e2af60fcffb72b8e71e0397aab768a6ad351c6911"
+    },
+    {
+      "path": "web/src/api/control.ts",
+      "sha256": "9d9aa1d35e2fbc9066a92e6fd2e78296df805917438fd1428b454eb225a21092"
+    },
+    {
+      "path": "web/src/api/revenue.test.ts",
+      "sha256": "cc3fb14f957602d795637fe586c0ff67b9f9b12bc8d9f9a95c8401c51a135e4e"
+    },
+    {
+      "path": "web/src/api/revenue.ts",
+      "sha256": "94f5f3ce8526b82c1663e1df2e3279896dafd9f4975a38555c50057b1759f7ae"
+    },
+    {
+      "path": "web/src/components/WorkspaceIcon.tsx",
+      "sha256": "845bb28ef5e035b5f3daf5a81964d02574bd0871fd9cb03caae77dab78e394e7"
+    },
+    {
+      "path": "web/src/components/generated/ThozhaWebWorkspaceConcept.tsx",
+      "sha256": "cfc826cb8abf56c8c32f462ba10817b9fda9ed496f82b12d943400595131e6d7"
+    },
+    {
+      "path": "web/src/pages/Approvals.tsx",
+      "sha256": "bd2443ebcef3013b31d8c3d9ebe8d20806e5eb9b03b2fe633d1430f23f1297b2"
+    },
+    {
+      "path": "web/src/revenue/LedgerReview.test.tsx",
+      "sha256": "55b2b5890caf4a8f220cf571ff6387d935855d080fa0cdb0c4517f8421f91809"
+    },
+    {
+      "path": "web/src/revenue/LedgerReview.tsx",
+      "sha256": "383596b9cc451484f48ccd50e66a4c0e44bfcd4e6a205be9fdb0bc2ae912357b"
+    },
+    {
+      "path": "web/src/revenue/RevenueApproval.test.tsx",
+      "sha256": "c4dc2d9aa0fc308e9e123167d8733b0a3096e782b0265bff4b928c74cf7e5b13"
+    },
+    {
+      "path": "web/src/revenue/RevenueFields.tsx",
+      "sha256": "a3c43d10840b1bf4303560c064814c694132dd85a68d9a2fe180dcd40cdf0983"
+    },
+    {
+      "path": "web/src/revenue/RevenueForms.test.tsx",
+      "sha256": "21d46bd0ad9c7d47ffdbdba9055f706990d54497668d251520ea53680059c042"
+    },
+    {
+      "path": "web/src/revenue/RevenueForms.tsx",
+      "sha256": "6354154709c6d7b7cfcd246822331816fe78436b8f32408b3c633114ae34793d"
+    },
+    {
+      "path": "web/src/revenue/RevenueReviewContent.tsx",
+      "sha256": "e7c2412870398dee3404a05a444d9cc9a8e2332f53ebf8ae56e94c8ce06469df"
+    },
+    {
+      "path": "web/src/revenue/RevenueWorkspace.test.tsx",
+      "sha256": "d8082736c1a5599d795dbe3bb32e39ffeb27966adb544ab51e51124fd3bc5d06"
+    },
+    {
+      "path": "web/src/revenue/RevenueWorkspace.tsx",
+      "sha256": "b2aa6cc5f23934097f09627ffd8762715f8ca3eed169d2e3eabe0834764e8090"
+    },
+    {
+      "path": "web/src/revenue/UpworkSearch.test.tsx",
+      "sha256": "5a6762e9d0da913ec33996e87bde8df456762a5f1f0ecf7c80e7325389044e7b"
+    },
+    {
+      "path": "web/src/revenue/UpworkSearch.tsx",
+      "sha256": "2e958508ee21708e5f7404ed9f106d6173ba4214ac325be4ee29ba359e40e94a"
+    },
+    {
+      "path": "web/src/revenue/approvalIntegrity.test.ts",
+      "sha256": "aeaf92bc6436a2683360254ba99dbea3600174c53df8a2f00a7468b60f41d905"
+    },
+    {
+      "path": "web/src/revenue/approvalIntegrity.ts",
+      "sha256": "4e11fdc9a4aeffd535265dfd6620e57b77ffbff210215664bd149d5234198a82"
+    },
+    {
+      "path": "web/src/revenue/format.test.ts",
+      "sha256": "945ab374680a443ec1255f3e5621ff027ac89819b2c1a45ffd5a439896ebea2c"
+    },
+    {
+      "path": "web/src/revenue/format.ts",
+      "sha256": "25d6dc189d192b639d404d6e4a0f7ed25af537cfbfab55e14338e6577a5bcc68"
+    },
+    {
+      "path": "web/src/revenue/revenue.test-fixtures.ts",
+      "sha256": "135ae4b0f28418a5de95b543d0599623164dfc2da62b68ad5bfe19257f8bfc43"
+    },
+    {
+      "path": "web/src/revenue/useRevenueWrite.test.tsx",
+      "sha256": "10006b482c74b5373ecbff3f6c3595000d160fb548522438e36a3fc1de815104"
+    },
+    {
+      "path": "web/src/revenue/useRevenueWrite.ts",
+      "sha256": "40a56538a8f7cdbc32b617820544a164f006029ed69c24e43e21506b30f11884"
+    },
+    {
+      "path": "web/vite.config.ts",
+      "sha256": "40b1e648511df7b9d912a1bec78e3d9db8ebd9f9af7c6b63b8a438aeac95a46b"
+    }
+  ],
+  "count_note": "Focused groups overlap full suites and each other. Do not sum them as unique coverage. Mocked HTTP/remote transports are not business acceptance evidence."
+}

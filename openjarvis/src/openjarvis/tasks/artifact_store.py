@@ -1,4 +1,5 @@
 """Private, task/device-bound ZIP storage for capability-authorized VM artifacts."""
+
 from __future__ import annotations
 
 import hashlib
@@ -6,8 +7,6 @@ import json
 import os
 import re
 import sqlite3
-import stat
-import tempfile
 import threading
 import time
 import zipfile
@@ -16,6 +15,16 @@ from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+
+from openjarvis.core.paths import get_config_dir
+from openjarvis.security.private_files import (
+    check_private_directory,
+    check_private_file,
+    delete_private_file,
+    ensure_private_directory,
+    read_private_bytes,
+    write_private_bytes,
+)
 
 MAX_BUNDLE_BYTES = 5 * 1024 * 1024
 MAX_ARTIFACTS_PER_TASK = 5
@@ -47,20 +56,6 @@ def _validate_relative(path: Any) -> str:
     if any(part in {"", ".", ".."} or not _SEGMENT.fullmatch(part) for part in parts):
         raise ArtifactStoreError("artifact path contains a disallowed segment")
     return "/".join(parts)
-
-
-def _no_symlink_components(path: Path) -> bool:
-    current = Path(path.anchor)
-    for part in path.parts[1:]:
-        current /= part
-        try:
-            if stat.S_ISLNK(os.lstat(current).st_mode):
-                return False
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return False
-    return True
 
 
 def _utc_after(seconds: int, now: float) -> str:
@@ -105,20 +100,32 @@ class ArtifactStore:
         *,
         clock=time.time,
     ) -> None:
-        home = Path.home()
-        self.root = Path(root or (home / ".openjarvis" / "artifacts")).expanduser()
-        self.db_path = Path(db_path or (home / ".openjarvis" / "artifact_store.sqlite3")).expanduser()
+        home = get_config_dir()
+        self.root = Path(root or (home / "artifacts")).expanduser()
+        self.db_path = Path(db_path or (home / "artifact_store.sqlite3")).expanduser()
         self.clock = clock
         self._lock = threading.RLock()
         if not self.root.is_absolute() or not self.db_path.is_absolute():
             raise ArtifactStoreError("artifact store paths must be absolute")
-        if not _no_symlink_components(self.root) or not _no_symlink_components(self.db_path):
-            raise ArtifactStoreError("artifact store paths must not contain symlinks")
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(self.root, 0o700)
-        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
-        os.chmod(self.db_path, 0o600)
+        try:
+            ensure_private_directory(self.root, parents=True)
+            ensure_private_directory(self.db_path.parent, parents=True)
+            try:
+                write_private_bytes(self.db_path, b"")
+            except FileExistsError:
+                # Other store instances may already hold SQLite write handles.
+                # Validate the file without requiring immutable read sharing.
+                check_private_file(self.db_path, shared_write=True)
+        except OSError as exc:
+            raise ArtifactStoreError(
+                "artifact storage requires private local paths"
+            ) from exc
+        self._db = sqlite3.connect(
+            self.db_path.as_uri() + "?mode=rw",
+            uri=True,
+            check_same_thread=False,
+            isolation_level=None,
+        )
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
@@ -178,12 +185,16 @@ class ArtifactStore:
         normalized_payloads: dict[str, bytes] = {}
         if len(files) > 2000:
             raise ArtifactStoreError("artifact count exceeds the store limit")
+        if any(not isinstance(item, dict) for item in files):
+            raise ArtifactStoreError("artifact manifest entry is malformed")
         for item in sorted(files, key=lambda entry: str(entry.get("path", ""))):
-            if not isinstance(item, dict):
-                raise ArtifactStoreError("artifact manifest entry is malformed")
             path = _validate_relative(item.get("path"))
+            if path in normalized_payloads:
+                raise ArtifactStoreError("artifact manifest contains a duplicate path")
             if path.casefold() == "manifest.json":
-                raise ArtifactStoreError("project file collides with the generated manifest")
+                raise ArtifactStoreError(
+                    "project file collides with the generated manifest"
+                )
             data = payloads.get(path)
             if not isinstance(data, bytes):
                 raise ArtifactStoreError("artifact payload is missing")
@@ -193,18 +204,31 @@ class ArtifactStore:
                 or item.get("sha256") != digest
                 or len(data) > MAX_BUNDLE_BYTES
             ):
-                raise ArtifactStoreError("artifact payload did not match its authorized manifest")
+                raise ArtifactStoreError(
+                    "artifact payload did not match its authorized manifest"
+                )
             normalized.append({"path": path, "bytes": len(data), "sha256": digest})
             normalized_payloads[path] = data
-        if set(payloads) != set(normalized_payloads) or sum(len(x) for x in normalized_payloads.values()) != total:
-            raise ArtifactStoreError("artifact export total or path set does not match its manifest")
+        if (
+            set(payloads) != set(normalized_payloads)
+            or sum(len(x) for x in normalized_payloads.values()) != total
+        ):
+            raise ArtifactStoreError(
+                "artifact export total or path set does not match its manifest"
+            )
         expected_manifest = hashlib.sha256(
-            json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            json.dumps(
+                normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
         ).hexdigest()
         if expected_manifest != manifest_digest:
-            raise ArtifactStoreError("artifact manifest digest does not match its files")
+            raise ArtifactStoreError(
+                "artifact manifest digest does not match its files"
+            )
 
-        artifact_id = hashlib.sha256(f"{task_id}:{device_id}:{manifest_digest}".encode()).hexdigest()
+        artifact_id = hashlib.sha256(
+            f"{task_id}:{device_id}:{manifest_digest}".encode()
+        ).hexdigest()
         manifest_doc = {
             "format": "jarvis-artifact-manifest-v1",
             "task_id": task_id,
@@ -212,47 +236,50 @@ class ArtifactStore:
             "manifest_sha256": manifest_digest,
             "files": normalized,
         }
-        manifest_bytes = json.dumps(manifest_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        manifest_bytes = json.dumps(
+            manifest_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
         archive = BytesIO()
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+        with zipfile.ZipFile(
+            archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as bundle:
             self._write_zip_entry(bundle, "MANIFEST.json", manifest_bytes)
             for path in sorted(normalized_payloads):
                 self._write_zip_entry(bundle, path, normalized_payloads[path])
         archive_bytes = archive.getvalue()
         if len(archive_bytes) > MAX_BUNDLE_BYTES:
-            raise ArtifactStoreError("compressed archive exceeds the delivery size limit")
+            raise ArtifactStoreError(
+                "compressed archive exceeds the delivery size limit"
+            )
         archive_sha = hashlib.sha256(archive_bytes).hexdigest()
         file_name = f"jarvis-project-{artifact_id[:16]}.zip"
         created = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
         expires = _utc_after(RETENTION_SECONDS, self.clock())
         task_dir = self.root / task_id
         try:
-            task_dir.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
-        try:
-            task_dir_mode = os.lstat(task_dir).st_mode
+            check_private_directory(self.root)
+            ensure_private_directory(task_dir)
         except OSError as exc:
-            raise ArtifactStoreError("artifact task directory could not be inspected") from exc
-        if stat.S_ISLNK(task_dir_mode) or not stat.S_ISDIR(task_dir_mode) or not _no_symlink_components(task_dir):
-            raise ArtifactStoreError("artifact task directory contains a symlink")
-        os.chmod(task_dir, 0o700, follow_symlinks=False)
+            raise ArtifactStoreError(
+                "artifact task directory is not private local storage"
+            ) from exc
         path = task_dir / file_name
 
         self._expire_task(task_id)
         prior: StoredArtifact | None = None
-        temp_name: str | None = None
-        created_file = False
         with self._lock:
             # Serialize idempotent exports across processes sharing this DB.
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 existing = self._db.execute(
-                    "SELECT * FROM task_artifacts WHERE task_id=? AND manifest_sha256=?",
+                    "SELECT * FROM task_artifacts "
+                    "WHERE task_id=? AND manifest_sha256=?",
                     (task_id, manifest_digest),
                 ).fetchone()
                 if existing:
                     prior = self._row_to_artifact(existing)
+                    if prior.expires_at <= self._now():
+                        raise ArtifactStoreError("expired artifact cleanup is pending")
                     self._db.commit()
                 else:
                     count = self._db.execute(
@@ -260,52 +287,57 @@ class ArtifactStore:
                         (task_id,),
                     ).fetchone()[0]
                     if count >= MAX_ARTIFACTS_PER_TASK:
-                        raise ArtifactStoreError("task artifact retention limit is exhausted")
-                    temp_fd, temp_name = tempfile.mkstemp(
-                        prefix=".jarvis-artifact-", suffix=".tmp", dir=task_dir
-                    )
-                    os.fchmod(temp_fd, 0o600)
-                    with os.fdopen(temp_fd, "wb") as stream:
-                        stream.write(archive_bytes)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    if path.exists() or path.is_symlink():
-                        raise ArtifactStoreError("artifact output path already exists")
-                    os.replace(temp_name, path)
-                    temp_name = None
-                    created_file = True
-                    dir_fd = os.open(task_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                        raise ArtifactStoreError(
+                            "task artifact retention limit is exhausted"
+                        )
+                    # The SQLite row is the publication boundary. Complete and
+                    # flush a new immutable file before inserting that row. A
+                    # crash after flush may leave an unindexed archive, which
+                    # is reusable only if every byte matches this export.
                     try:
-                        os.fsync(dir_fd)
-                    finally:
-                        os.close(dir_fd)
+                        try:
+                            write_private_bytes(path, archive_bytes)
+                        except FileExistsError:
+                            recovered = read_private_bytes(
+                                path, max_bytes=MAX_BUNDLE_BYTES
+                            )
+                            if recovered != archive_bytes:
+                                raise ArtifactIntegrityError(
+                                    "unindexed artifact differs from authorized export"
+                                )
+                    except OSError as exc:
+                        raise ArtifactStoreError(
+                            "artifact could not be stored privately"
+                        ) from exc
                     self._db.execute(
                         "INSERT INTO task_artifacts VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (
-                            artifact_id, task_id, device_id, file_name,
-                            len(archive_bytes), archive_sha, manifest_digest,
-                            json.dumps(normalized, sort_keys=True, separators=(",", ":")),
-                            created, expires,
+                            artifact_id,
+                            task_id,
+                            device_id,
+                            file_name,
+                            len(archive_bytes),
+                            archive_sha,
+                            manifest_digest,
+                            json.dumps(
+                                normalized, sort_keys=True, separators=(",", ":")
+                            ),
+                            created,
+                            expires,
                         ),
                     )
                     self._db.commit()
             except Exception:
                 self._db.rollback()
-                if temp_name is not None:
-                    try:
-                        os.unlink(temp_name)
-                    except FileNotFoundError:
-                        pass
-                if created_file:
-                    try:
-                        os.unlink(path)
-                    except FileNotFoundError:
-                        pass
+                # Preserve any completed, unindexed file for a checked retry.
+                # Never unlink a name after a failed/ambiguous database commit.
                 raise
         if prior is not None:
             self.download(task_id, device_id, prior.artifact_id)
             return prior
-        row = self._db.execute("SELECT * FROM task_artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
+        row = self._db.execute(
+            "SELECT * FROM task_artifacts WHERE artifact_id=?", (artifact_id,)
+        ).fetchone()
         assert row is not None
         return self._row_to_artifact(row)
 
@@ -323,11 +355,41 @@ class ArtifactStore:
             manifest = json.loads(row["manifest_json"])
         except (TypeError, json.JSONDecodeError) as exc:
             raise ArtifactStoreError("stored artifact manifest is invalid") from exc
+        identities = (
+            ("task_id", _TASK_ID),
+            ("device_id", _DEVICE_ID),
+            ("artifact_id", _SHA256),
+            ("archive_sha256", _SHA256),
+            ("manifest_sha256", _SHA256),
+        )
+        if any(
+            not isinstance(row[key], str) or not pattern.fullmatch(row[key])
+            for key, pattern in identities
+        ):
+            raise ArtifactIntegrityError("stored artifact identity is invalid")
+        if (
+            not isinstance(manifest, list)
+            or row["file_name"] != f"jarvis-project-{row['artifact_id'][:16]}.zip"
+            or not isinstance(row["size_bytes"], int)
+            or not 0 <= row["size_bytes"] <= MAX_BUNDLE_BYTES
+        ):
+            raise ArtifactIntegrityError("stored artifact metadata is invalid")
+        expected_id = hashlib.sha256(
+            f"{row['task_id']}:{row['device_id']}:{row['manifest_sha256']}".encode()
+        ).hexdigest()
+        if row["artifact_id"] != expected_id:
+            raise ArtifactIntegrityError("stored artifact identity is invalid")
         return StoredArtifact(
-            artifact_id=row["artifact_id"], task_id=row["task_id"], device_id=row["device_id"],
-            file_name=row["file_name"], size_bytes=row["size_bytes"], archive_sha256=row["archive_sha256"],
-            manifest_sha256=row["manifest_sha256"], manifest=tuple(manifest),
-            created_at=row["created_at"], expires_at=row["expires_at"],
+            artifact_id=row["artifact_id"],
+            task_id=row["task_id"],
+            device_id=row["device_id"],
+            file_name=row["file_name"],
+            size_bytes=row["size_bytes"],
+            archive_sha256=row["archive_sha256"],
+            manifest_sha256=row["manifest_sha256"],
+            manifest=tuple(manifest),
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
         )
 
     def list_for_task(self, task_id: str, device_id: str) -> list[StoredArtifact]:
@@ -335,83 +397,175 @@ class ArtifactStore:
         with self._lock:
             self._expire_task(task_id)
             rows = self._db.execute(
-            "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? ORDER BY created_at",
-            (task_id, device_id),
+                "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? "
+                "AND expires_at>? ORDER BY created_at",
+                (task_id, device_id, self._now()),
             ).fetchall()
             return [self._row_to_artifact(row) for row in rows]
 
-    def download(self, task_id: str, device_id: str, artifact_id: str) -> tuple[StoredArtifact, bytes]:
+    def download(
+        self, task_id: str, device_id: str, artifact_id: str
+    ) -> tuple[StoredArtifact, bytes]:
         self._validate_identity(task_id, device_id)
         with self._lock:
             self._expire_task(task_id)
             row = self._db.execute(
-            "SELECT * FROM task_artifacts WHERE artifact_id=? AND task_id=? AND device_id=?",
-            (artifact_id, task_id, device_id),
+                "SELECT * FROM task_artifacts WHERE artifact_id=? AND task_id=? "
+                "AND device_id=? AND expires_at>?",
+                (artifact_id, task_id, device_id, self._now()),
             ).fetchone()
             if row is None:
-                raise ArtifactNotFoundError("artifact was not found for this task and device")
+                raise ArtifactNotFoundError(
+                    "artifact was not found for this task and device"
+                )
             artifact = self._row_to_artifact(row)
             task_dir = self.root / task_id
             file_path = task_dir / artifact.file_name
-            if not _no_symlink_components(file_path):
-                raise ArtifactStoreError("artifact path contains a symlink")
             try:
-                fd = os.open(file_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                check_private_directory(task_dir)
+                data = read_private_bytes(file_path, max_bytes=MAX_BUNDLE_BYTES)
             except FileNotFoundError as exc:
                 raise ArtifactNotFoundError("stored artifact file is missing") from exc
             except OSError as exc:
-                raise ArtifactIntegrityError("stored artifact file could not be opened safely") from exc
-            try:
-                metadata = os.fstat(fd)
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != artifact.size_bytes or metadata.st_size > MAX_BUNDLE_BYTES:
-                    raise ArtifactIntegrityError("stored artifact size is invalid")
-                chunks = []
-                remaining = MAX_BUNDLE_BYTES + 1
-                while remaining:
-                    chunk = os.read(fd, min(65536, remaining))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    remaining -= len(chunk)
-                data = b"".join(chunks)
-            finally:
-                os.close(fd)
+                raise ArtifactIntegrityError(
+                    "stored artifact file could not be opened safely"
+                ) from exc
+            if len(data) != artifact.size_bytes:
+                raise ArtifactIntegrityError("stored artifact size is invalid")
             if hashlib.sha256(data).hexdigest() != artifact.archive_sha256:
                 raise ArtifactIntegrityError("stored artifact checksum does not match")
             return artifact, data
 
-    def _expire_task(self, task_id: str) -> None:
-        now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
-        rows = self._db.execute(
-            "SELECT file_name FROM task_artifacts WHERE task_id=? AND expires_at<=?",
-            (task_id, now),
-        ).fetchall()
-        for row in rows:
-            path = self.root / task_id / row["file_name"]
+    def _now(self) -> str:
+        return datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+
+    def _expire_task(self, task_id: str) -> int:
+        removed = 0
+        with self._lock:
+            # Serialize cleanup with publication across processes as well as
+            # threads. A failed deletion keeps its row for a later retry.
+            self._db.execute("BEGIN IMMEDIATE")
             try:
-                if _no_symlink_components(path):
-                    path.unlink(missing_ok=True)
-            except OSError:
-                continue
-        self._db.execute("DELETE FROM task_artifacts WHERE task_id=? AND expires_at<=?", (task_id, now))
-        self._db.commit()
+                rows = self._db.execute(
+                    "SELECT * FROM task_artifacts WHERE task_id=? AND expires_at<=?",
+                    (task_id, self._now()),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        artifact = self._row_to_artifact(row)
+                        delete_private_file(
+                            self.root / task_id / artifact.file_name,
+                            expected_sha256=artifact.archive_sha256,
+                            max_bytes=MAX_BUNDLE_BYTES,
+                        )
+                    except (OSError, ArtifactStoreError):
+                        continue
+                    self._db.execute(
+                        "DELETE FROM task_artifacts WHERE artifact_id=?",
+                        (artifact.artifact_id,),
+                    )
+                    removed += 1
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return removed
 
     def cleanup_expired(self) -> int:
         """Remove expired indexed archives across tasks without walking user files."""
-        now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        now = self._now()
         with self._lock:
             task_rows = self._db.execute(
                 "SELECT DISTINCT task_id FROM task_artifacts WHERE expires_at<=?",
                 (now,),
             ).fetchall()
-            expired_count = self._db.execute(
-                "SELECT COUNT(*) FROM task_artifacts WHERE expires_at<=?", (now,)
-            ).fetchone()[0]
+            removed = 0
             for row in task_rows:
                 task_id = row["task_id"]
-                if _TASK_ID.fullmatch(task_id):
-                    self._expire_task(task_id)
-            return int(expired_count)
+                if isinstance(task_id, str) and _TASK_ID.fullmatch(task_id):
+                    removed += self._expire_task(task_id)
+            return removed
+
+    def retention_inventory(self, task_id: str, device_id: str) -> list[StoredArtifact]:
+        """Return exact indexed receipts, including expired ones, without deleting.
+
+        A Revenue retention journal records these hashes before requesting
+        removal. This never walks the artifact directory or returns archive data.
+        """
+        self._validate_identity(task_id, device_id)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? "
+                "ORDER BY artifact_id LIMIT ?",
+                (task_id, device_id, MAX_ARTIFACTS_PER_TASK + 1),
+            ).fetchall()
+            if len(rows) > MAX_ARTIFACTS_PER_TASK:
+                raise ArtifactIntegrityError(
+                    "artifact retention inventory exceeds its bound"
+                )
+            return [self._row_to_artifact(row) for row in rows]
+
+    def delete_for_task(
+        self, task_id: str, device_id: str, *, expected_artifacts: dict[str, str]
+    ) -> dict[str, list[str]]:
+        """Delete only exact task/device archives already recorded by the caller.
+
+        The caller must first fence the task and durably retain these audit
+        hashes. Changed, unsafe or newly published archives remain pending. A
+        retry after deletion is safe; this is logical deletion, not disk erasure.
+        """
+        self._validate_identity(task_id, device_id)
+        if (
+            not isinstance(expected_artifacts, dict)
+            or len(expected_artifacts) > MAX_ARTIFACTS_PER_TASK
+            or any(
+                not isinstance(key, str)
+                or not _SHA256.fullmatch(key)
+                or not isinstance(value, str)
+                or not _SHA256.fullmatch(value)
+                for key, value in expected_artifacts.items()
+            )
+        ):
+            raise ArtifactStoreError("artifact retention receipt is invalid")
+        result: dict[str, list[str]] = {"removed": [], "pending": []}
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute(
+                    "SELECT * FROM task_artifacts WHERE task_id=? AND device_id=? "
+                    "ORDER BY artifact_id LIMIT ?",
+                    (task_id, device_id, MAX_ARTIFACTS_PER_TASK + 1),
+                ).fetchall()
+                if len(rows) > MAX_ARTIFACTS_PER_TASK:
+                    raise ArtifactIntegrityError(
+                        "artifact retention inventory exceeds its bound"
+                    )
+                artifacts = [self._row_to_artifact(row) for row in rows]
+                if any(
+                    expected_artifacts.get(item.artifact_id) != item.archive_sha256
+                    for item in artifacts
+                ):
+                    raise ArtifactIntegrityError("artifact retention inventory changed")
+                for artifact in artifacts:
+                    try:
+                        delete_private_file(
+                            self.root / task_id / artifact.file_name,
+                            expected_sha256=artifact.archive_sha256,
+                            max_bytes=MAX_BUNDLE_BYTES,
+                        )
+                    except OSError:
+                        result["pending"].append(artifact.artifact_id)
+                        continue
+                    self._db.execute(
+                        "DELETE FROM task_artifacts WHERE artifact_id=? AND task_id=? AND device_id=?",
+                        (artifact.artifact_id, task_id, device_id),
+                    )
+                    result["removed"].append(artifact.artifact_id)
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return result
 
     @staticmethod
     def _validate_identity(task_id: str, device_id: str) -> None:

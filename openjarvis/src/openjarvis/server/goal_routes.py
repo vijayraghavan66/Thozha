@@ -59,6 +59,9 @@ async def shutdown_goal_runtime(app: Any) -> None:
         except asyncio.TimeoutError:
             scheduler.cancel()
             await asyncio.gather(scheduler, return_exceptions=True)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling() or not scheduler.cancelled():
+                raise
         except Exception:
             logger.exception("Durable goal scheduler shutdown failed")
     if approval_reaper is not None:
@@ -67,6 +70,9 @@ async def shutdown_goal_runtime(app: Any) -> None:
         except asyncio.TimeoutError:
             approval_reaper.cancel()
             await asyncio.gather(approval_reaper, return_exceptions=True)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling() or not approval_reaper.cancelled():
+                raise
         except Exception:
             logger.exception("Goal approval recovery shutdown failed")
     if store is not None:
@@ -640,14 +646,50 @@ def _device_owner(request: Request) -> str:
     return actor
 
 
+def goal_runtime_health(app: Any) -> dict[str, Any]:
+    """Inspect actual scheduler/reaper tasks without executing work or a model."""
+    state = app.state
+    engine = getattr(state, "goal_engine", None)
+    scheduler = getattr(state, "goal_scheduler_task", None)
+    reaper = getattr(state, "goal_approval_reaper_task", None)
+    stop = getattr(state, "goal_stop_event", None)
+    loop = engine.scheduler_health() if isinstance(engine, GoalEngine) else {}
+    scheduler_alive = isinstance(scheduler, asyncio.Task) and not scheduler.done()
+    reaper_alive = isinstance(reaper, asyncio.Task) and not reaper.done()
+    reason = None
+    if getattr(state, "goal_store", None) is None:
+        reason = "goal_storage_unavailable"
+    elif engine is None:
+        reason = "goal_executor_unavailable"
+    elif stop is not None and stop.is_set():
+        reason = "goal_scheduler_stopping"
+    elif not scheduler_alive:
+        reason = "goal_scheduler_stopped"
+    elif loop.get("state") not in {"running", "recovering"}:
+        reason = "goal_scheduler_starting"
+    elif not reaper_alive:
+        reason = "goal_approval_reaper_stopped"
+    elif loop.get("state") == "recovering":
+        reason = "goal_scheduler_recovering"
+    elif loop.get("last_success_at") is None:
+        reason = "goal_scheduler_starting"
+    return {
+        "state": "ready" if reason is None else "degraded" if scheduler_alive else "unavailable",
+        "reason": reason,
+        "scheduler_alive": scheduler_alive,
+        "approval_reaper_alive": reaper_alive,
+        **{key: value for key, value in loop.items() if key != "state"},
+    }
+
+
 def _store(request: Request, *, require_executor: bool = False) -> GoalStore:
     store = getattr(request.app.state, "goal_store", None)
     if store is None:
         raise HTTPException(status_code=503, detail="Durable goal storage is unavailable")
-    if require_executor and getattr(request.app.state, "goal_engine", None) is None:
-        reason = str(getattr(request.app.state, "goal_runtime_unavailable_reason", "not_configured"))
-        reason = re.sub(r"[^A-Za-z0-9_.-]", "_", reason)[:80]
-        raise HTTPException(status_code=503, detail=f"Goal execution is unavailable: {reason}")
+    if require_executor:
+        health = goal_runtime_health(request.app)
+        if health["state"] != "ready":
+            raise HTTPException(status_code=503, detail=f"Goal execution is unavailable: {health['reason']}")
     return store
 
 
@@ -1113,4 +1155,4 @@ async def resolve_goal_approval(goal_id: str, approval_id: str, request: Request
         raise _map_goal_error(exc) from exc
 
 
-__all__ = ["configure_goal_runtime", "router"]
+__all__ = ["configure_goal_runtime", "goal_runtime_health", "router"]

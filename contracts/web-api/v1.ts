@@ -54,7 +54,7 @@ export interface WebMessage {
 
 export interface WebMessageCreate {
   content: string;
-  /** Uploaded, owner-scoped OCR/PDF text is included in context; max 5 IDs. */
+  /** Owner-bound OCR/PDF text and, on capable engines, normalized image pixels; max 5 IDs. */
   attachment_ids?: string[];
 }
 

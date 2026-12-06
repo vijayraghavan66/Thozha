@@ -554,9 +554,25 @@ def _run_supervised_agent(
                     missing_evidence = _missing_supervisor_tool_evidence(
                         store, task_id, task
                     )
+                    if scope_name in {"coding_child", "code_verification_child"}:
+                        from openjarvis.tasks.dev_capability import CapabilityStore, capability_db_path
+                        from openjarvis.tasks.development_children import DevelopmentChildren
+                        capabilities = CapabilityStore(capability_db_path())
+                        try:
+                            missing_evidence.extend(DevelopmentChildren(store, capabilities).completion_missing(task_id))
+                        finally:
+                            capabilities.close()
+                    if scope_name == "computer_child":
+                        from openjarvis.tasks.computer_children import computer_evidence, validate_computer_child
+                        try:
+                            validate_computer_child(store, task_id)
+                            if not computer_evidence(store, task_id)["evidence_complete"]:
+                                missing_evidence.append("native_observation_and_verified_postconditions")
+                        except (PermissionError, ValueError):
+                            missing_evidence.append("active_owner_scoped_computer_parent")
                 owner_actor = str(metadata.get("owner_actor") or "")
                 has_children = bool(
-                    scope_name in {"read_only", "read_only_research"}
+                    scope_name in {"read_only", "read_only_research", "development", "assistant"}
                     and owner_actor
                     and store.child_link_tasks(task_id, owner_actor=owner_actor)
                 )

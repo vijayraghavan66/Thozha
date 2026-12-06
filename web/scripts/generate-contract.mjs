@@ -1,15 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import openapiTS, { astToString } from 'openapi-typescript';
 import { parse } from 'yaml';
 
-const revision = '0f0541d903d1aaa5144dda79881d853aa1ff8443';
 const path = 'openapi/thozha-v1.yaml';
-const sourceRevision = process.argv[3] || (process.argv[2] ? 'supplied OpenAPI file' : revision);
+const sourceRevision =
+  process.argv[3] || (process.argv[2] ? 'supplied OpenAPI file' : 'working tree');
 const document = parse(
-  process.argv[2]
-    ? readFileSync(process.argv[2], 'utf8')
-    : execFileSync('git', ['show', `${revision}:${path}`], { encoding: 'utf8' })
+  readFileSync(process.argv[2] || new URL('../../openapi/thozha-v1.yaml', import.meta.url), 'utf8')
 );
 const paths = Object.fromEntries(
   Object.entries(document.paths).filter(([key]) => key.startsWith('/v1/web/'))

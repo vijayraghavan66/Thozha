@@ -1,0 +1,227 @@
+{
+  "verification_date": "2026-12-05",
+  "status": "native_build_and_staged_validation_passed",
+  "artifact": "android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so",
+  "artifact_manifest": "android-companion/app/src/main/jniLibs/arm64-v8a/libtdjni.so.build.json",
+  "schema": 1,
+  "sources": {
+    "tdlib": {
+      "commit": "03220f6b3043c6fd7785fbf0901d63f19ad19974",
+      "url": "https://codeload.github.com/tdlib/td/tar.gz/03220f6b3043c6fd7785fbf0901d63f19ad19974",
+      "sha256": "006ab80d7111a676928378d709c8e67f17b41729b28d5a7c10d13441c6703bc2"
+    },
+    "openssl": {
+      "commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "version": "3.5.10",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+    }
+  },
+  "target": {
+    "abi": "arm64-v8a",
+    "api": 26,
+    "stl": "c++_static",
+    "interface": "Java",
+    "ndk": "23.2.8568313",
+    "cmake": "3.22.1",
+    "openssl_api": 21,
+    "openssl_shared": false
+  },
+  "bindings": {
+    "Client.java": "ea37f5c3f2cb894ad14381a22e1c6ca22affbaa25346669ff117e0b489e6eabe",
+    "TdApi.java": "b0992f9a0cd83ae6895314024b637963c0f455c1f98db867772b08573f0e5708"
+  },
+  "openssl_signature_primary": "B146647E45A7B33947AB226B2A2C87D161692D40",
+  "native_build_completed": true,
+  "device_tested": false,
+  "recipe_sha256": "f49bedc277dee0f842eb5b66a47fb31bcfd9ea5eb68fddf8f5e9f16c6bb2d786",
+  "build_origin": {
+    "driver": "reviewed_cloud_orchestration",
+    "driver_file": "/tmp/thozha-build-tdlib-openssl3.py",
+    "driver_sha256": "d7fc7af6f3388255a7ab43489374253d3c01bf2f1ee91f6e398dfa63484df1c1",
+    "command_log": "/tmp/thozha-tdlib-openssl3-build.log",
+    "repository_recipe_fresh_build_executed": false,
+    "repository_recipe_verification_functions_executed": true,
+    "command_equivalence": "Independent read-only review confirmed matching pinned source/tool/Configure/make/CMake/upstream arguments after path normalization.",
+    "differences": [
+      "Official source download, SHA-256 and GPG verification ran before the task-local helper.",
+      "Task-local paths and a separately provisioned gperf/PHP prefix were used; actual host compiler was /usr/bin/g++.",
+      "The helper records Java equality; strict repository verify_bindings and exported-JNI inspection ran separately before staging.",
+      "The repository wrapper adds fresh staging, bounded downloads, an overall deadline, publication and cache validation; its fresh build path has not run."
+    ]
+  },
+  "binary": {
+    "sha256": "f34988fbc0bde9c962ad968de4575f1b024058b56fa5937a664ef812f401ba9b",
+    "bytes": 20519392,
+    "machine": "AArch64",
+    "exported_entry": "JNI_OnLoad",
+    "registered_methods": [
+      "createNativeClient",
+      "nativeClientSend",
+      "nativeClientReceive",
+      "nativeClientExecute",
+      "nativeClientSetLogMessageHandler"
+    ]
+  },
+  "jobs": 2,
+  "elapsed_seconds": 768.91,
+  "official_release_checksum_matched": true,
+  "official_release_signature_verified": true,
+  "elf_load_alignments": [
+    "0x4000",
+    "0x4000",
+    "0x4000"
+  ],
+  "elf_needed_shared_libraries": [
+    "liblog.so",
+    "libdl.so",
+    "libz.so",
+    "libm.so",
+    "libc.so"
+  ],
+  "openssl_static_inputs": {
+    "libcrypto.a": {
+      "sha256": "4086c9d7201cbc3558098549c22f6f5144242afa8a2c7304d235ef59a2f97a6b",
+      "bytes": 13781524
+    },
+    "libssl.a": {
+      "sha256": "e3721285c87fb74b20b64e6724267a9cdc61250b41bed0ef7673432630abb1f6",
+      "bytes": 2480502
+    }
+  },
+  "cloud_host": {
+    "platform": "Linux x86_64 / Debian 13",
+    "jdk": "Adoptium 17.0.21.1+2",
+    "gperf": "3.2.1-1",
+    "php_cli": "8.4.27-1~deb13u1"
+  },
+  "sdk_provisioning": {
+    "command_line_tools": "19.0 / 13114758",
+    "archive_sha256": "7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee",
+    "official_repository_sha1": "5fdcc763663eefb86a5b8879697aa6088b041e70",
+    "packages": [
+      "ndk;23.2.8568313",
+      "cmake;3.22.1",
+      "build-tools;34.0.0",
+      "platforms;android-34",
+      "platforms;android-37.0",
+      "build-tools;37.0.0"
+    ]
+  },
+  "recipe_policy_tests": {
+    "passed": 9,
+    "failures": 0,
+    "errors": 0,
+    "path": "scripts/cloud/tests/test_build_android_tdlib.py",
+    "log": "/tmp/thozha-tdlib-recipe-policy.log"
+  },
+  "recipe_cli_verification_executed": true,
+  "hosted_ci_executed": false,
+  "android_device_acceptance_executed": false,
+  "superseded_diagnostic": "OpenSSL1.1.1 source build stopped before JNI completion; no EOL library staged",
+  "recipe_cli_verification_exit_code": 0,
+  "recipe_cli_verification_log": "/tmp/thozha-tdlib-recipe-verify.log",
+  "observed_build_commands": {
+    "argv_evidence": "Exact seven STEP argv arrays from the completed native build log; disposable path prefix normalized.",
+    "cwd_evidence": "Working directories are from the independently reviewed actual driver callsites; the STEP log does not print cwd.",
+    "normalization": {
+      "TOOLCHAIN_ROOT": "Disposable Linux SDK/source/build directory; no credential or proxy values included."
+    },
+    "commands": [
+      {
+        "argv": [
+          "perl",
+          "./Configure",
+          "android-arm64",
+          "no-shared",
+          "-U__ANDROID_API__",
+          "-D__ANDROID_API__=21"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/openssl-3.5.10"
+      },
+      {
+        "argv": [
+          "make",
+          "depend",
+          "-s"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/openssl-3.5.10"
+      },
+      {
+        "argv": [
+          "make",
+          "-j2",
+          "-s",
+          "build_libs"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/openssl-3.5.10"
+      },
+      {
+        "argv": [
+          "cmake",
+          "-S",
+          "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android",
+          "-B",
+          "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android/build-native-Java",
+          "-DTD_GENERATE_SOURCE_FILES=ON",
+          "-DTD_GIT_COMMIT_HASH=03220f6b3043c6fd7785fbf0901d63f19ad19974",
+          "-DCMAKE_CXX_COMPILER=/usr/bin/g++"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android"
+      },
+      {
+        "argv": [
+          "cmake",
+          "--build",
+          "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android/build-native-Java"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android"
+      },
+      {
+        "argv": [
+          "cmake",
+          "-S",
+          "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android",
+          "-B",
+          "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android/build-26-arm64-v8a-Java",
+          "-GNinja",
+          "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_ROOT}/sdk/ndk/23.2.8568313/build/cmake/android.toolchain.cmake",
+          "-DOPENSSL_ROOT_DIR=${TOOLCHAIN_ROOT}/openssl-3.5.10/arm64-v8a",
+          "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+          "-DANDROID_ABI=arm64-v8a",
+          "-DANDROID_STL=c++_static",
+          "-DANDROID_PLATFORM=android-26",
+          "-DTD_ENABLE_PCH:BOOL=ON",
+          "-DTD_GIT_COMMIT_HASH=03220f6b3043c6fd7785fbf0901d63f19ad19974"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android"
+      },
+      {
+        "argv": [
+          "bash",
+          "./build-tdlib.sh",
+          "${TOOLCHAIN_ROOT}/sdk",
+          "23.2.8568313",
+          "${TOOLCHAIN_ROOT}/openssl-3.5.10",
+          "c++_static",
+          "Java",
+          "26",
+          "arm64-v8a"
+        ],
+        "cwd": "${TOOLCHAIN_ROOT}/source/td-openssl3/td-03220f6b3043c6fd7785fbf0901d63f19ad19974/example/android"
+      }
+    ],
+    "fixed_environment_from_reviewed_driver": {
+      "ANDROID_NDK_HOME": "${TOOLCHAIN_ROOT}/sdk/ndk/23.2.8568313",
+      "ANDROID_NDK_ROOT": "${TOOLCHAIN_ROOT}/sdk/ndk/23.2.8568313",
+      "CMAKE_BUILD_PARALLEL_LEVEL": "2",
+      "JAVA_HOME": "${JDK17_ROOT}",
+      "OpenSSL_Configure_LDFLAGS": "-Wl,-z,max-page-size=16384"
+    },
+    "generated_makefile_change": "After OpenSSL Configure, replace -O3 with -O3 -ffunction-sections -fdata-sections, matching the pinned upstream Android settings.",
+    "observed_completion": "All seven top-level commands completed; upstream build-tdlib.sh printed Done; driver process exited 0.",
+    "equivalence_scope": "Configure, make, section flags, linker alignment, host generator, target CMake settings, and upstream seven-argument call match the repository recipe after path normalization.",
+    "fresh_repository_recipe_build_executed": false,
+    "repository_recipe_acceptance_executed": "Strict generated and tracked verify_bindings, genuine inspect_binary, staged verify_existing function, and --verify-existing CLI all passed separately."
+  }
+}

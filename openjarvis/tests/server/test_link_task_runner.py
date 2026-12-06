@@ -503,8 +503,9 @@ def test_research_parent_waits_for_child_evidence_before_finalizing(
     ("agent_type", "child_scope"),
     [("research", "research_child"), ("verification", "verification_child")],
 )
+@pytest.mark.parametrize("selected_file", [False, True])
 def test_public_source_child_results_are_claimed_and_forwarded_to_the_owner_parent(
-    link_client, monkeypatch, agent_type, child_scope
+    link_client, monkeypatch, agent_type, child_scope, selected_file
 ):
     client, store, _ = link_client
     from openjarvis.server import supervisor_routes
@@ -544,11 +545,17 @@ def test_public_source_child_results_are_claimed_and_forwarded_to_the_owner_pare
         objective_text_digest=child_run["objective_digest"],
         capability_scope=[child_scope], idempotency_key=child_run["idempotency_key"],
     )["status"] == "RUNNING"
+    source = {"url": source_url, "readme_sha256": "d" * 64}
+    if selected_file:
+        source = {
+            "url": source_url, "source_kind": "file", "source_path": "src/main.py",
+            "source_sha256": "e" * 64, "commit": "f" * 40,
+        }
     store.finish_link_task(child_id, result_text="README documents a local-first architecture.")
     store.record_event(
         child_id,
         "research.repository_read",
-        {"url": source_url, "readme_sha256": "d" * 64},
+        source,
     )
     store.transition(child_id, "VERIFYING")
     store.transition(child_id, "COMPLETED")
@@ -563,9 +570,7 @@ def test_public_source_child_results_are_claimed_and_forwarded_to_the_owner_pare
 
     assert synthesis and synthesis["children"][0]["task_id"] == child_id
     assert synthesis["children"][0]["result_text"] == "README documents a local-first architecture."
-    assert synthesis["children"][0]["sources_read"] == [
-        {"url": source_url, "readme_sha256": "d" * 64}
-    ]
+    assert synthesis["children"][0]["sources_read"] == [source]
     assert synthesis["research_evidence_complete"] is True
     assert any(
         event["event_type"] == "research.repository_read"
@@ -585,8 +590,7 @@ def test_public_source_child_results_are_claimed_and_forwarded_to_the_owner_pare
         and event["payload"].get("child_task_id") == child_id
     )
     assert source_event["payload"] == {
-        "url": source_url,
-        "readme_sha256": "d" * 64,
+        **source,
         "child_task_id": child_id,
     }
 
@@ -1238,7 +1242,7 @@ def test_link_event_feed_exposes_only_validated_research_child_source_evidence(
         f"/v1/jarvis/link/tasks/{run['idempotency_key']}/events?after_seq=0",
         headers={"Authorization": "Bearer link-test-admin-key"},
     )
-    assert cross_owner.status_code == 403
+    assert cross_owner.status_code == 404
 
 
 def test_development_result_summary_uses_supervisor_evidence_and_omits_host_paths():
@@ -1505,8 +1509,9 @@ def test_android_cancel_stops_snapshotted_workspace_even_before_stage_marker(
     link_client, tmp_path, monkeypatch
 ):
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig
+    from openjarvis.tasks.remote_dev_worker import worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _agent = link_client
     owner_actor = "device:" + "7" * 32
@@ -1517,23 +1522,25 @@ def test_android_cancel_stops_snapshotted_workspace_even_before_stage_marker(
     (project / "README.md").write_text("safe project input\n")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
     assert registry.has_task_workspace(run["task_id"], owner_actor)
     assert not registry.is_staged(run["task_id"], owner_actor)
 
     calls = []
 
-    class FakeConfig:
-        pass
-
     class FakeWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
+            self.guard = profile_guard
             calls.append(("constructed", task_id))
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             calls.append(("cancelled", run["task_id"]))
 
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", "/private/test-worker.json")
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FakeWorker)
 
     response = client.post(
@@ -1558,8 +1565,9 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
 ):
     from types import SimpleNamespace
     import openjarvis.tasks.remote_dev_worker as remote_worker
-    from openjarvis.tasks.remote_dev_worker import RemoteWorkerConfig, RemoteWorkerError
+    from openjarvis.tasks.remote_dev_worker import RemoteWorkerError, worker_profile_fingerprint
     from openjarvis.tasks.workspace_bridge import WorkspaceRegistry
+    from tests.worker_profile_fixture import make_worker_profile
 
     client, store, _agent = link_client
     owner_actor = "device:" + "6" * 32
@@ -1570,19 +1578,21 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
     (project / "README.md").write_text("safe project input\n")
     registry = WorkspaceRegistry(store)
     registry.register_for_task(run["task_id"], owner_actor, str(project), ["README.md"])
-
-    class FakeConfig:
-        pass
+    profile_path, config = make_worker_profile(tmp_path / "worker-fixture")
+    registry.bind_worker_profile(
+        run["task_id"], owner_actor, worker_profile_fingerprint(config)
+    )
 
     class FailingWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             raise RemoteWorkerError("test transport unavailable")
 
-    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", "/private/test-worker.json")
-    monkeypatch.setattr(RemoteWorkerConfig, "load", lambda _path: FakeConfig())
+    monkeypatch.setenv("JARVIS_DEV_WORKER_CONFIG", str(profile_path))
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", FailingWorker)
     response = client.post(
         f"/v1/jarvis/link/tasks/{idempotency_key}/cancel",
@@ -1597,10 +1607,12 @@ def test_failed_guest_cleanup_is_reported_and_retried_after_runner_start(
     recovered = []
 
     class RecoveringWorker:
-        def __init__(self, _config, *, task_id):
+        def __init__(self, _config, *, task_id, profile_guard):
             self.task_id = task_id
+            self.guard = profile_guard
 
         def cancel_task(self):
+            self.guard(worker_profile_fingerprint(config), True)
             recovered.append(self.task_id)
 
     monkeypatch.setattr(remote_worker, "RemoteMcpWorkerClient", RecoveringWorker)
@@ -1805,6 +1817,8 @@ def test_plan_decision_closes_runner_wait_race_before_consuming_approval(
     idempotency_key = "approve-plan-runner-race-0001"
     run = _make_running_development_task(store, owner_actor, idempotency_key, objective)
     task_id = run["task_id"]
+    (tmp_path / "owner-workspace").mkdir()
+    monkeypatch.setenv("JARVIS_DEV_WORKSPACE", str(tmp_path / "unrelated-workspace"))
 
     # create_approval moves the task row to WAITING_APPROVAL, but the model
     # call is still running and LinkTaskExecutionRunner has not yet reconciled
@@ -1839,10 +1853,11 @@ def test_plan_decision_closes_runner_wait_race_before_consuming_approval(
         "capability_db_path",
         lambda: str(tmp_path / "capabilities.sqlite3"),
     )
+    prepared_roots = []
     monkeypatch.setattr(
         DevelopmentCapabilityMCPAdapter,
         "prepare_approved_plan_issuance",
-        lambda self, _approval_id: None,
+        lambda self, _approval_id: prepared_roots.append(self.workspace_root),
     )
     scheduled = threading.Event()
     capability_ids = []
@@ -1881,6 +1896,7 @@ def test_plan_decision_closes_runner_wait_race_before_consuming_approval(
 
     assert response.status_code == 200, response.json()
     assert response.json()["status"] == "CONSUMED"
+    assert prepared_roots == [str(tmp_path / "owner-workspace")]
     assert response.json()["execution_state"] == "RUNNING"
     assert "fixed test suite is running" in response.json()["result_summary"]
     assert scheduled.wait(2)
@@ -2361,6 +2377,7 @@ def test_development_codex_cwd_and_registered_mcp_are_workspace_scoped(tmp_path,
     from pathlib import Path
     from openjarvis.engine import codex_sdk
     from openjarvis.engine.codex_sdk import _config_overrides, _working_directory_for_current_task
+    from openjarvis.tasks.task_workspace import TaskWorkspace
 
     workspace = tmp_path / "taskflow"
     workspace.mkdir()
@@ -2379,7 +2396,10 @@ def test_development_codex_cwd_and_registered_mcp_are_workspace_scoped(tmp_path,
         scope="development",
         allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["development"],
     ):
-        assert Path(_working_directory_for_current_task()) == workspace.resolve()
+        analysis = Path(_working_directory_for_current_task())
+        assert analysis == TaskWorkspace("a" * 32).ensure_agent_analysis_dir()
+        assert analysis != workspace.resolve()
+        assert list(analysis.iterdir()) == []
         overrides = _config_overrides("control")
         assert any("mcp_servers.jarvis_dev.command" in entry for entry in overrides)
         assert "mcp_servers.jarvis_dev.enabled=true" in overrides
@@ -2396,7 +2416,8 @@ def test_development_codex_cwd_and_registered_mcp_are_workspace_scoped(tmp_path,
         monkeypatch.setenv("JARVIS_SUPERVISOR_DB", "/tmp/jarvis-supervisor.db")
         overrides = _config_overrides("control")
         assert 'mcp_servers.jarvis_dev.env.JARVIS_DEV_WORKER_CONFIG="/tmp/jarvis-worker.json"' in overrides
-        assert 'mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB="/tmp/jarvis-supervisor.db"' in overrides
+        bound_database = str(supervisor.get_supervisor_store().db_path)
+        assert f'mcp_servers.jarvis_dev.env.JARVIS_SUPERVISOR_DB={json.dumps(bound_database)}' in overrides
 
     with bind_task(
         "b" * 32,
@@ -2406,7 +2427,9 @@ def test_development_codex_cwd_and_registered_mcp_are_workspace_scoped(tmp_path,
     ):
         assert Path(_working_directory_for_current_task()) == get_config_dir()
         assistant_overrides = _config_overrides("control")
-        assert "features.shell_tool=false" not in assistant_overrides
+        assert "features.shell_tool=false" in assistant_overrides
+        assert "mcp_servers.jarvis_supervisor.enabled=true" in assistant_overrides
+        assert "mcp_servers.untrusted.enabled=false" in assistant_overrides
 
 
 def test_codex_mcp_callback_routes_only_bound_development_tools(link_client, monkeypatch):
@@ -2526,6 +2549,73 @@ def _install_control_agent(client, monkeypatch):
     agent = FakeMacControlAgent()
     client.app.state.agent = agent
     return agent
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_computer_child_approval_resume_requires_recorded_native_postcondition(
+    link_client, monkeypatch, verified
+):
+    from openjarvis.security import authorization_policy as policy
+    from openjarvis.security.mcp_supervisor_bridge import create_mcp_approval
+    from openjarvis.tasks.computer_children import delegate_computer_work
+
+    client, store, _ = link_client
+    app = "org.thozha.editor"
+    parent = store.create_link_task(
+        f"Use computer-use in {app} to click the selected safe button",
+        capability_scope=["assistant"], idempotency_key="native-child-resume-0001",
+        owner_actor="device:" + "a" * 32,
+    )
+    store.start_link_task(
+        parent["task_id"], objective_digest=parent["objective_digest"],
+        objective_text_digest=parent["objective_digest"], capability_scope=["assistant"],
+        idempotency_key=parent["idempotency_key"],
+    )
+    with bind_task(
+        parent["task_id"], source="jarvis_link", scope="assistant",
+        allowed_capabilities=supervisor.LINK_SCOPE_CAPABILITIES["assistant"],
+    ):
+        child = delegate_computer_work(
+            store, current_task_context(), app=app, query="Click the selected button"
+        )["task_id"]
+    run = store.link_task_run(child)
+    store.start_link_task(
+        child, objective_digest=run["objective_digest"],
+        objective_text_digest=run["objective_digest"], capability_scope=["computer_child"],
+        idempotency_key=run["idempotency_key"],
+    )
+    store.record_event(child, "mac.desktop.visual_observed", {"app": app, "success": True})
+    monkeypatch.setattr(policy, "classify_mac_operation", lambda *args, **kwargs: policy.PolicyDecision("APPROVAL_REQUIRED", "fixture exact action"))
+    approval_id, _, _, digest = create_mcp_approval(
+        store, task_id=child, source="jarvis_link", scope="computer_child",
+        tool="desktop_action", arguments={"app": app, "action": "click", "label": "Confirm"},
+    )
+    store.mark_link_task_waiting_approval(child, approval_id)
+
+    def native_result(tool, arguments, mode, **authorization):
+        assert mode == "computer_child"
+        assert authorization["supervisor_task_id"] == child
+        if verified:
+            store.record_event(child, "mac.desktop.dispatch_completed", {
+                "app": app, "success": True, "verified": True,
+            })
+        return {"content": [{"type": "text", "text": "Native operation returned."}]}
+
+    monkeypatch.setattr("openjarvis.engine.codex_sdk._call_local_mcp", native_result)
+    response = client.post(
+        f"/v1/jarvis/approvals/{approval_id}/decision",
+        headers={"Authorization": "Bearer link-test-admin-key"},
+        json={
+            "decision": "approve", "task_id": child,
+            "expected_operation_digest": digest, "requester_device_id": "a" * 32,
+            "idempotency_key": "native-child-decision-0001",
+        },
+    )
+    assert response.status_code == 200, response.json()
+    assert response.json()["executed"] is True
+    assert response.json()["success"] is verified
+    assert store.get_task(child)["state"] == ("COMPLETED" if verified else "FAILED")
+    assert store.link_task_run(child)["status"] == ("COMPLETED" if verified else "NEEDS_REVIEW")
 
 
 def test_phone_assistant_scope_waits_for_exact_approval_then_continues(link_client, monkeypatch):
@@ -3149,11 +3239,11 @@ def test_link_task_owner_is_bound_to_paired_device(link_client):
     assert client.get(
         f"/v1/jarvis/link/tasks/{body['idempotency_key']}",
         headers={"Authorization": f"Bearer {token_b}"},
-    ).status_code == 403
+    ).status_code == 404
     assert client.post(
         f"/v1/jarvis/link/tasks/{body['idempotency_key']}/cancel",
         headers={"Authorization": f"Bearer {token_b}"},
-    ).status_code == 403
+    ).status_code == 404
     assert store.get_task(task_id)["state"] == "COMPLETED"
 
 

@@ -1756,6 +1756,45 @@ test('removes a staged attachment before upload, then persists a server-backed f
   });
 });
 
+test('accepts a photo without text and preserves an accessible unsupported-model error', async ({
+  page,
+}) => {
+  await signIn(page, '/#/ai-workspace?new=1');
+  const encoded = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 48;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas rendering is unavailable.');
+    context.fillStyle = '#27764d';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1]!;
+  });
+  await page.getByLabel('Choose PNG, JPEG, or PDF attachments').setInputFiles({
+    name: 'photo-without-text.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(encoded, 'base64'),
+  });
+  const uploaded = page.waitForResponse(
+    response => response.request().method() === 'POST' && response.url().endsWith('/attachments')
+  );
+  await page.getByRole('textbox', { name: 'Message Jarvis' }).fill('Describe this image.');
+  await page.getByRole('button', { name: 'Send ↑' }).click();
+  expect((await uploaded).status()).toBe(201);
+  // The isolated fixture engine deliberately declares no image capability.
+  const explanation = page
+    .getByRole('alert')
+    .filter({ hasText: 'This model cannot receive image pixels' });
+  await expect(explanation).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Attached files' })).toContainText(
+    'photo-without-text.png'
+  );
+  await expect(page.getByRole('heading', { name: 'Fixture response' })).toHaveCount(0);
+  await page.reload();
+  await expect(explanation).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reuse prompt' })).toBeVisible();
+});
+
 test('rejects invalid and oversized attachments before upload and previews a staged PDF', async ({
   page,
 }) => {

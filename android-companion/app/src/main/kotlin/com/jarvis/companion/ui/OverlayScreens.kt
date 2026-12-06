@@ -235,6 +235,22 @@ fun SettingsScreen(
             }
 
             item { SectionLabel("Notifications") }
+            if (com.jarvis.companion.BuildConfig.FCM_CONFIGURED) item {
+                SurfaceCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            BasicText("Cloud approval alerts", style = JarvisType.Section.copy(color = JarvisColor.Text))
+                            BasicText(
+                                "Opt in to Firebase push for your paired server. Push carries only an approval ID or wake-up; details still require the paired connection. Paused in Local only AI mode. Telegram settings stay separate.",
+                                style = JarvisType.Caption.copy(color = JarvisColor.TextMuted),
+                            )
+                        }
+                        Toggle(on = store.pushNotificationsEnabled, label = "Cloud approval alerts") {
+                            store.updatePushNotificationsEnabled(!store.pushNotificationsEnabled)
+                        }
+                    }
+                }
+            }
             item {
                 SurfaceCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

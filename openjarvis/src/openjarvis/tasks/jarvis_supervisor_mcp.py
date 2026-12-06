@@ -1,4 +1,4 @@
-"""Small task-scoped MCP bridge for queuing read-only child Link tasks."""
+"""Task-scoped MCP bridge for research and one-app computer delegation."""
 from __future__ import annotations
 
 import json
@@ -19,6 +19,14 @@ PROTOCOL = "2025-03-26"
 _TASK_ID_OK = re.compile(r"^[0-9a-f]{32}$")
 _STORE: SupervisorStore | None = None
 TOOLS = [
+    {
+        "name": "delegate_computer_work",
+        "description": "Delegate one bounded native computer task for a single app already named by the owner. The child preserves exact approvals, input serialization and postconditions. Return a provisional draft so Supervisor can wait and synthesize actual evidence.",
+        "inputSchema": {"type": "object", "required": ["app", "query"],
+                        "properties": {"app": {"type": "string", "maxLength": 255},
+                                       "query": {"type": "string", "minLength": 1, "maxLength": 3000}},
+                        "additionalProperties": False},
+    },
     {
         "name": "agent_spawn",
         "description": (
@@ -61,9 +69,9 @@ def _task_context():
     if (
         not _TASK_ID_OK.fullmatch(task_id)
         or source != "jarvis_link"
-        or scope not in {"read_only", "read_only_research"}
+        or scope not in {"read_only", "read_only_research", "assistant"}
     ):
-        raise PermissionError("MCP task context is not an owner-bound read-only Link task")
+        raise PermissionError("MCP task context is not an owner-bound scoped Link task")
     store = _store()
     task = store.get_task(task_id)
     if task is None or task.get("state") not in {"PLANNING", "RUNNING", "VERIFYING"}:
@@ -77,6 +85,8 @@ def _task_context():
         or capabilities != LINK_SCOPE_CAPABILITIES[scope]
     ):
         raise PermissionError("MCP Supervisor scope does not match the persisted task")
+    from openjarvis.revenue.research import RevenueResearch
+    RevenueResearch(store).validate_task(task_id)
     return store, task_id, source, scope, capabilities
 
 
@@ -85,7 +95,7 @@ def _text(content: str, is_error: bool = False) -> dict[str, Any]:
 
 
 def call_tool(name: str, arguments: Any) -> dict[str, Any]:
-    if name not in {"agent_spawn", "agent_list"}:
+    if name not in {"agent_spawn", "agent_list", "delegate_computer_work"}:
         return _text("Unknown tool.", True)
     if name == "agent_list" and arguments not in ({}, None):
         return _text("Child status arguments are invalid.", True)
@@ -104,6 +114,12 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
         )
     try:
         store, task_id, source, scope, capabilities = _task_context()
+        allowed_tools = (
+            {"delegate_computer_work", "agent_list"}
+            if scope == "assistant" else {"agent_spawn", "agent_list"}
+        )
+        if name not in allowed_tools:
+            return _text("Delegation tool is outside this parent role.", True)
         with bind_task(
             task_id,
             source=source,
@@ -111,14 +127,25 @@ def call_tool(name: str, arguments: Any) -> dict[str, Any]:
             allowed_capabilities=capabilities,
         ):
             context = current_task_context()
+            if name == "delegate_computer_work":
+                if not isinstance(arguments, dict) or set(arguments) != {"app", "query"}:
+                    return _text("Computer delegation needs only app and query.", True)
+                from openjarvis.tasks.computer_children import delegate_computer_work
+                value = delegate_computer_work(store, context, **arguments)
+                return _text(json.dumps(value, ensure_ascii=False))
             if name == "agent_spawn":
+                from openjarvis.revenue.research import RevenueResearch
+                bound_query = RevenueResearch(store).child_query(task_id, arguments["agent_type"])
                 result = enqueue_supervisor_child(
                     store,
                     context,
                     agent_type=arguments["agent_type"],
-                    query=arguments["query"],
+                    query=bound_query if bound_query is not None else arguments["query"],
                 )
             else:
+                if scope == "assistant":
+                    metadata = json.loads(store.get_task(task_id)["recovery_json"])
+                    return _text(json.dumps(store.child_link_tasks(task_id, owner_actor=metadata["owner_actor"])))
                 result = list_supervisor_children(store, context)
         return _text(result.content, not result.success)
     except (PermissionError, ValueError, RuntimeError) as exc:
@@ -142,7 +169,9 @@ def handle(message: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+        _, _, _, scope, _ = _task_context()
+        names = {"delegate_computer_work", "agent_list"} if scope == "assistant" else {"agent_spawn", "agent_list"}
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": [tool for tool in TOOLS if tool["name"] in names]}}
     if method == "tools/call":
         params = message.get("params") or {}
         if not isinstance(params, dict):

@@ -38,6 +38,7 @@ object CompanionProtocolTest {
         staleTimestampRetryKeepsAuthenticatedEnvelopeQueued(hostCertificate, companion, companionEnc, companionCertificate, hostRoot, now)
         crashAfterRelayAcceptancePreservesExactEnvelope(hostCertificate, companion, companionEnc, companionCertificate, hostRoot, now)
         inboxPersistenceBeforeAck(host, hostCertificate, companion, companionEnc, companionCertificate, hostRoot, now)
+        notificationOriginsSurviveHistoryAndRefuseIdentityChanges(host, hostCertificate, companion, companionEnc, companionCertificate, hostRoot, now)
         approvalReviewIsDigestAndExpiryBound()
         approvalDecisionRequiresAuthoritativeCorrelatedResult()
         developmentPlanApprovalRequiresCompleteDigestBoundDetails()
@@ -66,6 +67,79 @@ object CompanionProtocolTest {
             val encoded = LinkJson.encode(linkedMapOf("text" to sample))
             val decoded = LinkJson.parseObject(encoded)["text"]
             check(decoded == sample) { "JSON changed assistant text or newline boundaries" }
+        }
+    }
+
+    private fun notificationOriginsSurviveHistoryAndRefuseIdentityChanges(
+        host: SigningIdentity, hostCert: DeviceCertificate, phone: SigningIdentity, phoneEnc: EncryptionIdentity,
+        phoneCert: DeviceCertificate, hostRoot: TrustedHostRoot, now: Long,
+    ) {
+        val directory = java.nio.file.Files.createTempDirectory("jarvis-notification-origins").toFile()
+        try {
+            val state = FileLinkStateStore(File(directory, "state.json"))
+            state.write(LinkJson.encode(mapOf(
+                "tenant_id" to "tenant_sim", "device_id" to phone.deviceId,
+                "host_root_device_id" to hostRoot.deviceId, "host_root_public_key" to hostRoot.signingPublicKeyBase64Url,
+                "companion_certificate" to LinkStateJson.certificateToMap(phoneCert),
+                "host_certificate" to LinkStateJson.certificateToMap(hostCert), "enrollment_pending" to false,
+                "notification_enrollment_id" to "fixture-enrollment-a",
+            )))
+            val keys = object : LinkKeyProvider { override fun identities() = phone to phoneEnc }
+            val runtime = LinkRuntime(keys, state, directory, now = { now })
+            val identity = runtime.notificationIdentity()!!
+            val requestId = "notification-task-00000001"
+            val taskId = "a".repeat(32)
+            val review = ApprovalReview("b".repeat(32), taskId, "open_app", "Fixture", "c".repeat(64), now + 60_000L, "Open fixture")
+            runtime.persistInboxEvent("approval-receipt-a", now + 60_000L, CompanionEvent.ApprovalPending(review), identity)
+            runtime.recordLocalTaskRequest(requestId, "Fixture task", transport = "link")
+            runtime.persistInboxEvent("task-receipt-a", now + 60_000L,
+                CompanionEvent.TaskUpdate(taskId, "COMPLETED", "Finished", inReplyTo = requestId), identity)
+            repeat(25) { index ->
+                runtime.persistInboxEvent("later-receipt-$index", now + 60_000L,
+                    CompanionEvent.TaskUpdate(index.toString(16).padStart(32, '0'), "COMPLETED", "Later task"), identity)
+            }
+            check(runtime.recentUpdates().none { it["task_id"] == taskId }) { "fixture must evict the target from recent updates" }
+            check(runtime.notificationTaskRecord(taskId, requestId)?.get("status") == "COMPLETED") {
+                "the original notified task must remain reviewable from its durable registry origin"
+            }
+            check(runtime.notificationApprovals()?.second?.single()?.approvalId == review.approvalId)
+
+            val otherRoot = LinkCrypto.newSigningIdentity()
+            val otherHost = LinkCrypto.newSigningIdentity()
+            val newState = LinkJson.parseObject(state.read()!!).toMutableMap()
+            newState["host_root_device_id"] = otherRoot.deviceId
+            newState["host_root_public_key"] = otherRoot.publicKeyBase64
+            newState["host_certificate"] = LinkStateJson.certificateToMap(certificate(otherRoot, otherHost, LinkCrypto.newEncryptionIdentity(otherHost), "host", now))
+            newState["companion_certificate"] = LinkStateJson.certificateToMap(certificate(otherRoot, phone, phoneEnc, "companion", now))
+            newState["notification_enrollment_id"] = "fixture-enrollment-b"
+            state.write(LinkJson.encode(newState))
+            check(runtime.notificationIdentity() != identity)
+            check(runtime.notificationApprovals()?.second?.isEmpty() == true) { "old approval was relabeled as the newly pinned host" }
+            check(runtime.notificationTaskRecord(taskId, requestId) == null) { "old task crossed the pinned identity boundary" }
+
+            // A receiver already authenticated under host A may finish after host B is selected.
+            val relay = MemoryRelay(phone)
+            val payload = LinkJson.encode(mapOf("task_id" to taskId, "state" to "RUNNING", "summary" to "late A event", "in_reply_to" to requestId))
+            val envelope = LinkCrypto.createEnvelope("tenant_sim", host, phoneCert, hostRoot, "task.result", payload, nowUnixMs = now, ttlMs = 30_000)
+            relay.incoming += InboxItem(envelope, hostCert)
+            val receiver = JarvisLinkCompanion("tenant_sim", phone, phoneEnc, phoneCert, hostRoot, hostCert, relay,
+                MemoryMessageOutbox(), MemoryMessageInbox(), now = { now }).also { it.setOnline(true) }
+            val before = state.read()
+            check(runCatching {
+                receiver.pollInbox { message, expiry, event -> runtime.persistInboxEvent(message, expiry, event, identity) }
+            }.exceptionOrNull() is SecurityException)
+            check(relay.acks.isEmpty()) { "a stale receiver must not ACK an event it could not persist under its original host" }
+            check(state.read() == before) { "stale receipt changed the new host state" }
+
+            val newIdentity = runtime.notificationIdentity()!!
+            val newReview = review.copy(approvalId = "d".repeat(32))
+            runtime.persistInboxEvent("approval-receipt-b", now + 60_000L, CompanionEvent.ApprovalPending(newReview), newIdentity)
+            check(runtime.notificationApprovals()?.second?.map { it.approvalId } == listOf(newReview.approvalId))
+            val saved = LinkJson.parseObject(state.read()!!)["approvals"] as List<*>
+            val old = saved.map { it as Map<*, *> }.single { it["approval_id"] == review.approvalId }
+            check(old["notification_link_identity"] == identity) { "saving another event re-tagged a retained approval" }
+        } finally {
+            directory.deleteRecursively()
         }
     }
 
@@ -838,6 +912,16 @@ object CompanionProtocolTest {
             }
             runtime.recordLocalTaskResult(terminalRequest, terminalTask, state, "$state status from Mac")
             check(runtime.conversation().last()["state"] == state) { "$state status was not retained in the conversation" }
+            check(runtime.taskRegistry().single { it["request_id"] == terminalRequest }["status"] == state) {
+                "$state was relabeled as execution failure in the durable registry"
+            }
+            check(runtime.taskEventHistory().last { it["task_id"] == terminalRequest }["status"] == state) {
+                "$state was relabeled as execution failure in notification history"
+            }
+            runtime.recordTaskLifecycle(terminalRequest, terminalTask, "RUNNING", "stale progress", eventId = "$terminalRequest:late")
+            check(runtime.taskRegistry().single { it["request_id"] == terminalRequest }["status"] == state) {
+                "stale progress reopened a $state task"
+            }
         }
         directory.deleteRecursively()
     }

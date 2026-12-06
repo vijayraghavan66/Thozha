@@ -5,6 +5,10 @@ plugins {
 }
 
 val hasFirebaseConfig = file("google-services.json").isFile
+// Source validation only: compile the optional adapter against the real SDK without inventing a
+// Firebase project. FCM_CONFIGURED and the service remain false when the real config is absent.
+val validateOptionalFcm = providers.gradleProperty("thozhaValidateFcmSources").orNull == "true"
+val compileFcmSources = hasFirebaseConfig || validateOptionalFcm
 if (hasFirebaseConfig) {
     pluginManager.apply("com.google.gms.google-services")
 }
@@ -18,6 +22,9 @@ val jarvisLabRoot = generateSequence(rootProject.projectDir) { it.parentFile }
 val jarvisLinkRoot = jarvisLabRoot.resolve("jarvis-link")
 val debugKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")
 val debugUnitTestKotlinClasses = layout.buildDirectory.dir("intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes")
+tasks.withType<Test>().configureEach {
+    systemProperty("thozha.revenue.fixture", jarvisLabRoot.resolve("docs/evidence/revenue-review-protocol.json").absolutePath)
+}
 
 // The official TDLib Java bindings load libtdjni at runtime. This local, ignored
 // ARM64 build input is not safe to omit: packaging a seemingly successful APK
@@ -72,9 +79,9 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    // Firebase is optional: its artifacts and FCM service are compiled only when google-services.json exists.
-    // Firebase artifacts are not in the offline Gradle cache, so they must not be required for other builds.
-    if (hasFirebaseConfig) {
+    // Firebase is optional. The explicit validation property also compiles its real SDK adapter,
+    // while runtime configuration and manifest activation still require a real google-services.json.
+    if (compileFcmSources) {
         implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
         implementation("com.google.firebase:firebase-messaging")
     }
@@ -145,7 +152,7 @@ tasks.register<JavaExec>("verifyMacVoiceRequestRouting") {
     mainClass.set("com.jarvis.companion.voice.MacVoiceRequestRoutingChecks")
 }
 
-if (!hasFirebaseConfig) {
+if (!compileFcmSources) {
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         exclude("**/notifications/**")
     }

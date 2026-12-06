@@ -1,4 +1,4 @@
-// Generated from openapi/thozha-v1.yaml at codex/ultimate-task-continuity.
+// Generated from openapi/thozha-v1.yaml at working tree.
 // Do not edit. Run npm run contract:generate.
 
 export interface paths {
@@ -119,7 +119,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Uploads a raw PNG, JPEG, or PDF body (8 MiB/file; ten files and 30 MiB per conversation; 100 MiB per owner). The file is stored in the owner-scoped conversation database. macOS Vision/PDFKit extracts text locally; only extracted, bounded text is added to model context when the message references the returned attachment ID. This is OCR/text extraction, not image-native visual reasoning. Attachment content is treated as untrusted data and is never used to enable tools. */
+        /** @description Uploads a raw PNG, JPEG, or PDF body (8 MiB/file; ten files and 30 MiB per conversation; 100 MiB per owner). The file is stored in the owner-scoped conversation database. Local Vision/PDFKit or portable Pillow/PDFium/Tesseract extracts bounded text. Valid PNG/JPEG photos need not contain readable text. Image-capable engines also receive normalized, metadata-free image pixels when a message references the returned attachment ID: at most five recent images, 1600 pixels per edge, 2 MiB each and 10 MiB per model request. PDFs remain text-only. Engines without image support use extracted text; a new image without readable text fails with image_input_unsupported. Content is untrusted data and never enables tools. SDK interface support does not establish live model accuracy or host authentication. */
         post: operations["uploadWebConversationAttachment"];
         delete?: never;
         options?: never;
@@ -354,6 +354,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["transcribeWebSpeech"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/web/speech/synthesize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Synthesizes the supplied response text using the host-configured Piper or Kokoro backend. The browser must explicitly request playback; the server returns bounded WAV audio and never plays it automatically. */
+        post: operations["synthesizeWebSpeech"];
         delete?: never;
         options?: never;
         head?: never;
@@ -853,7 +870,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        /** @description A completed event may include memory_context_count and memory_ids for explicit, relevant chat-context memories. Memory content is never included in event details. */
+        /** @description A completed event may include memory_context_count and memory_ids for explicit, relevant chat-context memories, plus attachment and image-context counts/limits. Memory text, document text and image pixels are never included in event details. */
         WebConversationEvent: {
             sequence?: number;
             /** Format: uuid */
@@ -867,6 +884,9 @@ export interface components {
                 memory_ids?: string[];
                 attachment_context_count?: number;
                 attachment_context_chars?: number;
+                image_context_count?: number;
+                image_context_bytes?: number;
+                image_context_omitted_count?: number;
                 error_code?: string;
             } & {
                 [key: string]: unknown;
@@ -1012,6 +1032,9 @@ export interface components {
             language: string | null;
             confidence: number | null;
             duration_seconds: number;
+        };
+        WebSpeechSynthesize: {
+            text: string;
         };
         WebTaskEventPage: {
             task_id: string;
@@ -1569,7 +1592,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Attachment stored and text extraction completed; OCR text is not returned. */
+            /** @description Validated attachment stored with optional image OCR or required PDF text; raw bytes and OCR text are not returned. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1597,7 +1620,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Malformed document or no extractable text. */
+            /** @description Malformed document, animated image, or PDF without extractable text. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2014,7 +2037,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Owner-scoped status for bounded read-only child tasks. */
+            /** @description Owner-scoped child identity, assigned-task title, safe progress and activity summaries, and aggregate completed results; prompts and raw results are withheld. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2074,6 +2097,63 @@ export interface operations {
                 content?: never;
             };
             /** @description Speech recognition is not configured on this host. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    synthesizeWebSpeech: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebSpeechSynthesize"];
+            };
+        };
+        responses: {
+            /** @description Bounded generated WAV audio; do not cache. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    "X-Content-Type-Options"?: "nosniff";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": string;
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Request body exceeds 32 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description JSON is required for synthesis requests. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Synthesis failed on the configured backend. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No configured host TTS backend is available. */
             501: {
                 headers: {
                     [name: string]: unknown;

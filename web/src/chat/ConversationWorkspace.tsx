@@ -68,6 +68,12 @@ const failures: Record<string, string> = {
   engine_unavailable: 'The Thozha host has no conversation model available.',
   empty_engine_response: 'The configured model returned an empty response.',
   generation_failed: 'The configured model could not complete the response.',
+  image_input_unsupported:
+    'This model cannot receive image pixels, and the image has no readable text. Use an image-capable model on the host or add the relevant text to your message.',
+  image_preparation_failed:
+    'The host could not prepare the image for the model. Retry, or attach another PNG or JPEG.',
+  image_context_limit:
+    'The images exceed the model context limit. Send fewer images in one message.',
   process_interrupted: 'The host restarted before the response completed.',
 };
 type AttachmentDraft = {
@@ -157,7 +163,7 @@ type LiveResponse = {
   ended?: boolean;
 };
 
-function Message({
+export function Message({
   message,
   synthesize,
   cancellation,
@@ -251,7 +257,7 @@ function Message({
       {message.status === 'cancelled' && <p className={muted}>Response cancelled.</p>}
       {message.status === 'failed' && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className={muted}>
+          <p role="alert" className={muted}>
             {failures[message.error_code ?? ''] ?? 'The response failed on the host.'}
           </p>
           {reuse && (
@@ -1379,7 +1385,9 @@ export default function ConversationWorkspace({
                     <p>Enter to send · Shift+Enter for a new line · / for commands</p>
                     <p>PNG, JPEG, or PDF · 8 MiB each · up to 5 per message.</p>
                     <p>
-                      The host extracts printed text. Diagrams and handwriting may not be readable.
+                      Compatible models receive image pixels. Other models use extracted text;
+                      images without readable text need an image-capable model. PDFs use extracted
+                      text.
                     </p>
                   </div>
                 </details>

@@ -40,6 +40,7 @@ const webPaths = `^/v1/web/(?:${[
   `devices(?:/pairing-invitations(?:/${id}(?:/cancel)?)?|/pairing-requests(?:/${id}/decision)?|/${id}(?:/revoke)?)?`,
   'automations(?:/capabilities|/[a-f0-9]{16}(?:/history|/enable|/disable|/pause|/trigger)?)?',
   'speech/(?:transcribe|synthesize)',
+  `revenue/(?:dashboard|policy/review|providers/upwork/search|attachments(?:/[a-f0-9]{64}/download)?|customers(?:/${id}(?:/attachments|/retention)?)?|opportunities(?:/${id})?|proposals(?:/${id}(?:/revise|/request-approval|/request-changes|/receipt)?)?|jobs(?:/${id}(?:/start|/cancel|/prepare-delivery|/retention|/cleanup-source|/research)?)?|deliveries/${id}(?:/request-approval|/request-changes|/receipt)?|ledger(?:/${id}(?:/confirm)?)?)`,
 ].join('|')})(?:\\?|$)`;
 const proxy: Record<string, ProxyOptions> = upstream
   ? {
