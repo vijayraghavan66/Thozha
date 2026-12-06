@@ -27,7 +27,7 @@ export function DevicePicker({
         <option value="">Choose a mapped device</option>
         {devices.map(device => (
           <option key={device.device_id} value={device.device_id}>
-            {device.device_name} ({device.device_id.slice(0, 8)})
+            {device.device_name}{device.local_owner ? ' · this signed-in desktop' : ''} ({device.device_id.slice(0, 8)})
           </option>
         ))}
       </select>

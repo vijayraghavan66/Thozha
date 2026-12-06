@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,6 +47,10 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENJARVIS_HOME", str(home / "openjarvis"))
     monkeypatch.setenv(
         "THOZHA_MAC_CONTROL_ALLOWED_APPS", APP + ",com.thozha.unrelated"
+    )
+    monkeypatch.setenv(
+        "THOZHA_WINDOWS_CONTROL_APPS",
+        json.dumps({APP: "C:\\Windows\\System32\\notepad.exe"}),
     )
     monkeypatch.delenv("THOZHA_BACKGROUND_ONLY", raising=False)
     monkeypatch.delenv("THOZHA_OVERLAY_GUIDANCE_ONLY", raising=False)
@@ -95,7 +100,17 @@ def test_computer_child_configuration_has_only_native_surface_and_private_cwd(
         cwd = Path(codex_sdk._working_directory_for_current_task())
         instructions = codex_sdk._instructions_for_current_task()
     assert cwd.is_dir() and list(cwd.iterdir()) == []
-    assert cwd.stat().st_mode & 0o077 == 0
+    if os.name == "nt":
+        from openjarvis.security.private_files import _Windows
+
+        api = _Windows()
+        handle = api.open(cwd, directory=True)
+        try:
+            api.check_acl(handle)
+        finally:
+            api.kernel.CloseHandle(handle)
+    else:
+        assert cwd.stat().st_mode & 0o077 == 0
     assert {
         "mcp_servers.jarvis_mac.enabled=true",
         "mcp_servers.jarvis_dev.enabled=false",
@@ -261,11 +276,16 @@ def test_child_stdio_enforces_exact_mode_and_forwards_native_policy(
             self.stdout = io.StringIO(
                 '{"result":{}}\n{"result":{"content":[]}}\n'
             )
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
 
         def terminate(self):
-            pass
+            self.returncode = 0
 
         def wait(self, **kwargs):
+            self.returncode = 0
             return 0
 
     def launch(argv, **kwargs):

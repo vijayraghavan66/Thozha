@@ -37,7 +37,10 @@ On Windows PowerShell:
 
 `setup` uses `uv sync --locked` inside `openjarvis/`, then `npm ci` and
 `npm run build` inside `web/`. It installs the `dev`, `server`,
-`inference-cloud`, `codex-sdk`, `framework-comparison`, and `documents` extras.
+`inference-cloud`, `codex-sdk`, `framework-comparison`, `documents`, and
+`voice` extras. The `voice` extra provides local Kokoro text-to-speech; its
+model and English phoneme data are downloaded and cached on the first Listen
+request, so first playback can take a couple of minutes on a fresh install.
 `--build-rust` adds the locked `desktop-native` dependency group. It does not
 install every optional inference engine or download model weights.
 

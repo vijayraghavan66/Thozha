@@ -61,7 +61,7 @@ export default function DeviceHub({ api, connected }: { api: WorkspaceApi; conne
       <Head
         label="CONSENT-FIRST ECOSYSTEM"
         title="Device Hub"
-        desc="Review active companion pairings explicitly mapped to this Web owner. Pairing is not an online or reachability check."
+        desc="Manage this authenticated desktop owner and optional companion devices. A pairing does not prove the companion is online."
         action={
           <button
             type="button"
@@ -84,6 +84,11 @@ export default function DeviceHub({ api, connected }: { api: WorkspaceApi; conne
         <Notice error retry={connected ? () => void devices.refetch() : undefined}>
           {controlError(devices.error, 'list mapped devices')}
         </Notice>
+      )}
+      {devices.isSuccess && !devices.data.companion_paired && (
+        <div className="mb-4">
+          <Notice>Android companion is not paired. Local Windows conversations, tasks, and approvals remain available.</Notice>
+        </div>
       )}
       {devices.isSuccess && items.length === 0 && (
         <Panel cls="p-6">
@@ -113,7 +118,7 @@ export default function DeviceHub({ api, connected }: { api: WorkspaceApi; conne
               <span className="min-w-0">
                 <b className="block truncate text-sm">{item.device_name}</b>
                 <span className={`block ${muted}`}>
-                  Active pairing · {item.device_id.slice(0, 8)}
+                  {item.local_owner ? 'Authenticated local owner' : 'Active companion pairing'} · {item.device_id.slice(0, 8)}
                 </span>
               </span>
             </LiquidCard>
@@ -121,7 +126,7 @@ export default function DeviceHub({ api, connected }: { api: WorkspaceApi; conne
         </div>
         {deviceId && (
           <Panel key={deviceId} cls="th-enter min-w-0 p-6">
-            <h2 className="font-semibold">Pairing details</h2>
+            <h2 className="font-semibold">{pairing?.local_owner ? 'Local owner session' : 'Pairing details'}</h2>
             {detail.isPending && connected && <Loading label="Loading pairing details…" />}
             {detail.isError && (
               <Notice error retry={connected ? () => void detail.refetch() : undefined}>
@@ -130,28 +135,40 @@ export default function DeviceHub({ api, connected }: { api: WorkspaceApi; conne
             )}
             {pairing && (
               <>
-                <Row
-                  main={pairing.device_name}
-                  sub={pairing.device_id}
-                  right={<Chip>ACTIVE PAIRING</Chip>}
-                />
-                <Row main="Paired" sub={formatDate(pairing.created_at)} />
-                <Row main="Expires" sub={formatDate(pairing.expires_at)} />
-                <p className={`my-3 ${muted}`}>
-                  Web v1 does not expose network presence, discovery, enrollment or permission
-                  editing.
-                </p>
-                <button
-                  type="button"
-                  className={outline}
-                  onClick={() => {
-                    revoke.reset();
-                    setConfirm(pairing);
-                  }}
-                  disabled={!connected || devices.isFetching}
-                >
-                  Revoke device
-                </button>
+                {pairing.local_owner ? (
+                  <>
+                    <Row main={pairing.device_name} sub={pairing.device_id} right={<Chip>WEB OWNER</Chip>} />
+                    <Row main="Authentication" sub="Current password-protected Web session" />
+                    <p className={`my-3 ${muted}`}>
+                      This local owner identity scopes Windows tasks and exact-operation approvals. The Android companion is optional.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Row
+                      main={pairing.device_name}
+                      sub={pairing.device_id}
+                      right={<Chip>ACTIVE PAIRING</Chip>}
+                    />
+                    <Row main="Paired" sub={formatDate(pairing.created_at)} />
+                    {pairing.expires_at && <Row main="Expires" sub={formatDate(pairing.expires_at)} />}
+                    <p className={`my-3 ${muted}`}>
+                      Web v1 does not expose network presence, discovery, enrollment or permission
+                      editing.
+                    </p>
+                    <button
+                      type="button"
+                      className={outline}
+                      onClick={() => {
+                        revoke.reset();
+                        setConfirm(pairing);
+                      }}
+                      disabled={!connected || devices.isFetching}
+                    >
+                      Revoke device
+                    </button>
+                  </>
+                )}
               </>
             )}
           </Panel>

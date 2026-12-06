@@ -1246,6 +1246,7 @@ def create_web_conversations_router(
                 temperature=0.7,
                 max_tokens=1024,
                 tools=[],
+                web_chat=True,
             )
             if store.cancellation_requested(owner_id, assistant_id):
                 store.finish(

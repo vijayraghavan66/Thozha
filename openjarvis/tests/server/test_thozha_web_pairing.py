@@ -7,6 +7,7 @@ import hashlib
 import sqlite3
 
 import httpx
+import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI, HTTPException
@@ -104,6 +105,82 @@ def _new_device_proof(challenge: str):
     )
     signature = key.sign(challenge.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
     return key, base64.b64encode(public_der).decode("ascii"), base64.b64encode(signature).decode("ascii")
+
+
+def test_local_desktop_owner_identity_is_stable_without_android_pairing(tmp_path):
+    store = SupervisorStore(str(tmp_path / "local-owner.db"), run_recovery=False)
+    try:
+        env = {
+            "THOZHA_WEB_OWNER_ID": OWNER,
+            "THOZHA_WEB_ALLOWED_DEVICE_IDS": "",
+            "THOZHA_WEB_LOCAL_OWNER_DEVICE": "1",
+        }
+        principal = {"user_id": OWNER}
+        first = resolve_web_device_ids(principal, store, environ=env)
+        second = resolve_web_device_ids(principal, store, environ=env)
+        identity = store.web_local_owner_device(OWNER, create=False)
+        assert identity is not None
+        assert first == second == {identity["device_id"]}
+        assert store.authenticate_device_token("not-a-companion-token") is None
+        with pytest.raises(HTTPException) as rejected:
+            resolve_web_device_ids(
+                principal,
+                store,
+                environ={
+                    "THOZHA_WEB_OWNER_ID": OWNER,
+                    "THOZHA_WEB_ALLOWED_DEVICE_IDS": "",
+                },
+            )
+        assert rejected.value.status_code == 403
+    finally:
+        store.close()
+
+
+def test_authenticated_owner_lists_local_desktop_without_fabricating_companion(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    store = SupervisorStore(str(tmp_path / "local-owner-devices.db"), run_recovery=False)
+    monkeypatch.setenv("THOZHA_WEB_LOCAL_OWNER_DEVICE", "1")
+    monkeypatch.setenv("THOZHA_WEB_OWNER_ID", OWNER)
+    monkeypatch.setenv("THOZHA_WEB_ALLOWED_DEVICE_IDS", "")
+    app = FastAPI()
+    app.state.supervisor_store = store
+    app.state.thozha_web_auth = SimpleNamespace(config=SimpleNamespace(owner_id=OWNER))
+
+    def authenticated_owner():
+        return {"user_id": OWNER}
+
+    app.include_router(
+        create_web_devices_router(
+            authenticated_owner,
+            resolve_web_device_ids,
+            is_web_device_active,
+            is_web_device_mapped,
+            store_provider=lambda _request: store,
+        )
+    )
+    client = TestClient(app)
+    try:
+        listing = client.get("/v1/web/devices")
+        assert listing.status_code == 200
+        body = listing.json()
+        assert body["companion_paired"] is False
+        assert len(body["devices"]) == 1
+        local = body["devices"][0]
+        assert local["local_owner"] is True
+        assert local["device_name"] == "Windows desktop owner"
+        assert local["expires_at"] is None
+        details = client.get(f"/v1/web/devices/{local['device_id']}")
+        assert details.status_code == 200
+        assert details.json()["local_owner"] is True
+        revoke = client.post(
+            f"/v1/web/devices/{local['device_id']}/revoke",
+            json={"confirm": True},
+        )
+        assert revoke.status_code == 409
+        assert store.web_device_mapping_ids(OWNER) == set()
+    finally:
+        store.close()
 
 
 def test_supervisor_upgrade_adds_owner_mapping_state_without_changing_pairing_rows(tmp_path):

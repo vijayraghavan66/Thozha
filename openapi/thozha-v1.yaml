@@ -2119,14 +2119,16 @@ components:
         device_id: { type: string, pattern: '^[0-9a-f]{32}$' }
         device_name: { type: string, maxLength: 80 }
         created_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
         status: { type: string, const: active }
+        local_owner: { type: boolean, default: false }
     WebDeviceList:
       type: object
       required: [devices, count]
       properties:
         devices: { type: array, items: { $ref: '#/components/schemas/WebDevice' } }
         count: { type: integer, minimum: 0 }
+        companion_paired: { type: boolean }
     WebDeviceRevokeResult:
       type: object
       required: [status, device_id, notification_token_cleanup]

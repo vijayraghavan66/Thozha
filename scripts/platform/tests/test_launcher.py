@@ -65,6 +65,70 @@ def test_read_only_status_does_not_create_state(tmp_path, capsys):
     assert not state.exists()
 
 
+def test_doctor_reports_worker_profile_from_active_run_without_exposing_path(
+    tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "state"
+    launcher.protect_directory(state)
+    launcher.write_json(
+        state / "config.json",
+        {
+            "format": launcher.FORMAT,
+            "checkout": str(launcher.ROOT),
+            "owner_id": "fixture-owner",
+            "password_hash": "pbkdf2_sha256$fixture",
+            "codex_home": str(tmp_path / "codex-home"),
+            "api_port": 18000,
+            "web_port": 15174,
+        },
+    )
+    launcher.write_json(
+        state / "run.json",
+        {
+            "checkout": str(launcher.ROOT),
+            "manager": launcher.process_identity(os.getpid()),
+            "worker_profile_loaded": True,
+            "worker_config": str(tmp_path / "private-worker-profile.json"),
+        },
+    )
+    monkeypatch.setattr(launcher.shutil, "which", lambda _: "node")
+
+    # This fixture isolates worker-profile reporting; doctor may correctly return
+    # non-zero when unrelated platform prerequisites (for example web/dist on
+    # Linux CI) are absent.
+    launcher.doctor(state)
+
+    output = capsys.readouterr().out
+    checks = json.loads(output)
+    assert checks["worker_profile_loaded"] is True
+    assert checks["worker"] == "loaded_by_launcher"
+    assert str(tmp_path / "private-worker-profile.json") not in output
+
+
+def test_setup_installs_the_local_voice_extra(monkeypatch):
+    commands = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: f"/{name}")
+    monkeypatch.setattr(launcher.subprocess, "check_output", lambda *a, **k: "v22.12.0")
+    monkeypatch.setattr(
+        launcher.subprocess,
+        "run",
+        lambda command, **kwargs: commands.append((command, kwargs)),
+    )
+    args = SimpleNamespace(without_web=False, build_rust=False)
+
+    assert launcher.setup(args) == 0
+
+    uv_command, uv_kwargs = commands[0]
+    assert uv_command[:2] == ["/uv", "sync"]
+    assert "--extra" in uv_command
+    assert uv_command[uv_command.index("--extra") + 1:][0] == "dev"
+    assert any(
+        uv_command[index:index + 2] == ["--extra", "voice"]
+        for index in range(len(uv_command) - 1)
+    )
+    assert uv_kwargs["cwd"] == launcher.BACKEND
+
+
 def test_pid_reuse_is_not_treated_as_the_owned_process():
     record = launcher.process_identity(os.getpid())
     record["created"] -= 10
@@ -91,6 +155,18 @@ def test_stop_refuses_a_record_for_an_unrelated_launcher(tmp_path):
     with pytest.raises(launcher.LauncherError, match="not for this launcher"):
         launcher.stop(state)
     assert not (state / "stop.json").exists()
+
+
+def test_manager_script_identity_accepts_checkout_relative_launch_path():
+    assert launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, ".\\scripts\\platform\\thozha.py", "start"]}
+    )
+    assert launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, str(launcher.SCRIPT), "start"]}
+    )
+    assert not launcher.manager_is_this_launcher(
+        {"argv": [sys.executable, ".\\scripts\\platform\\other.py", "start"]}
+    )
 
 
 def test_owned_child_tree_is_stopped_without_touching_another_process(tmp_path):
@@ -186,6 +262,23 @@ def test_backend_and_web_envs_use_only_isolated_loopback_configuration(tmp_path)
     assert env["THOZHA_NATIVE_OVERLAY_IPC_ENABLED"] == "0"
     assert env["THOZHA_BACKGROUND_ONLY"] == "1"
     assert "JARVIS_DEV_WORKER_CONFIG" not in env
+
+
+def test_local_web_owner_identity_is_windows_only(tmp_path, monkeypatch):
+    config = {
+        "codex_home": str(tmp_path / "codex"),
+        "owner_id": "owner",
+        "password_hash": "not-a-real-hash",
+        "web_port": 15174,
+    }
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    assert launcher.runtime_environment(tmp_path, config)[
+        "THOZHA_WEB_LOCAL_OWNER_DEVICE"
+    ] == "1"
+    monkeypatch.setattr(launcher.sys, "platform", "darwin")
+    assert "THOZHA_WEB_LOCAL_OWNER_DEVICE" not in launcher.runtime_environment(
+        tmp_path, config
+    )
 
 
 def test_worker_start_requires_private_profile_and_explicit_selected_files(

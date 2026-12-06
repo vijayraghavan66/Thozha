@@ -1,9 +1,8 @@
-"""Browser-authenticated, paired-owner scoped supervisor APIs.
+"""Browser-authenticated, owner-scoped supervisor APIs.
 
-These routes do not treat a Web session as a device credential. A deployment
-must explicitly map the configured Web owner to active paired-device IDs using
-``THOZHA_WEB_ALLOWED_DEVICE_IDS``. Every request rechecks that pairing state;
-task ownership remains the existing ``device:<id>`` actor used by Android.
+Web sessions remain owner-authenticated and never become device credentials.
+An opt-in local-desktop identity lets the Windows owner run local work without
+a paired companion; companion device mappings remain separately verified.
 """
 
 from __future__ import annotations
@@ -130,7 +129,7 @@ def resolve_web_device_ids(
     *,
     environ: dict[str, str] | None = None,
 ) -> set[str]:
-    """Return only explicitly mapped, currently active paired device IDs.
+    """Return mapped companion IDs plus an enabled local-owner identity.
 
     The single-owner Web auth configuration is intentional for v1. A caller
     cannot set this mapping in a request body or header.
@@ -150,10 +149,25 @@ def resolve_web_device_ids(
         item for item in persisted_ids
         if isinstance(item, str) and _DEVICE_ID_RE.fullmatch(item)
     }
+    local_owner_device: dict[str, str] | None = None
+    if env.get("THOZHA_WEB_LOCAL_OWNER_DEVICE") == "1":
+        local_reader = getattr(supervisor_store, "web_local_owner_device", None)
+        if callable(local_reader):
+            try:
+                local_owner_device = local_reader(owner_id)
+            except Exception as exc:
+                logger.warning("Local Web owner mapping read unavailable error_type=%s", type(exc).__name__)
+                raise HTTPException(
+                    status_code=503, detail="Local Web owner mapping is unavailable"
+                ) from exc
+            if local_owner_device and _DEVICE_ID_RE.fullmatch(
+                local_owner_device.get("device_id", "")
+            ):
+                ids.add(local_owner_device["device_id"])
     if not ids:
         raise HTTPException(
             status_code=403,
-            detail="This Web owner has no paired-device supervisor mapping",
+            detail="This Web owner has no supervisor mapping",
         )
 
     db_path = Path(str(getattr(supervisor_store, "db_path", ""))).expanduser()
@@ -188,10 +202,25 @@ def resolve_web_device_ids(
             continue
         if expiry > now:
             active.add(str(device_id))
+    if local_owner_device is not None:
+        local_id = local_owner_device.get("device_id", "")
+        try:
+            with sqlite3.connect(uri, uri=True, timeout=2.0) as db:
+                row = db.execute(
+                    "SELECT device_id FROM web_local_owner_devices "
+                    "WHERE web_owner_id=? AND device_id=?",
+                    (owner_id, local_id),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail="Local Web owner mapping is unavailable"
+            ) from exc
+        if row is not None and local_id in ids:
+            active.add(local_id)
     if not active:
         raise HTTPException(
             status_code=403,
-            detail="This Web owner has no active paired-device mapping",
+            detail="This Web owner has no active supervisor mapping",
         )
     return active
 
@@ -244,8 +273,19 @@ def is_web_device_mapped(
 
             supervisor_store = get_supervisor_store()
         reader = getattr(supervisor_store, "web_device_mapping_ids", None)
-        return bool(callable(reader) and device_id in reader(_principal_user_id(principal)))
-    except HTTPException:
+        if callable(reader) and device_id in reader(_principal_user_id(principal)):
+            return True
+        if os.environ.get("THOZHA_WEB_LOCAL_OWNER_DEVICE") == "1":
+            local_reader = getattr(supervisor_store, "web_local_owner_device", None)
+            local = (
+                local_reader(_principal_user_id(principal), create=False)
+                if callable(local_reader)
+                else None
+            )
+            return bool(local and local.get("device_id") == device_id)
+        return False
+    except Exception:
+        # This is an authorization predicate; storage failures must deny access.
         return False
 
 

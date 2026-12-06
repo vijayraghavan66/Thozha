@@ -235,6 +235,60 @@ def _task_body(
     }
 
 
+def test_local_web_owner_can_run_tasks_and_review_exact_approval_without_phone(
+    web_client, monkeypatch
+):
+    client, store, runner = web_client
+    monkeypatch.setenv("THOZHA_WEB_ALLOWED_DEVICE_IDS", "")
+    monkeypatch.setenv("THOZHA_WEB_LOCAL_OWNER_DEVICE", "1")
+    local_device = resolve_web_device_ids({"user_id": WEB_OWNER}, store).pop()
+
+    submitted = client.post(
+        "/v1/web/tasks",
+        json=_task_body(
+            "Run a local-owner-scoped read-only check.",
+            device_id=local_device,
+            key="desktop-task-request-0001",
+        ),
+    )
+    assert submitted.status_code == 202, submitted.text
+    task_id = submitted.json()["task_id"]
+    assert store.link_task_run(task_id)["owner_actor"] == f"device:{local_device}"
+    assert runner.wakes == 1
+
+    task_id, approval_id, digest = _waiting_approval(
+        store,
+        device_id=local_device,
+        idempotency_key="desktop-approval-request-01",
+    )
+    mismatch = client.post(
+        f"/v1/web/approvals/{approval_id}/decision",
+        json={
+            "decision": "reject",
+            "task_id": task_id,
+            "expected_operation_digest": "0" * 64,
+            "idempotency_key": "desktop-approval-mismatch-01",
+            "requester_device_id": local_device,
+        },
+    )
+    assert mismatch.status_code == 409
+    assert store.approval(approval_id)["status"] == "PENDING"
+
+    rejected = client.post(
+        f"/v1/web/approvals/{approval_id}/decision",
+        json={
+            "decision": "reject",
+            "task_id": task_id,
+            "expected_operation_digest": digest,
+            "idempotency_key": "desktop-approval-reject-01",
+            "requester_device_id": local_device,
+        },
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert store.approval(approval_id)["status"] == "REJECTED"
+    assert store.get_task(task_id)["state"] == "REJECTED"
+
+
 def _export(files: dict[str, bytes]) -> dict[str, object]:
     manifest = [
         {

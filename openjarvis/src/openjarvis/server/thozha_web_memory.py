@@ -77,16 +77,36 @@ class WebMemoryStore:
         ).expanduser()
         if self.path.is_symlink():
             raise WebAuthConfigurationError("Web memory database must not be a symlink")
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        parent_stat = self.path.parent.stat()
-        if (
-            parent_stat.st_uid != os.geteuid()
-            or stat.S_IMODE(parent_stat.st_mode) & 0o077
-        ):
-            raise WebAuthConfigurationError(
-                "Web memory database directory must be owner-only"
-            )
         created_database = not self.path.exists()
+        if os.name == "nt":
+            from openjarvis.security.private_files import (
+                check_private_directory,
+                ensure_private_directory,
+                protect_private_file,
+                write_private_bytes,
+            )
+
+            try:
+                ensure_private_directory(self.path.parent, parents=True)
+                check_private_directory(self.path.parent)
+                if self.path.exists():
+                    protect_private_file(self.path)
+                else:
+                    write_private_bytes(self.path, b"")
+            except OSError as exc:
+                raise WebAuthConfigurationError(
+                    "Web memory database directory and file must use private Windows ACLs"
+                ) from exc
+        else:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent_stat = self.path.parent.stat()
+            if (
+                parent_stat.st_uid != os.geteuid()
+                or stat.S_IMODE(parent_stat.st_mode) & 0o077
+            ):
+                raise WebAuthConfigurationError(
+                    "Web memory database directory must be owner-only"
+                )
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), timeout=5.0, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -114,9 +134,15 @@ class WebMemoryStore:
         )
         self._db.commit()
         try:
-            os.chmod(self.path, 0o600)
-            if stat.S_IMODE(self.path.stat().st_mode) != 0o600:
-                raise OSError("memory database mode is not 0600 after chmod")
+            if os.name == "nt":
+                # The protected parent ACL governs SQLite's database and WAL
+                # sidecars. Reopening the live DB conflicts with SQLite's
+                # exclusive Windows sharing mode.
+                pass
+            else:
+                os.chmod(self.path, 0o600)
+                if stat.S_IMODE(self.path.stat().st_mode) != 0o600:
+                    raise OSError("memory database mode is not 0600 after chmod")
         except OSError as exc:
             self._db.close()
             if created_database:
@@ -127,8 +153,9 @@ class WebMemoryStore:
                         pass
                     except OSError:
                         pass
+            policy = "a private Windows ACL" if os.name == "nt" else "mode 0600"
             raise WebAuthConfigurationError(
-                "Web memory database must be restricted to mode 0600"
+                f"Web memory database must be restricted to {policy}"
             ) from exc
 
     @staticmethod

@@ -535,6 +535,10 @@ class SupervisorStore:
               pairing_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
               PRIMARY KEY(web_owner_id,device_id)
             );
+            CREATE TABLE IF NOT EXISTS web_local_owner_devices(
+              web_owner_id TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, updated_at);
             CREATE INDEX IF NOT EXISTS idx_approvals_task ON operation_approvals(task_id, status, created_at);
             CREATE INDEX IF NOT EXISTS idx_link_conversation_messages ON link_conversation_messages(owner_actor,conversation_id,seq);
@@ -3338,6 +3342,36 @@ class SupervisorStore:
                 (web_owner_id.strip(),),
             ).fetchall()
         return {str(row["device_id"]) for row in rows if row["device_id"]}
+
+    def web_local_owner_device(self, web_owner_id: str, *, create: bool = True) -> dict[str, str] | None:
+        """Return the stable browser-owner identity used by a local desktop.
+
+        This identity is not a companion credential. Callers must first
+        authenticate the configured Web owner; it exists so local tasks and
+        exact-operation approvals do not require a paired phone.
+        """
+        owner = web_owner_id.strip() if isinstance(web_owner_id, str) else ""
+        if not owner:
+            return None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT device_id,created_at FROM web_local_owner_devices WHERE web_owner_id=?",
+                (owner,),
+            ).fetchone()
+        if row is None and create:
+            now = utc_now()
+            with self._tx() as db:
+                db.execute(
+                    "INSERT OR IGNORE INTO web_local_owner_devices(web_owner_id,device_id,created_at) VALUES(?,?,?)",
+                    (owner, secrets.token_hex(16), now),
+                )
+                row = db.execute(
+                    "SELECT device_id,created_at FROM web_local_owner_devices WHERE web_owner_id=?",
+                    (owner,),
+                ).fetchone()
+        if row is None:
+            return None
+        return {"device_id": str(row["device_id"]), "created_at": str(row["created_at"])}
 
     def revoke_device_by_pairing(self, pairing_id: str) -> bool:
         """Revoke an issued token associated with a pairing; useful for local UI recovery."""

@@ -146,8 +146,9 @@ const device = z.object({
   device_id: id,
   device_name: z.string(),
   created_at: date,
-  expires_at: date,
+  expires_at: date.nullable(),
   status: z.literal('active'),
+  local_owner: z.boolean().optional(),
 }) satisfies z.ZodType<Schemas['WebDevice']>;
 const fingerprint = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const pairingQrPayload = z
@@ -427,9 +428,16 @@ export function createControlApi(request: JsonRequest, exchange: Exchange, csrf:
     decideApproval: (approvalId: string, body: ApprovalInput) =>
       request(`${approvalPath(approvalId)}/decision`, 200, decision, { ...write, body }),
     listDevices: (signal?: AbortSignal) =>
-      request(devicesPath, 200, z.object({ devices: z.array(device), count: sequence }), {
-        signal,
-      }),
+      request(
+        devicesPath,
+        200,
+        z.object({
+          devices: z.array(device),
+          count: sequence,
+          companion_paired: z.boolean().optional(),
+        }),
+        { signal }
+      ),
     getDevice: (deviceId: string, signal?: AbortSignal) =>
       request(`${devicesPath}/${encodeURIComponent(deviceId)}`, 200, device, { signal }).then(
         data => sameId(data, data.device_id, deviceId)

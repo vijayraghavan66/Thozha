@@ -190,6 +190,25 @@ def matching_process(record: dict):
         raise LauncherError("Cannot verify recorded process ownership.") from exc
 
 
+def manager_is_this_launcher(record: dict) -> bool:
+    """Match absolute and checkout-relative script paths in a recorded argv."""
+    argv = record.get("argv")
+    if not isinstance(argv, list):
+        return False
+    for argument in argv[1:]:
+        if not isinstance(argument, str):
+            continue
+        candidate = Path(argument)
+        if not candidate.is_absolute():
+            candidate = ROOT / candidate
+        try:
+            if candidate.resolve() == SCRIPT:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def load_config(state: Path) -> dict:
     config = read_json(state / "config.json")
     if config.get("format") != FORMAT or config.get("checkout") != str(ROOT):
@@ -243,6 +262,8 @@ def setup(args) -> int:
         "framework-comparison",
         "--extra",
         "documents",
+        "--extra",
+        "voice",
     ]
     if args.build_rust:
         if not shutil.which("cargo"):
@@ -632,6 +653,10 @@ def runtime_environment(
             "THOZHA_BACKGROUND_ONLY": "1",
         }
     )
+    if sys.platform == "win32":
+        # The authenticated local Windows owner is sufficient to scope local
+        # tasks and exact approvals; an Android pairing is optional.
+        result["THOZHA_WEB_LOCAL_OWNER_DEVICE"] = "1"
     if native_desktop:
         result.update(native_desktop_environment())
     if worker_config is not None:
@@ -650,6 +675,16 @@ def runtime_environment(
 
 
 def doctor(state: Path) -> int:
+    worker_profile_loaded = False
+    run_record_path = state / "run.json"
+    if run_record_path.exists():
+        run_record = read_json(run_record_path)
+        if run_record.get("checkout") != str(ROOT):
+            raise LauncherError("Run record belongs to another checkout.")
+        worker_profile_loaded = (
+            run_record.get("worker_profile_loaded") is True
+            and matching_process(run_record["manager"]) is not None
+        )
     checks = {
         "platform": sys.platform,
         "python": sys.version.split()[0],
@@ -658,7 +693,10 @@ def doctor(state: Path) -> int:
         "node": bool(shutil.which("node")),
         "config_present": (state / "config.json").is_file(),
         "native_desktop_acceptance": "not_checked",
-        "worker": "not_configured_by_launcher",
+        "worker": "loaded_by_launcher"
+        if worker_profile_loaded
+        else "not_configured_by_launcher",
+        "worker_profile_loaded": worker_profile_loaded,
     }
     for module in ("fastapi", "uvicorn", "psutil", "openai_codex", "openjarvis_rust"):
         checks[module] = importlib.util.find_spec(module) is not None
@@ -825,8 +863,8 @@ def stop(state: Path) -> int:
         print("STOPPED")
         return 0
     record = read_json(record_path)
-    if record.get("checkout") != str(ROOT) or str(SCRIPT) not in record["manager"].get(
-        "argv", []
+    if record.get("checkout") != str(ROOT) or not manager_is_this_launcher(
+        record.get("manager", {})
     ):
         raise LauncherError("Run record is not for this launcher.")
     if matching_process(record["manager"]) is None:
