@@ -624,6 +624,78 @@ Return ONLY a JSON object: {{"gaps": [{{"q": "a new, specific question", "querie
                                                 t["research"].update(phase="investigate", cycle=cycle + 1)))
         self._progress(f"Review: {len(new)} gap(s) to close — " + " | ".join(s["q"] for s in new))
 
+    @staticmethod
+    def _evidence_fallback(plan: dict, findings: list[dict], renumber: dict) -> str:
+        """Produce a cited report from saved findings when the final model call
+        returns no text. A blank final turn must not discard hours of evidence.
+        """
+        questions = plan.get("subqs") or []
+        by_question: dict[int, list[dict]] = {}
+        for finding in findings:
+            try:
+                sid = int(finding.get("subq"))
+            except (TypeError, ValueError):
+                continue
+            by_question.setdefault(sid, []).append(finding)
+
+        summary_rows = []
+        if questions:
+            try:
+                first_sid = int(questions[0].get("id"))
+            except (TypeError, ValueError):
+                first_sid = -1
+            for finding in by_question.get(first_sid, []):
+                claim = " ".join(str(finding.get("claim") or "").split())
+                source_n = renumber.get(finding.get("n"))
+                if (claim and source_n is not None
+                        and finding.get("support") in ("exact", "partial")
+                        and finding.get("stance", "supports") == "supports"):
+                    summary_rows.append(f"- {claim} [{source_n}]")
+                if len(summary_rows) == 2:
+                    break
+        lines = ["## Summary", ""]
+        if summary_rows:
+            lines.extend(summary_rows)
+        else:
+            lines.append("The collected, source-checked findings are summarized below. "
+                         "Claims are limited to evidence recorded during this run.")
+        lines.extend(["", "## Findings", ""])
+        seen: set[tuple[int, str]] = set()
+        for question in questions:
+            try:
+                sid = int(question.get("id"))
+            except (TypeError, ValueError):
+                continue
+            label = " ".join(str(question.get("q") or "Follow-up question").split())
+            lines.extend([f"### {label}", ""])
+            wrote = False
+            for finding in by_question.get(sid, []):
+                claim = " ".join(str(finding.get("claim") or "").split())
+                source_n = renumber.get(finding.get("n"))
+                if not claim or source_n is None or (sid, claim) in seen:
+                    continue
+                seen.add((sid, claim))
+                support = str(finding.get("support") or "")
+                stance = str(finding.get("stance") or "supports")
+                if support not in ("exact", "partial"):
+                    claim = f"Unverified — {claim}"
+                elif stance == "contradicts":
+                    claim = f"Contrary evidence — {claim}"
+                elif stance == "context":
+                    claim = f"Context — {claim}"
+                lines.append(f"- {claim} [{source_n}]")
+                wrote = True
+            if not wrote:
+                summary = " ".join(str(question.get("summary") or "").split())
+                if summary and question.get("confidence"):
+                    lines.append(f"- {summary} *(summary only; no quote-verified claim was recorded)*")
+                else:
+                    lines.append("- The recorded sources did not establish an answer.")
+            lines.append("")
+        if not findings:
+            lines.append("No source-checked findings were recorded before the task ended.")
+        return "\n".join(lines).strip()
+
     def _write(self) -> None:
         task, state = self._task(), self._state()
         plan = state.get("plan") or {"goal": task["task"], "language": "", "subqs": []}
@@ -656,7 +728,11 @@ added for you.""")
             f"[TASK]\n{task['task']}{self._updates_block()}\n\n[GOAL] {plan['goal']}\n\n"
             f"[FINDINGS]\n{self._digest(findings, renumber) or '(nothing was recorded)'}")}], None)
         self._spend(self.e._clock() - began, 1)
-        body = fix_citations((reply.get("text") or "").strip() or "No report could be written.", valid)
+        draft = (reply.get("text") or "").strip()
+        if not draft or draft.casefold() == "no report could be written.":
+            draft = self._evidence_fallback(plan, findings, renumber)
+            self._progress("Final model response was empty; wrote a report from saved findings.")
+        body = fix_citations(draft, valid)
 
         # One verification pass while the budget and a model allow it: the model
         # names statements that go beyond the findings, then fixes only those.

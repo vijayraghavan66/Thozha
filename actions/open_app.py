@@ -501,9 +501,9 @@ TOOL = {
     # what decides BETWEEN tools — which is the browser trap, measured to
     # produce a second Chrome profile and a "Who's using Chrome?" picker.
     "brief": ("Opens an application on this computer — the app itself, nothing "
-              "inside it. A web page or anything in the browser is browser_control "
-              "alone; opening the browser here first launches it twice. To CLOSE "
-              "an app use computer_control with action='close_app'."),
+              "inside it. Use browser_control for ordinary web pages; use "
+              "video_player with where='browser' for YouTube songs and videos. "
+              "To CLOSE an app use computer_control with action='close_app'."),
     "description": (
         "Opens an application on this computer — and only that. Use it when "
         "the user wants a program opened and nothing more. When they also want "
@@ -520,13 +520,11 @@ TOOL = {
         "something without calling this tool. "
         "To CLOSE an application use computer_control with action='close_app', "
         "not this tool. "
-        "DO NOT use this tool to reach a WEB PAGE. 'open Chrome and go to "
-        "YouTube', 'open YouTube', 'search the web' are all browser_control "
-        "alone - it opens the browser itself. Calling open_app for the browser "
-        "first and browser_control after it launches the browser TWICE, the "
-        "second copy on a different profile, which is what puts a 'Who's using "
-        "Chrome?' picker on the screen. Use this tool only when the user wants "
-        "the application and nothing in it."
+        "DO NOT use this tool to reach a WEB PAGE. For ordinary webpage navigation, "
+        "browser_control opens the browser itself; do not launch it first. For a "
+        "YouTube video or song, use video_player with where='browser' so the media "
+        "opens in the user's default browser without a second profile. Use open_app "
+        "only when the user wants the application itself and nothing in it."
     ),
     "parameters": {
         "type": "OBJECT",

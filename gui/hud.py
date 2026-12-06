@@ -225,6 +225,20 @@ class HudCanvas(QWidget):
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cx = W / 2
+        from gui.look import LOOK
+
+        if not LOOK.hud and LOOK.get("backdrop") == "plain":
+            g = QLinearGradient(0, 0, 0, H)
+            g.setColorAt(0.0, blend(C.PANEL, 0.34))
+            g.setColorAt(0.55, qcol(C.BG))
+            g.setColorAt(1.0, blend(C.BG, 0.92, C.PANEL))
+            p.fillRect(QRectF(0, 0, W, H), QBrush(g))
+            glow = QRadialGradient(cx, H * 0.44, max(W, H) * 0.48)
+            glow.setColorAt(0.0, with_alpha(C.PRI, 0.035))
+            glow.setColorAt(1.0, with_alpha(C.PRI, 0.0))
+            p.fillRect(QRectF(0, 0, W, H), QBrush(glow))
+            p.end()
+            return pm
 
         g = QRadialGradient(cx, H * 0.42, max(W, H) * 0.62)
         g.setColorAt(0.0, blend(C.PRI, 0.10))
@@ -537,6 +551,9 @@ class HudCanvas(QWidget):
         the inner layers lean toward the cursor more than the outer ones,
         which reads as depth. All flat 2-D, a few hundred primitives."""
         from gui.look import LOOK
+        if not LOOK.hud:
+            self._paint_minimal_core(p, cx0, cy0, r)
+            return
         t = self._mphase * 2.08
         amp = self._amp_disp
         gk = LOOK.glow
@@ -906,6 +923,61 @@ class HudCanvas(QWidget):
             p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
                        Qt.AlignmentFlag.AlignCenter, name)
 
+    def _paint_minimal_core(self, p: QPainter, cx: float, cy: float, r: float) -> None:
+        """A quiet, audio-reactive focus mark for the minimal appearance."""
+        if self.muted:
+            colour = qcol(C.MUTED_C)
+        elif self.speaking:
+            colour = qcol(C.PRI)
+        elif self.state in ("THINKING", "PROCESSING"):
+            colour = qcol(C.ACC)
+        elif self.state == "LISTENING":
+            colour = qcol(C.GREEN)
+        else:
+            colour = qcol(C.PRI)
+
+        radius = min(max(54.0, r * 0.36), 150.0)
+        amp = max(0.0, min(1.0, self._amp_disp))
+        phase = self._mphase * 1.7
+        breathe = 1.0 + 0.018 * math.sin(phase) + 0.10 * amp
+
+        halo = QRadialGradient(cx, cy, radius * 1.8)
+        halo.setColorAt(0.0, with_alpha(colour, 0.075 + amp * 0.045))
+        halo.setColorAt(0.56, with_alpha(colour, 0.018))
+        halo.setColorAt(1.0, with_alpha(colour, 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(cx, cy), radius * 1.8, radius * 1.8)
+
+        ring = radius * breathe
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(with_alpha(C.WHITE, 0.08), 1.0))
+        p.drawEllipse(QPointF(cx, cy), ring, ring)
+        p.setPen(QPen(with_alpha(colour, 0.58), 1.8))
+        p.drawArc(QRectF(cx - ring, cy - ring, ring * 2, ring * 2), 48 * 16, 248 * 16)
+        p.setPen(QPen(with_alpha(C.WHITE, 0.045), 1))
+        p.drawEllipse(QPointF(cx, cy), ring * 0.72, ring * 0.72)
+
+        capsule = QRectF(cx - ring * 0.47, cy - ring * 0.25,
+                         ring * 0.94, ring * 0.50)
+        p.setBrush(QBrush(qcol(C.PANEL)))
+        p.setPen(QPen(with_alpha(colour, 0.20 + amp * 0.20), 1))
+        p.drawRoundedRect(capsule, ring * 0.25, ring * 0.25)
+
+        count = 7
+        gap = ring * 0.13
+        bar_w = max(2.0, ring * 0.045)
+        total = (count - 1) * gap
+        for i in range(count):
+            wave = abs(math.sin(phase * 1.4 + i * 0.72))
+            envelope = 0.22 + 0.78 * wave
+            height = ring * (0.07 + (0.08 + amp * 0.30) * envelope)
+            x = cx - total / 2 + i * gap
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(with_alpha(colour, 0.48 + envelope * 0.42)))
+            p.drawRoundedRect(QRectF(x - bar_w / 2, cy - height / 2,
+                                     bar_w, height), bar_w / 2, bar_w / 2)
+
     def _ground(self, p: QPainter, W: int, H: int) -> bool:
         """Copy this widget's piece of the window's ground under it, so the
         centre sits on the same picture as the panels. False if there is no
@@ -968,7 +1040,7 @@ class HudCanvas(QWidget):
         if not hud:
             # The backdrop is one cached pixmap, rebuilt only when the size or
             # the theme changes — so live re-theming still repaints it.
-            key = (W, H, C.PRI, C.BG, C.WHITE)
+            key = (W, H, C.PRI, C.BG, C.WHITE, LOOK.get("backdrop"))
             if self._grid_cache is None or self._grid_key != key:
                 self._grid_cache = self._make_grid(W, H)
                 self._grid_key = key
@@ -1006,6 +1078,10 @@ class HudCanvas(QWidget):
             self._paint_core_classic(p, cx, band_t + band_h / 2.0, r, W, band_h)
 
         # state line
+        if not hud:
+            # HeaderChip owns the state in the minimal appearance. Keep the
+            # central area focused on the live audio-reactive mark.
+            sy = -1000
         if self.muted:
             txt, col = "MUTED", qcol(C.MUTED_C)
         elif self.speaking:
@@ -1016,10 +1092,19 @@ class HudCanvas(QWidget):
             txt, col = "LISTENING", qcol(C.GREEN)
         else:
             txt, col = str(self.state), qcol(C.PRI)
-        p.setFont(px_font(13, QFont.Weight.DemiBold, spacing=5))
+        p.setFont(px_font(13 if hud else 11, QFont.Weight.DemiBold,
+                          spacing=5 if hud else 0.4))
         tw = p.fontMetrics().horizontalAdvance(txt)
         p.setPen(QPen(col))
-        p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
+        if hud:
+            p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(col))
+            p.drawEllipse(QPointF(cx - tw / 2 - 12, sy + 11), 3, 3)
+            p.setPen(QPen(qcol(C.TEXT_MED)))
+            p.drawText(QRectF(cx - tw / 2 - 5, sy, tw + 10, 22),
+                       Qt.AlignmentFlag.AlignVCenter, txt)
         amp = self._amp_disp
         if hud:
             # brackets round the word, and an oscilloscope line under it
@@ -1062,15 +1147,16 @@ class HudCanvas(QWidget):
             p.drawLine(QLineF(cx - span / 2 - 20, wy, cx - span / 2 - 4, wy))
             p.drawLine(QLineF(cx + span / 2 + 4, wy, cx + span / 2 + 20, wy))
         else:
-            pulse = 0.85 if (self._blink or self.speaking or self.muted) else 0.40
-            rule = min(110.0, W * 0.12)
-            for sgn in (-1, 1):
-                x0 = cx + sgn * (tw / 2 + 14)
-                lg = QLinearGradient(x0, 0, x0 + sgn * rule, 0)
-                lg.setColorAt(0.0, with_alpha(col, pulse))
-                lg.setColorAt(1.0, with_alpha(col, 0.0))
-                p.setPen(QPen(QBrush(lg), 1))
-                p.drawLine(QLineF(x0, sy + 11, x0 + sgn * rule, sy + 11))
+            span = min(84.0, W * 0.12)
+            mid_y = sy + 34
+            p.setPen(QPen(with_alpha(C.BORDER_B, 0.70), 1.2))
+            p.drawLine(QLineF(cx - span / 2, mid_y, cx + span / 2, mid_y))
+            p.setPen(QPen(with_alpha(col, 0.62), 1.6))
+            for i in range(7):
+                x = cx + (i - 3) * span / 8
+                strength = 0.22 + 0.78 * abs(math.sin(self._mphase * 2.2 + i * 0.82))
+                h = 1.5 + strength * (1.0 + amp * 4.0)
+                p.drawLine(QLineF(x, mid_y - h, x, mid_y + h))
 
             # waveform — the real audio level, mirrored below its baseline
             wy = sy + 50

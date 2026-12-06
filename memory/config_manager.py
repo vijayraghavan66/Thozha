@@ -50,6 +50,14 @@ def _write_config(data: dict) -> None:
     ensure_config_dir()
     tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    # This file may hold hosted-provider credentials. Keep both the temporary
+    # replacement and the final file private to this macOS/Linux user (and to
+    # the owner on Windows), regardless of the process umask or an old temp
+    # file's mode.
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     for attempt in range(20):
         try:
             os.replace(tmp, CONFIG_FILE)
@@ -677,16 +685,16 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
 # One dict under "ui_look", so a new option is one default here and nothing
 # else; an unknown or broken value falls back to its default, never an error.
 UI_LOOK_DEFAULTS = {
-    "panels": "hud",        # hud | classic
-    "motion": "full",       # full | calm | off
-    "backdrop": "grid",     # grid | hex | stars | plain
-    "glow": 70,             # 0-100
-    "glass": 55,            # 0-100: how solid the panels are
-    "parallax": True,
-    "scanlines": True,
-    "boot": True,
-    "modules": {"systems": True, "windows": True, "network": True,
-                "status": True, "tasks": True},
+    "panels": "classic",   # hud | classic
+    "motion": "calm",      # full | calm | off
+    "backdrop": "plain",   # grid | hex | stars | plain
+    "glow": 20,             # 0-100
+    "glass": 36,            # 0-100: how solid the panels are
+    "parallax": False,
+    "scanlines": False,
+    "boot": False,
+    "modules": {"systems": False, "windows": False, "network": False,
+                "status": False, "tasks": True},
 }
 _UI_LOOK_CHOICES = {"panels": ("hud", "classic"), "motion": ("full", "calm", "off"),
                     "backdrop": ("grid", "hex", "stars", "plain")}

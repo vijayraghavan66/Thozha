@@ -33,6 +33,8 @@ SOUND IS OFF UNTIL ASKED FOR
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -110,6 +112,25 @@ def _find_youtube_video(description: str) -> str:
         m = _YT_VIDEO.match(str((row or {}).get("url") or ""))
         if m:
             return f"https://www.youtube.com/watch?v={m.group(1)}"
+
+    # DuckDuckGo sometimes returns an empty page for YouTube music queries.
+    # yt-dlp is already a project dependency and its flat search does not fetch
+    # any media, so use it as a bounded fallback to identify one watch URL.
+    try:
+        import yt_dlp
+        options = {
+            "quiet": True, "no_warnings": True, "skip_download": True,
+            "extract_flat": "in_playlist", "playlistend": 6,
+            "socket_timeout": 8, "noplaylist": True,
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(f"ytsearch6:{description}", download=False)
+        for entry in (info or {}).get("entries") or []:
+            video_id = str((entry or {}).get("id") or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                return f"https://www.youtube.com/watch?v={video_id}"
+    except Exception as e:
+        print(f"[Video] YouTube search fallback failed: {type(e).__name__}: {e}")
     return ""
 
 
@@ -120,7 +141,20 @@ def _open_youtube_in_browser(source: str) -> str:
     kind = "video" if url else "search"
     url = url or "https://www.youtube.com/results?search_query=" + quote_plus(source)
     try:
-        webbrowser.open(url, new=2)
+        try:
+            from memory.config_manager import load_api_keys
+            preferred_browser = str(load_api_keys().get("video_browser") or "").strip()
+        except Exception:
+            preferred_browser = ""
+        if sys.platform == "darwin" and preferred_browser:
+            # Use the user's chosen app through LaunchServices so an existing
+            # profile stays intact; browser_control's Playwright session may be
+            # detached from that profile or already closed.
+            subprocess.run(["open", "-b", preferred_browser, url], check=True,
+                           timeout=12, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True)
+        elif not webbrowser.open(url, new=2):
+            return outcome.failed("video_player", "the default browser did not accept the YouTube URL")
     except Exception as e:                                   # noqa: BLE001
         return outcome.failed("video_player", f"the browser could not be opened: {e}")
     if kind == "video":
@@ -515,8 +549,9 @@ def _say(player, instruction: str) -> None:
 TOOL = {
     "name": "video_player",
     "description": (
-        "Puts a VIDEO or a PICTURE on the assistant's own display, where the "
-        "avatar normally is - and closes it, mutes it or unmutes it. Use it "
+        "Plays a VIDEO or SONG on the assistant's display or in the user's "
+        "default browser (YouTube included), and shows PICTURES on the display. "
+        "It also closes media and mutes or unmutes it. Use it "
         "whenever the user wants to watch a video or look at a picture or "
         "photo, whatever words or language they use for it. Not for facts "
         "shown as a panel - the weather, the computer's load: another tool "

@@ -97,6 +97,29 @@ from gui.widgets import (AppTiles, ArcLogo, CommandFrame, DataRow, HeaderBar,
                          StateChip, StatusStrip, TaskRow)
 
 
+def _media_url(source: str) -> QUrl:
+    """Resolve local media paths without treating remote URLs as file names.
+
+    YouTube CDN URLs can be thousands of characters long. Calling
+    ``Path.exists()`` on one raises ``ENAMETOOLONG`` on macOS inside the Qt
+    ``video_open`` slot; PyQt then aborts the application for the uncaught
+    slot exception.
+    """
+    text = str(source or "").strip()
+    url = QUrl(text)
+    scheme = url.scheme().lower()
+    windows_drive = len(scheme) == 1 and text[1:2] == ":"
+    if scheme and not windows_drive:
+        return url
+    try:
+        path = Path(text).expanduser()
+        if path.exists():
+            return QUrl.fromLocalFile(str(path))
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return url
+
+
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
@@ -175,11 +198,14 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_header())
 
         body = QHBoxLayout()
-        body.setContentsMargins(10, 10, 10, 10)
-        body.setSpacing(10)
+        self._body_layout = body
+        body.setContentsMargins(16, 12, 16, 12)
+        body.setSpacing(12)
 
         self._left_panel = self._build_left_panel()
         body.addWidget(self._left_panel, stretch=0)
+        if not LOOK.hud:
+            body.setAlignment(self._left_panel, Qt.AlignmentFlag.AlignTop)
 
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(face_path, _display)
@@ -569,8 +595,7 @@ class MainWindow(QMainWindow):
         self._video_mute_btn.setVisible(True)
         self._set_video_muted(bool(muted))
 
-        url = (QUrl.fromLocalFile(source) if Path(source).exists()
-               else QUrl(source))
+        url = _media_url(source)
         self._video_player.setSource(url)
         if self._video_split:
             self._video_sound.setSource(QUrl(audio_source))
@@ -1242,7 +1267,7 @@ class MainWindow(QMainWindow):
         w.setFixedHeight(58)
         self._header = w
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(14, 6, 14, 8)
+        lay.setContentsMargins(18, 6, 18, 8)
         lay.setSpacing(10)
         lay.addWidget(ArcLogo())
 
@@ -1250,32 +1275,32 @@ class MainWindow(QMainWindow):
         name_col.setSpacing(0)
         display = self._assistant_name.upper()
         self._title_lbl = QLabel(display)
-        self._title_lbl.setFont(px_font(19, QFont.Weight.Light, spacing=3.5))
+        self._title_lbl.setFont(px_font(18, QFont.Weight.Medium, spacing=0.9))
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._title_lbl.setToolTip(self._subtitle(display))
         name_col.addWidget(self._title_lbl)
-        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL AI SYSTEM")
-        self._sub_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=2.2))
-        self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL ASSISTANT")
+        self._sub_lbl.setFont(px_font(9, QFont.Weight.Medium, spacing=0.35))
+        self._sub_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         name_col.addWidget(self._sub_lbl)
         lay.addLayout(name_col)
         lay.addStretch()
 
         self._state_chip = StateChip()
-        self._state_chip.setFixedSize(220, 34)
+        self._state_chip.setFixedSize(176, 32)
         lay.addWidget(self._state_chip)
         lay.addStretch()
 
         clock_col = QVBoxLayout()
         clock_col.setSpacing(0)
         self._clock_lbl = QLabel("00:00:00")
-        self._clock_lbl.setFont(px_font(22, QFont.Weight.Light, mono=True, spacing=1))
+        self._clock_lbl.setFont(px_font(18, QFont.Weight.Medium, mono=True, spacing=0.4))
         self._clock_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         clock_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
-        self._date_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.6))
-        self._date_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._date_lbl.setFont(px_font(9, QFont.Weight.Medium, spacing=0.3))
+        self._date_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         clock_col.addWidget(self._date_lbl)
         lay.addLayout(clock_col)
@@ -1294,8 +1319,15 @@ class MainWindow(QMainWindow):
         """Side columns grow with the window, within limits, so the centre keeps
         the space a larger window was opened for."""
         W = self.width()
+        compact = not LOOK.hud
         if hasattr(self, "_left_panel"):
             self._left_panel.setFixedWidth(max(190, min(250, int(W * 0.19))))
+            self._left_panel.setMaximumHeight(320 if compact else 16777215)
+            if hasattr(self, "_body_layout"):
+                self._body_layout.setAlignment(
+                    self._left_panel,
+                    Qt.AlignmentFlag.AlignTop if compact else Qt.AlignmentFlag(0),
+                )
         if hasattr(self, "_right_panel"):
             self._right_panel.setFixedWidth(max(290, min(400, int(W * 0.27))))
         # The network graph is the first thing to give up its space: below this

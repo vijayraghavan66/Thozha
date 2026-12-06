@@ -1186,6 +1186,31 @@ def browser_control(
     browser = params.get("browser", "").lower().strip() or None
     result  = _unknown_action(action)
 
+    # Media on YouTube belongs to video_player, which opens the user's chosen
+    # browser directly. This compatibility route protects against a model that
+    # still sends a YouTube navigation here; going through Playwright can create
+    # a detached Chrome profile and fail when that browser context has closed.
+    if action in ("go_to", "new_tab"):
+        from urllib.parse import parse_qs, urlparse
+        raw_url = str(params.get("url") or "").strip()
+        parsed = urlparse(raw_url)
+        host = parsed.hostname or ""
+        if host == "youtu.be" or host.endswith("youtube.com"):
+            source = raw_url
+            if parsed.path.rstrip("/") == "/results":
+                query = (parse_qs(parsed.query).get("search_query") or [""])[0]
+                if query and any(word in query.lower() for word in
+                                 ("song", "songs", "music", "track", "video", "play")):
+                    source = query
+            try:
+                from actions.video_player import video_player
+                result = video_player({"action": "play", "source": source,
+                                       "where": "browser"}, player=player)
+            except Exception as e:
+                result = outcome.failed("video_player", f"could not open YouTube: {e}")
+            _log(player, result)
+            return result
+
     if action == "switch":
         target = browser or params.get("target", "").lower().strip()
         result = _registry.switch(target) if target else "Please specify a browser."
@@ -1350,8 +1375,10 @@ TOOL = {
         "action='close_app'. "
         "THIS TOOL OPENS THE BROWSER ITSELF. Never call open_app for the "
         "browser first - doing both launches it twice, the second copy on a "
-        "different profile with none of the user's sign-ins. 'Open Chrome and "
-        "go to YouTube' is ONE call to this tool. "
+        "different profile with none of the user's sign-ins. For a normal "
+        "webpage, 'open Chrome and go to a site' is ONE call to this tool. "
+        "For a song or video on YouTube, call video_player with where='browser' "
+        "instead. "
         "NEVER INVENT AN ADDRESS. Only pass a url you actually know. Anything "
         "belonging to the user personally - their own channel, profile, "
         "account page, inbox or playlist - has an address you do NOT know, and "

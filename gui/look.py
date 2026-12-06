@@ -252,16 +252,17 @@ def _render_ground(W: int, H: int, dpr: float, lines, core) -> QPixmap:
             p.setPen(QPen(with_alpha(C.PRI, 0.55), 1))
             p.drawEllipse(q, 1.4, 1.4)
 
-    # the screen's edges: rulers on both sides and brackets in the corners
-    p.setPen(QPen(with_alpha(C.PRI, 0.16), 1))
-    y = H * 0.22
-    i = 0
-    while y < H * 0.78:
-        ln = 7 if i % 5 == 0 else 3
-        p.drawLine(QLineF(2, y, 2 + ln, y))
-        p.drawLine(QLineF(W - 2, y, W - 2 - ln, y))
-        y += 9
-        i += 1
+    if LOOK.hud:
+        # the screen's edges: rulers belong to the HUD appearance only
+        p.setPen(QPen(with_alpha(C.PRI, 0.16), 1))
+        y = H * 0.22
+        i = 0
+        while y < H * 0.78:
+            ln = 7 if i % 5 == 0 else 3
+            p.drawLine(QLineF(2, y, 2 + ln, y))
+            p.drawLine(QLineF(W - 2, y, W - 2 - ln, y))
+            y += 9
+            i += 1
     p.end()
     return pm
 
@@ -317,6 +318,19 @@ class DockButton(QPushButton):
         on = self.isChecked() or self.isDown()
         col = qcol(C.PRI)
         cx, cy, r = W / 2, 18.0, 15.5
+        from gui.look import LOOK
+        if not LOOK.hud:
+            rect = QRectF(5, 1, W - 10, 48)
+            p.setBrush(QBrush(blend(C.PRI, 0.12 if on else 0.06 if hot else 0.015, C.PANEL)))
+            p.setPen(QPen(with_alpha(C.PRI if (on or hot) else C.BORDER, 0.42 if (on or hot) else 0.9), 1))
+            p.drawRoundedRect(rect, 11, 11)
+            paint_icon(p, self._kind, QRectF(cx - 8, 7, 16, 16),
+                       qcol(C.PRI if (on or hot) else C.TEXT_MED))
+            p.setFont(px_font(8, QFont.Weight.Medium, spacing=0.1))
+            p.setPen(QPen(qcol(C.TEXT if (on or hot) else C.TEXT_DIM)))
+            p.drawText(QRectF(0, 27, W, 17), Qt.AlignmentFlag.AlignCenter, self._label.title())
+            p.end()
+            return
         g = QRadialGradient(cx, cy, r + 6)
         g.setColorAt(0.0, with_alpha(C.PRI, 0.30 if on else 0.16 if hot else 0.06))
         g.setColorAt(1.0, with_alpha(C.PRI, 0.0))
@@ -382,6 +396,32 @@ class Dock(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
+        from gui.look import LOOK
+        if not LOOK.hud:
+            p.setPen(QPen(qcol(C.BORDER), 1))
+            p.drawLine(QLineF(0, 0.5, W, 0.5))
+            p.setFont(px_font(9, QFont.Weight.Medium, spacing=0.2))
+            fm = p.fontMetrics()
+            x = 16.0
+            ty = H / 2 + 2
+            for label, colour in self._items:
+                width = fm.horizontalAdvance(label)
+                if x + width + 14 > W * 0.34:
+                    break
+                c = getattr(C, colour, None) if not colour.startswith("#") else colour
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(qcol(c or C.PRI)))
+                p.drawEllipse(QPointF(x + 3, ty), 2.5, 2.5)
+                p.setPen(QPen(qcol(C.TEXT_DIM)))
+                p.drawText(QRectF(x + 11, ty - 8, width + 4, 16),
+                           Qt.AlignmentFlag.AlignVCenter, label)
+                x += width + 28
+            p.setPen(QPen(qcol(C.TEXT_DIM)))
+            p.drawText(QRectF(W * 0.70, ty - 8, W * 0.30 - 14, 16),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                       fm.elidedText(self._right, Qt.TextElideMode.ElideLeft, int(W * 0.30 - 14)))
+            p.end()
+            return
         if self._buttons:
             x0 = min(b.x() for b in self._buttons) - 18
             x1 = max(b.x() + b.width() for b in self._buttons) + 18

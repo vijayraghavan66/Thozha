@@ -76,18 +76,21 @@ def main() -> None:
          [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
 
     # Chromium covers Chrome/Edge/Opera/Brave/Vivaldi; Firefox for Firefox.
-    # (Safari automation additionally needs: python -m playwright install webkit)
+    # On macOS, WebKit is Playwright's Safari engine (not Apple's Safari app).
     # Not fatal: these are a few hundred megabytes from a CDN that a corporate
     # network or a flaky connection can refuse, and everything except browser
     # automation works without them. Failing the whole install there would send
     # a user away from a working app.
+    browsers = ["chromium", "firefox"]
+    if OS == "Darwin":
+        browsers.append("webkit")
     try:
-        _run("Installing Playwright browsers (chromium + firefox)…",
-             [sys.executable, "-m", "playwright", "install", "chromium", "firefox"])
+        _run(f"Installing Playwright browsers ({' + '.join(browsers)})…",
+             [sys.executable, "-m", "playwright", "install", *browsers])
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         print(f"\n⚠️  Playwright browsers were not installed ({e}).")
         print("    Everything except browser automation works. Retry later with:")
-        print(f'    {sys.executable} -m playwright install chromium firefox')
+        print(f"    {sys.executable} -m playwright install {' '.join(browsers)}")
 
     _check_assets()
 
@@ -115,8 +118,8 @@ def main() -> None:
     elif OS == "Darwin":
         print(
             "\nℹ️  macOS note — volume, brightness and reminders use the built-in "
-            "'osascript' / LaunchAgents, so no extra tools are required.\n"
-            "    For Safari automation only: python -m playwright install webkit"
+            "'osascript' / LaunchAgents, so no extra tools are required. "
+            "Playwright WebKit provides the Safari engine for browser control."
         )
 
     print("\n✅ Setup complete!")

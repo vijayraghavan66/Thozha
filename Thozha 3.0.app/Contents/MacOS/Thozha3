@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+PROJECT_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+cd "$PROJECT_DIR"
+LOG_FILE="$HOME/Library/Logs/Thozha-3.0.log"
+umask 077
+exec "$PROJECT_DIR/.venv/bin/python" "$PROJECT_DIR/main.py" >>"$LOG_FILE" 2>&1
